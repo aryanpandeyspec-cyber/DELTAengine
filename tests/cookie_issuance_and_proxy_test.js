@@ -184,10 +184,20 @@ async function runTests() {
     console.log('✅ PASS: POST /api/auth/logout clears cookie with matching security attributes.');
 
   } finally {
-    proc.kill('SIGKILL');
+    if (proc && proc.pid) {
+      try {
+        if (process.platform === 'win32') {
+          const { execSync } = require('child_process');
+          execSync(`taskkill /pid ${proc.pid} /T /F`, { stdio: 'ignore' });
+        } else {
+          proc.kill('SIGKILL');
+        }
+      } catch (_) {}
+    }
   }
 
   console.log('\n🎉 ALL COOKIE ISSUANCE & PROXY TESTS PASSED!\n');
+  process.exit(0);
 }
 
 runTests().catch(err => {

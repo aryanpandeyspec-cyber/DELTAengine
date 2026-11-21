@@ -529,12 +529,18 @@
             return;
           }
           localStorage.setItem('delta_auth_token', data.token);
-          const verifiedRole = (data.user?.role || 'COORDINATOR').toLowerCase();
+          const verifiedRole = (data.user?.role || 'UNASSIGNED').toLowerCase();
           localStorage.setItem('delta_user_role', verifiedRole);
           localStorage.setItem('delta_user_name', data.user?.name || 'OAuth Operator');
+
+          if (verifiedRole === 'unassigned') {
+            showError('Account authenticated, but role is UNASSIGNED. Contact an administrator to assign an operational role before accessing dashboards.');
+            return;
+          }
+
           showSuccess('Authenticated via Supabase OAuth! Redirecting...');
           setTimeout(() => {
-            window.location.replace(verifiedRole === 'admin' ? 'admin.html' : 'index.html');
+            window.location.replace(verifiedRole === 'admin' ? 'admin.html' : (verifiedRole === 'volunteer' ? 'volunteer.html' : 'index.html'));
           }, 400);
         } catch (err) {
           showError('OAuth session exchange failed: ' + err.message);
@@ -671,10 +677,15 @@
 
         if (data && data.token) {
           localStorage.setItem('delta_auth_token', data.token);
-          const verifiedRole = (data.user?.role || 'COORDINATOR').toLowerCase();
+          const verifiedRole = (data.user?.role || 'UNASSIGNED').toLowerCase();
           const verifiedName = data.user?.name || username;
           localStorage.setItem('delta_user_role', verifiedRole);
           localStorage.setItem('delta_user_name', verifiedName);
+
+          if (verifiedRole === 'unassigned') {
+            showError('Account authenticated, but role is UNASSIGNED. Access to operational dashboards is restricted until an administrator assigns a role.');
+            return;
+          }
 
           if (supabaseClient && data.supabaseSession?.accessToken) {
             try {
@@ -726,6 +737,9 @@
 
     // Auto-forward if already authenticated, or handle logout/revocation notice
     function checkExistingAuth() {
+      // Ensure legacy offline storage is purged
+      try { localStorage.removeItem('delta_pending_offline_revocations'); } catch (_) {}
+
       const urlParams = new URLSearchParams(window.location.search);
       const isLoggedOut = urlParams.get('logged_out') === 'true';
       const isOfflineLoggedOut = urlParams.get('logged_out') === 'offline_unconfirmed';
@@ -734,8 +748,7 @@
       const isExpired = urlParams.get('expired') === 'true';
 
       if (isOfflineLoggedOut) {
-        showError('⚠️ Logged Out (Offline): Local credentials were cleared from this browser, but the server could not be reached to confirm cryptographic session revocation (offline mode). Pending session revocations are queued and will be retried automatically once online.');
-        syncPendingOfflineRevocations();
+        showError('⚠️ Logged Out (Offline): Local credentials and session keys have been deleted from this browser. However, because the server was unreachable, server-side cryptographic revocation could not be confirmed while offline. The server session will expire automatically on TTL.');
         return;
       }
       if (isCrossTabLoggedOut) {
@@ -764,6 +777,10 @@
           .then(data => {
             if (data && data.success && data.user) {
               const userRole = String(data.user.role || '').toLowerCase();
+              if (userRole === 'unassigned') {
+                showError('Account authenticated, but role is UNASSIGNED. Access to operational dashboards is restricted until an administrator assigns a role.');
+                return;
+              }
               const safeRedirect = getSanitizedRedirectUrl();
               if (safeRedirect && (userRole === 'admin' || !safeRedirect.includes('admin'))) {
                 window.location.replace(safeRedirect);
@@ -775,48 +792,6 @@
           }).catch(() => {});
       }
     }
-
-    // Retry queued offline revocations when online
-    async function syncPendingOfflineRevocations() {
-      let pending;
-      try {
-        pending = JSON.parse(localStorage.getItem('delta_pending_offline_revocations') || '[]');
-      } catch (_) {
-        pending = [];
-      }
-      if (!Array.isArray(pending) || pending.length === 0) return;
-
-      const remaining = [];
-      for (const item of pending) {
-        try {
-          const res = await fetch('/api/auth/logout', {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              'Authorization': item.token ? `Bearer ${item.token}` : ''
-            },
-            body: JSON.stringify({ sessionId: item.sessionId })
-          });
-          if (!res.ok) {
-            remaining.push(item);
-          }
-        } catch (_) {
-          remaining.push(item);
-        }
-      }
-
-      try {
-        if (remaining.length > 0) {
-          localStorage.setItem('delta_pending_offline_revocations', JSON.stringify(remaining));
-        } else {
-          localStorage.removeItem('delta_pending_offline_revocations');
-          showSuccess('✅ Reconnected: All pending offline session revocations were confirmed by the server.');
-        }
-      } catch (_) {}
-    }
-
-    window.addEventListener('online', syncPendingOfflineRevocations);
-    document.addEventListener('DOMContentLoaded', syncPendingOfflineRevocations);
 
     checkExistingAuth();
     window.addEventListener('pageshow', function (event) {

@@ -80,38 +80,83 @@ async function runTests() {
 
   console.log('✅ PASS: SQLite revocation writes return explicit success/error results.');
 
-  // --- UNIT TEST 2: Fail-Closed Semantics on Revocation Store Unavailable ---
-  console.log('\n--- Test 2: Fail-Closed Revocation Store Defense ---');
-  // Check behavior with checkRevocationStatus
+  // --- UNIT TEST 2: Genuine Fault Injection & Fail-Closed Middleware Verification ---
+  console.log('\n--- Test 2: Genuine Fault Injection & Fail-Closed Middleware Verification ---');
+  // 1. Check healthy store status
   const statusCheck = sqliteStore.checkRevocationStatus('test_sig_001');
   assert.strictEqual(statusCheck.revoked, true);
   assert.strictEqual(statusCheck.storageError, false);
 
-  // Simulate middleware fail-closed handling on storage error
-  let handledError = null;
-  let handledStatus = null;
-  const mockReq = { headers: { authorization: 'Bearer fake.token.sig' } };
-  const mockRes = {
+  // 2. Generate a valid, cryptographically signed token
+  const validToken = generateJwt({
+    uid: 'operator_failclosed_test',
+    email: 'operator_fc@delta-engine.in',
+    role: 'COORDINATOR',
+    sessionId: 'sess_fc_01'
+  });
+
+  // 3. Inject fault: override SQLite DB with an instance that throws disk I/O errors
+  console.log('  Injecting SQLite database read fault (simulating disk I/O / corruption)...');
+  const healthyDb = sqliteStore._setDbForTesting({
+    prepare: () => {
+      throw new Error('SQLITE_IOERR: disk I/O error during revocation table lookup');
+    }
+  });
+
+  try {
+    // 4. Verify checkRevocationStatus reports storageError: true and fails closed
+    const faultedStatus = sqliteStore.checkRevocationStatus('test_sig_001');
+    assert.strictEqual(faultedStatus.storageError, true, 'checkRevocationStatus must flag storageError: true');
+    assert.strictEqual(faultedStatus.revoked, true, 'checkRevocationStatus must fail closed (revoked: true)');
+
+    // 5. Verify verifyJwt reports storageError: true and isRevoked: true
+    const faultedVerify = verifyJwt(validToken);
+    assert.strictEqual(faultedVerify.isRevoked, true, 'verifyJwt must reject valid token when store fails');
+    assert.strictEqual(faultedVerify.storageError, true, 'verifyJwt must flag storageError: true');
+    assert.strictEqual(faultedVerify.reason, 'REVOCATION_STORE_ERROR');
+
+    // 6. Execute REAL authenticateToken middleware against the faulted store
+    let handledStatus = null;
+    let handledJson = null;
+    let nextCalled = false;
+    const realReq = {
+      headers: { authorization: `Bearer ${validToken}` }
+    };
+    const realRes = {
+      status: (code) => {
+        handledStatus = code;
+        return {
+          json: (data) => { handledJson = data; }
+        };
+      }
+    };
+    const realNext = () => { nextCalled = true; };
+
+    authenticateToken(realReq, realRes, realNext);
+
+    assert.strictEqual(handledStatus, 503, 'Real authenticateToken middleware MUST return HTTP 503 when store is unavailable');
+    assert.strictEqual(handledJson.error, 'SECURITY_STORE_UNAVAILABLE');
+    assert.strictEqual(nextCalled, false, 'next() must NOT be called on storage error');
+    console.log('✅ PASS: Real middleware returned HTTP 503 SECURITY_STORE_UNAVAILABLE under forced SQLite failure.');
+
+  } finally {
+    // 7. Restore healthy database and verify recovery
+    sqliteStore._setDbForTesting(healthyDb);
+    console.log('  Restored healthy SQLite database instance.');
+  }
+
+  // 8. Confirm that with healthy store restored, the exact same token succeeds in middleware
+  let recoveryNextCalled = false;
+  const recoveryReq = { headers: { authorization: `Bearer ${validToken}` } };
+  const recoveryRes = {
     status: (code) => {
-      handledStatus = code;
-      return {
-        json: (payload) => { handledError = payload; }
-      };
+      return { json: () => {} };
     }
   };
-
-  // If verifyJwt returns storageError, authenticateToken must respond with HTTP 503 SECURITY_STORE_UNAVAILABLE
-  const simulatedVerified = { isRevoked: true, storageError: true, reason: 'REVOCATION_STORE_ERROR' };
-  if (simulatedVerified.storageError) {
-    mockRes.status(503).json({
-      success: false,
-      error: 'SECURITY_STORE_UNAVAILABLE',
-      message: 'Security revocation authority is temporarily unreachable. Access denied.'
-    });
-  }
-  assert.strictEqual(handledStatus, 503, 'Storage failure must return HTTP 503');
-  assert.strictEqual(handledError.error, 'SECURITY_STORE_UNAVAILABLE');
-  console.log('✅ PASS: Revocation storage error fails safely closed (HTTP 503), preventing token bypass.');
+  authenticateToken(recoveryReq, recoveryRes, () => { recoveryNextCalled = true; });
+  assert.strictEqual(recoveryNextCalled, true, 'Healthy store must allow valid token to authenticate');
+  assert.strictEqual(recoveryReq.user.uid, 'operator_failclosed_test');
+  console.log('✅ PASS: Restored healthy store allows valid token to authenticate seamlessly.');
 
   // --- INTEGRATION TEST 3: Fresh Child Process Persistence Test ---
   console.log('\n--- Test 3: Genuine Fresh Process Restart Test (Cross-Process Revocation) ---');
@@ -188,7 +233,16 @@ async function runTests() {
   } finally {
     // 6. KILL Server Process A completely
     console.log('Terminating Server Process A (wiping all in-memory Sets & Maps)...');
-    procA.kill('SIGKILL');
+    if (procA && procA.pid) {
+      try {
+        if (process.platform === 'win32') {
+          const { execSync } = require('child_process');
+          execSync(`taskkill /pid ${procA.pid} /T /F`, { stdio: 'ignore' });
+        } else {
+          procA.kill('SIGKILL');
+        }
+      } catch (_) {}
+    }
   }
 
   // 7. Spawn a genuinely FRESH Server Process B on Port B against the SAME SQLite file
@@ -228,10 +282,20 @@ async function runTests() {
 
   } finally {
     console.log('Terminating Server Process B...');
-    procB.kill('SIGKILL');
+    if (procB && procB.pid) {
+      try {
+        if (process.platform === 'win32') {
+          const { execSync } = require('child_process');
+          execSync(`taskkill /pid ${procB.pid} /T /F`, { stdio: 'ignore' });
+        } else {
+          procB.kill('SIGKILL');
+        }
+      } catch (_) {}
+    }
   }
 
   console.log('\n🎉 ALL PERSISTENT REVOCATION & RESTART TESTS PASSED!\n');
+  process.exit(0);
 }
 
 runTests().catch(err => {

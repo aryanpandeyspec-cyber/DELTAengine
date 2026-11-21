@@ -704,6 +704,15 @@ function requireRole(allowedRoles = []) {
 
     const userRole = String(req.user.role || '').toUpperCase();
 
+    // Deny access if user has no assigned operational role
+    if (!userRole || userRole === 'UNASSIGNED' || userRole === 'DENIED') {
+      return res.status(403).json({
+        success: false,
+        error: 'ACCESS_DENIED_UNASSIGNED_ROLE',
+        message: 'Your account has been authenticated, but has not been assigned an operational role by a system administrator.'
+      });
+    }
+
     // ADMIN has universal permission override
     if (userRole === 'ADMIN' || userRole === 'SUPER_ADMIN' || normalizedAllowed.includes(userRole)) {
       return next();
@@ -936,47 +945,35 @@ function resolveAuthoritativeRole(userObject, fallbackEmail = null) {
   // 2. Check Supabase app_metadata (Server-controlled via service role only; users cannot edit this)
   if (appMeta.role && typeof appMeta.role === 'string') {
     const appRole = appMeta.role.toUpperCase();
-    if (appRole === 'ADMIN') {
+    const VALID_ROLES = ['ADMIN', 'COORDINATOR', 'SAFETY_DIRECTOR', 'VOLUNTEER'];
+    if (VALID_ROLES.includes(appRole)) {
       return {
-        role: 'ADMIN',
-        title: appMeta.title || 'Super Admin & Systems Commander',
+        role: appRole,
+        title: appMeta.title || (appRole === 'ADMIN' ? 'Super Admin & Systems Commander' : 'Authorized Personnel'),
         isAuthoritative: true,
         source: 'SUPABASE_APP_METADATA'
       };
     }
   }
 
-  // 3. Detect and block untrusted client elevation via user_metadata
-  if (meta.role && String(meta.role).toUpperCase() === 'ADMIN') {
-    appendForensicAuditLog('PRIVILEGE_ELEVATION_ATTEMPT_BLOCKED', email || uid || 'Unknown', 'COORDINATOR', 'SECURITY_GUARD', {
-      reason: 'UNTRUSTED_USER_METADATA_ADMIN_CLAIM',
-      attemptedRole: meta.role,
+  // 3. User-editable user_metadata is NEVER trusted for authorization (Supabase official guidance)
+  // Treat user_metadata strictly as untrusted display data
+  if (meta.role) {
+    appendForensicAuditLog('UNAUTHORIZED_USER_METADATA_ROLE_IGNORED', email || uid || 'Unknown', 'UNASSIGNED', 'SECURITY_GUARD', {
+      reason: 'CLIENT_USER_METADATA_CANNOT_GRANT_ROLES',
+      ignoredRoleClaim: meta.role,
       uid,
       email
     });
-    console.warn(`[Security Alert] Blocked untrusted ADMIN role claim in user_metadata for identity: ${email || uid}`);
+    console.warn(`[Security Alert] Client-supplied user_metadata.role ("${meta.role}") ignored for identity ${email || uid}. Requires authoritative server mapping.`);
   }
 
-  // 4. For non-admin roles, allow volunteer or coordinator, defaulting safely to COORDINATOR
-  let safeRole = 'COORDINATOR';
-  if (meta.role) {
-    const candidateRole = String(meta.role).toUpperCase();
-    if (candidateRole === 'VOLUNTEER' || candidateRole === 'SAFETY_DIRECTOR') {
-      safeRole = candidateRole;
-    }
-  }
-
-  const defaultTitles = {
-    COORDINATOR: 'Lead Operations Coordinator',
-    VOLUNTEER: 'Event Volunteer & Door Marshal',
-    SAFETY_DIRECTOR: 'Safety & Life-Safety Director'
-  };
-
+  // 4. Identities without an authoritative mapping default strictly to UNASSIGNED state with zero operational clearance
   return {
-    role: safeRole,
-    title: meta.title || defaultTitles[safeRole] || 'Operations Personnel',
+    role: 'UNASSIGNED',
+    title: 'Unassigned Account (Pending Admin Clearance)',
     isAuthoritative: false,
-    source: 'DEFAULT_RESTRICTED'
+    source: 'DEFAULT_UNASSIGNED'
   };
 }
 

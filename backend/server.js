@@ -527,6 +527,42 @@ app.post('/api/admin/sessions/revoke', authenticateToken, requireRole(['ADMIN'])
   });
 });
 
+// Authoritative Admin Role Assignment Endpoint (Requires ADMIN)
+app.post('/api/admin/roles/assign', authenticateToken, requireRole(['ADMIN']), (req, res) => {
+  const { identityKey, role, title } = req.body || {};
+  if (!identityKey || !role) {
+    return res.status(400).json({ success: false, error: 'identityKey and role are required' });
+  }
+
+  const VALID_ROLES = ['ADMIN', 'COORDINATOR', 'SAFETY_DIRECTOR', 'VOLUNTEER'];
+  const normalizedRole = String(role).toUpperCase().trim();
+  if (!VALID_ROLES.includes(normalizedRole)) {
+    return res.status(400).json({ success: false, error: `Invalid role "${role}". Allowed roles: ${VALID_ROLES.join(', ')}` });
+  }
+
+  const cleanKey = String(identityKey).trim().toLowerCase();
+  const cleanTitle = title ? escapeHtml(String(title).trim()) : null;
+  const success = sqliteStore.setAuthoritativeRole(cleanKey, normalizedRole, cleanTitle, `ADMIN_ASSIGNED:${req.user?.name || 'Administrator'}`);
+
+  if (!success) {
+    return res.status(500).json({ success: false, error: 'Failed to persist authoritative role assignment in security database' });
+  }
+
+  appendForensicAuditLog('ROLE_ASSIGNED', req.user?.name || 'Administrator', 'ADMIN', cleanKey, {
+    assignedRole: normalizedRole,
+    title: cleanTitle,
+    targetIdentity: cleanKey
+  });
+
+  res.json({
+    success: true,
+    identityKey: cleanKey,
+    role: normalizedRole,
+    title: cleanTitle,
+    message: `Authoritative role "${normalizedRole}" granted to identity "${cleanKey}".`
+  });
+});
+
 // Dynamic Operator & Volunteer Roster Endpoint (Non-Hardcoded Universal Personnel)
 app.get('/api/operators', authenticateToken, requireRole(['ADMIN', 'COORDINATOR', 'SAFETY']), (req, res) => {
   const activeList = getActiveSessions();
@@ -569,9 +605,10 @@ app.post('/api/auth/register', async (req, res) => {
       return res.status(503).json({ success: false, error: 'Supabase Auth service currently unavailable' });
     }
 
-    // Role protection: self-registration cannot create an ADMIN account
-    const assignedRole = (role && String(role).toUpperCase() !== 'ADMIN') ? String(role).toUpperCase() : 'COORDINATOR';
-    const assignedTitle = escapeHtml(String(title || (assignedRole === 'SAFETY_DIRECTOR' ? 'Safety & Life-Safety Director' : 'Lead Operations Coordinator')).trim());
+    // Role protection: self-registration cannot grant any operational role
+    // All self-registered identities start as UNASSIGNED pending administrator role grant
+    const assignedRole = 'UNASSIGNED';
+    const assignedTitle = 'Unassigned Account (Pending Admin Clearance)';
 
     let cleanEmail = String(email).trim().toLowerCase();
     if (cleanEmail.endsWith('@gmai')) cleanEmail += 'l.com';
@@ -583,7 +620,6 @@ app.post('/api/auth/register', async (req, res) => {
       email_confirm: true,
       user_metadata: {
         name: escapeHtml(String(name || cleanEmail.split('@')[0]).trim()),
-        role: assignedRole,
         title: assignedTitle
       }
     });
@@ -592,18 +628,7 @@ app.post('/api/auth/register', async (req, res) => {
       return res.status(400).json({ success: false, error: error.message });
     }
 
-    // Cache in runtime operator credentials for instantaneous authentication
-    const userPrefix = cleanEmail.split('@')[0];
-    OPERATOR_CREDENTIALS[cleanEmail] = {
-      id: data.user.id,
-      name: escapeHtml(String(name || userPrefix).trim()),
-      role: assignedRole,
-      title: assignedTitle,
-      password: String(password).trim()
-    };
-    OPERATOR_CREDENTIALS[userPrefix] = OPERATOR_CREDENTIALS[cleanEmail];
-
-    appendForensicAuditLog('SUPABASE_USER_REGISTERED', data.user.email, data.user.user_metadata?.role, 'AUTH_PORTAL', {
+    appendForensicAuditLog('SUPABASE_USER_REGISTERED', data.user.email, 'UNASSIGNED', 'AUTH_PORTAL', {
       ip: req.ip,
       supabaseUid: data.user.id
     });
@@ -614,9 +639,9 @@ app.post('/api/auth/register', async (req, res) => {
         id: data.user.id,
         email: data.user.email,
         name: data.user.user_metadata?.name,
-        role: data.user.user_metadata?.role
+        role: 'UNASSIGNED'
       },
-      message: 'Account successfully registered and confirmed in Supabase PostgreSQL Auth!'
+      message: 'Account registered successfully. An administrator must assign an operational role before system access is granted.'
     });
   } catch (err) {
     res.status(500).json({ success: false, error: err.message });

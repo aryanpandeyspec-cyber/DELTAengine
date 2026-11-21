@@ -374,7 +374,13 @@ async function runBrowserE2eSuite() {
     logTest('Offline logout redirects to login.html?logged_out=offline_unconfirmed', offlineLogoutUrl?.includes('offline_unconfirmed'), offlineLogoutUrl);
 
     const bannerText = await tab1.evaluate('document.getElementById("auth-error-text")?.innerText || document.body.innerText');
-    logTest('Login screen honestly discloses that server revocation could not be confirmed', bannerText.includes('offline') || bannerText.includes('could not be reached'));
+    logTest('Login screen honestly discloses that server revocation could not be confirmed', bannerText.includes('offline') || bannerText.includes('could not be reached') || bannerText.includes('cryptographic revocation could not be confirmed'));
+
+    const offlineToken = await tab1.evaluate('localStorage.getItem("delta_auth_token")');
+    logTest('Offline logout completely purges delta_auth_token from browser storage', offlineToken === null);
+
+    const offlineQueue = await tab1.evaluate('localStorage.getItem("delta_pending_offline_revocations")');
+    logTest('Offline logout does NOT store raw bearer token in pending queue', offlineQueue === null);
 
     // =====================================================================
     // 6. SERVER-RESTART PERSISTENCE OF REVOCATION (SQLite WAL)

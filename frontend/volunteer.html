@@ -503,16 +503,10 @@
           } catch (e) {
             isServerRevoked = false;
           }
-          if (!isServerRevoked && token) {
-            try {
-              const q = JSON.parse(localStorage.getItem('delta_pending_offline_revocations') || '[]');
-              q.push({ token, sessionId, timestamp: Date.now() });
-              localStorage.setItem('delta_pending_offline_revocations', JSON.stringify(q.slice(-20)));
-            } catch (_) {}
-          }
-          const authKeys = ['delta_auth_token', 'delta_user_role', 'delta_user_name', 'delta_session_id', 'delta_user_session', 'delta_user_email'];
+          const authKeys = ['delta_auth_token', 'delta_user_role', 'delta_user_name', 'delta_session_id', 'delta_user_session', 'delta_user_email', 'delta_pending_offline_revocations'];
           authKeys.forEach(k => { try { localStorage.removeItem(k); } catch (_) {} });
           try { sessionStorage.clear(); } catch (_) {}
+          try { localStorage.removeItem('delta_pending_offline_revocations'); } catch (_) {}
           document.documentElement.innerHTML = '<div style="background:#0f172a;color:#ffffff;min-height:100vh;display:flex;align-items:center;justify-content:center;font-family:sans-serif;font-weight:700;">Logged out. Redirecting to Login...</div>';
           const targetQuery = isServerRevoked ? 'logged_out=true' : 'logged_out=offline_unconfirmed';
           window.location.replace(`login.html?${targetQuery}`);

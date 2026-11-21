@@ -149,7 +149,18 @@ function initSqliteStore() {
       { key: 'usr_admin', role: 'ADMIN', title: 'Super Administrator', source: 'SYSTEM_SEED' },
       { key: 'usr_aryan', role: 'ADMIN', title: 'Lead Architect', source: 'SYSTEM_SEED' },
       { key: 'admin', role: 'ADMIN', title: 'Super Admin & Systems Commander', source: 'SYSTEM_SEED' },
-      { key: 'aryan', role: 'ADMIN', title: 'Lead Architect & Systems Commander', source: 'SYSTEM_SEED' }
+      { key: 'admin_marcus', role: 'ADMIN', title: 'Super Administrator', source: 'SYSTEM_SEED' },
+      { key: 'aryan', role: 'ADMIN', title: 'Lead Architect & Systems Commander', source: 'SYSTEM_SEED' },
+      { key: 'suryansh', role: 'COORDINATOR', title: 'Lead Operations Coordinator', source: 'SYSTEM_SEED' },
+      { key: 'coordinator@delta-engine.in', role: 'COORDINATOR', title: 'Lead Operations Coordinator', source: 'SYSTEM_SEED' },
+      { key: 'usr_coord', role: 'COORDINATOR', title: 'Lead Operations Coordinator', source: 'SYSTEM_SEED' },
+      { key: 'shahid', role: 'COORDINATOR', title: 'Stage & Operations Coordinator', source: 'SYSTEM_SEED' },
+      { key: 'shahid@delta-engine.in', role: 'COORDINATOR', title: 'Stage & Operations Coordinator', source: 'SYSTEM_SEED' },
+      { key: 'ops@delta-engine.in', role: 'COORDINATOR', title: 'Stage & Operations Coordinator', source: 'SYSTEM_SEED' },
+      { key: 'usr_ops', role: 'COORDINATOR', title: 'Stage & Operations Coordinator', source: 'SYSTEM_SEED' },
+      { key: 'volunteer', role: 'VOLUNTEER', title: 'Event Volunteer & Field Marshal', source: 'SYSTEM_SEED' },
+      { key: 'volunteer@delta-engine.in', role: 'VOLUNTEER', title: 'Event Volunteer & Field Marshal', source: 'SYSTEM_SEED' },
+      { key: 'usr_field', role: 'VOLUNTEER', title: 'On-Ground Crowd Marshal', source: 'SYSTEM_SEED' }
     ];
 
     const seedStmt = db.prepare(`
@@ -632,6 +643,15 @@ function purgeExpiredRevocations() {
   }
 }
 
+/**
+ * Test helper for fault injection: overrides or restores the underlying SQLite db instance.
+ */
+function _setDbForTesting(overrideDb) {
+  const prev = db;
+  db = overrideDb;
+  return prev;
+}
+
 module.exports = {
   recordTask,
   getPersistedTasks,
@@ -654,6 +674,7 @@ module.exports = {
   isTokenOrSessionRevoked,
   getAuthoritativeRole,
   setAuthoritativeRole,
-  purgeExpiredRevocations
+  purgeExpiredRevocations,
+  _setDbForTesting
 };
 
