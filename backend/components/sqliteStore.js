@@ -114,6 +114,20 @@ function initSqliteStore() {
       CREATE INDEX IF NOT EXISTS idx_sensor_nonces_expires ON sensor_nonces(expires_at);
     `);
 
+    // 9. Schema: Persistent Cryptographic Token & Session Revocations
+    // Survives process crashes and daemon restarts across all server instances.
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS revoked_tokens (
+        identifier TEXT PRIMARY KEY, -- Token signature or sessionId
+        type TEXT NOT NULL,         -- 'TOKEN_SIGNATURE' or 'SESSION_ID'
+        revoked_at INTEGER NOT NULL,
+        expires_at INTEGER NOT NULL,
+        revoked_by TEXT,
+        reason TEXT
+      );
+      CREATE INDEX IF NOT EXISTS idx_revoked_tokens_expires ON revoked_tokens(expires_at);
+    `);
+
     isInitialized = true;
     console.log('🏛️ [SQLite WAL Engine] Initialized embedded ACID storage:', DB_FILE);
     return db;
@@ -413,6 +427,66 @@ function purgeExpiredNonces() {
   }
 }
 
+/**
+ * Persists a cryptographically revoked token signature or session ID to SQLite WAL.
+ * Ensures revocation survives server process restarts and cluster restarts.
+ */
+function recordRevokedToken(identifier, type, expiresAt, revokedBy = 'System', reason = 'User Logout') {
+  if (!db && !initSqliteStore()) return false;
+  if (!identifier) return false;
+  try {
+    const stmt = db.prepare(`
+      INSERT INTO revoked_tokens (identifier, type, revoked_at, expires_at, revoked_by, reason)
+      VALUES (?, ?, ?, ?, ?, ?)
+      ON CONFLICT(identifier) DO UPDATE SET
+        revoked_at = excluded.revoked_at,
+        expires_at = excluded.expires_at,
+        revoked_by = excluded.revoked_by,
+        reason = excluded.reason
+    `);
+    stmt.run(String(identifier), type, Date.now(), Number(expiresAt) || (Date.now() + 14400000), revokedBy, reason);
+    return true;
+  } catch (err) {
+    console.warn('[SQLite] recordRevokedToken error:', err.message);
+    return false;
+  }
+}
+
+/**
+ * Checks whether a token signature or sessionId has been revoked in persistent SQLite WAL.
+ */
+function isTokenOrSessionRevoked(identifier) {
+  if (!identifier) return false;
+  if (!db && !initSqliteStore()) return false;
+  try {
+    const stmt = db.prepare(`
+      SELECT 1 FROM revoked_tokens 
+      WHERE identifier = ? AND expires_at > ?
+      LIMIT 1
+    `);
+    const row = stmt.get(String(identifier), Date.now());
+    return !!row;
+  } catch (err) {
+    console.warn('[SQLite] isTokenOrSessionRevoked error:', err.message);
+    return false;
+  }
+}
+
+/**
+ * Bounded storage maintenance: purges naturally expired revocations from SQLite.
+ * Tokens expired naturally are rejected anyway, so storage remains bounded.
+ */
+function purgeExpiredRevocations() {
+  if (!db && !initSqliteStore()) return 0;
+  try {
+    const stmt = db.prepare('DELETE FROM revoked_tokens WHERE expires_at <= ?');
+    const result = stmt.run(Date.now());
+    return result?.changes || 0;
+  } catch (err) {
+    return 0;
+  }
+}
+
 module.exports = {
   recordTask,
   getPersistedTasks,
@@ -429,6 +503,9 @@ module.exports = {
   getSyncCursor,
   setSyncCursor,
   checkAndRecordNonce,
-  purgeExpiredNonces
+  purgeExpiredNonces,
+  recordRevokedToken,
+  isTokenOrSessionRevoked,
+  purgeExpiredRevocations
 };
 

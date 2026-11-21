@@ -36,7 +36,12 @@ const {
   revokeActiveSession,
   revokeToken,
   getActiveSessions,
-  detectSecurityDiscrepancies
+  detectSecurityDiscrepancies,
+  buildSessionCookieHeader,
+  clearSessionCookieHeader,
+  recordLoginFailure,
+  isLoginThrottled,
+  clearLoginFailures
 } = require('./components/security');
 const { getScenarios, getScenario, getActiveScenario, setActiveScenario, getScenarioGraph } = require('./components/scenarioManager');
 const { processOperationalTelemetry, detectIncidentsFromTelemetry, assessOperationalImpact, solveOperationalAction, executeOperationalAction } = require('./components/operationsEngine');
@@ -222,7 +227,17 @@ app.post('/api/auth/login', async (req, res) => {
   const rawInput = (email || username || (role === 'admin' ? 'admin@delta-engine.in' : 'coordinator@delta-engine.in')).trim();
   const providedPass = (password !== undefined ? String(password) : (passkey !== undefined ? String(passkey) : '')).trim();
 
+  // Brute-force lockout protection: 5 consecutive failures = 15-minute lockout
+  if (isLoginThrottled(req.ip, rawInput)) {
+    return res.status(429).json({
+      success: false,
+      error: 'TOO_MANY_ATTEMPTS',
+      message: 'Account temporarily locked due to repeated failed login attempts. Please try again in 15 minutes.'
+    });
+  }
+
   if (!providedPass) {
+    recordLoginFailure(req.ip, rawInput);
     return res.status(401).json({
       success: false,
       error: 'Password is required to authenticate.'
@@ -283,6 +298,7 @@ app.post('/api/auth/login', async (req, res) => {
       }
 
       if (sbData?.user && !sbError) {
+        clearLoginFailures(req.ip, rawInput);
         const sbUser = sbData.user;
         const meta = sbUser.user_metadata || {};
         // Trusted server-side role resolution: NEVER trust unverified client-supplied role for ADMIN elevation!
@@ -311,8 +327,8 @@ app.post('/api/auth/login', async (req, res) => {
           sessionId
         });
 
-        // Set persistent 4-hour session cookie
-        res.setHeader('Set-Cookie', `delta_session_token=${token}; Path=/; Max-Age=${SESSION_DURATION_SECONDS}; SameSite=Lax; HttpOnly`);
+        // Set persistent session cookie with exact matching attributes
+        res.setHeader('Set-Cookie', buildSessionCookieHeader(token, SESSION_DURATION_SECONDS, req));
 
         return res.json({
           success: true,
@@ -346,6 +362,7 @@ app.post('/api/auth/login', async (req, res) => {
 
   // Strict Fail-Closed Check: Unregistered accounts are strictly rejected
   if (!userRecord) {
+    recordLoginFailure(req.ip, rawInput);
     appendForensicAuditLog('LOGIN_FAILED', targetUsername, 'UNAUTHENTICATED', 'AUTH_PORTAL', {
       ip: req.ip,
       reason: 'USER_NOT_REGISTERED'
@@ -359,6 +376,7 @@ app.post('/api/auth/login', async (req, res) => {
   // Password verification: authenticate strictly against authorized user record password
   const expectedPassword = userRecord.password;
   if (!expectedPassword || providedPass !== expectedPassword) {
+    recordLoginFailure(req.ip, rawInput);
     appendForensicAuditLog('LOGIN_FAILED', targetUsername, userRecord.role, 'AUTH_PORTAL', {
       ip: req.ip,
       reason: 'INVALID_CREDENTIALS'
@@ -369,6 +387,7 @@ app.post('/api/auth/login', async (req, res) => {
     });
   }
 
+  clearLoginFailures(req.ip, rawInput);
   const sessionId = `sess_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
   const activeSession = registerActiveSession(userRecord, req, sessionId);
 
@@ -387,8 +406,8 @@ app.post('/api/auth/login', async (req, res) => {
     sessionId
   });
 
-  // Set persistent 4-hour session cookie
-  res.setHeader('Set-Cookie', `delta_session_token=${token}; Path=/; Max-Age=${SESSION_DURATION_SECONDS}; SameSite=Lax; HttpOnly`);
+  // Set persistent session cookie with matching security attributes
+  res.setHeader('Set-Cookie', buildSessionCookieHeader(token, SESSION_DURATION_SECONDS, req));
 
   res.json({
     success: true,
@@ -489,6 +508,9 @@ app.post('/api/admin/sessions/revoke', authenticateToken, requireRole(['ADMIN'])
     targetEmail: revokedSession.email,
     reason: cleanReason
   });
+
+  // Immediately terminate any active WebSocket connections bound to this revoked session
+  terminateWebSocketsForSession(cleanSessionId);
 
   res.json({
     success: true,
@@ -621,7 +643,7 @@ app.post('/api/auth/refresh', (req, res) => {
   }
 
   const verified = verifyJwt(refreshedToken);
-  res.setHeader('Set-Cookie', `delta_session_token=${refreshedToken}; Path=/; Max-Age=${SESSION_DURATION_SECONDS}; SameSite=Lax; HttpOnly`);
+  res.setHeader('Set-Cookie', buildSessionCookieHeader(refreshedToken, SESSION_DURATION_SECONDS, req));
   res.json({
     success: true,
     token: refreshedToken,
@@ -633,29 +655,47 @@ app.post('/api/auth/refresh', (req, res) => {
 
 app.post('/api/auth/logout', (req, res) => {
   const token = extractToken(req);
-  let operatorName = req.body?.username || 'Authenticated User';
-  let role = req.body?.role || 'OPERATOR';
+  let operatorName = 'Authenticated User';
+  let role = 'OPERATOR';
+  let sessionId = null;
+  let tokenSig = null;
+
+  if (token && typeof token === 'string') {
+    const parts = token.split('.');
+    if (parts.length === 3) tokenSig = parts[2];
+  }
 
   if (token) {
     const verified = verifyJwt(token);
     if (verified) {
-      operatorName = verified.name || operatorName;
+      operatorName = verified.name || verified.username || operatorName;
       role = verified.role || role;
       if (verified.sessionId) {
+        sessionId = verified.sessionId;
         revokeActiveSession(verified.sessionId, operatorName, 'User Logout');
       }
+    } else {
+      operatorName = 'ANONYMOUS';
+      role = 'UNAUTHENTICATED';
     }
-    // Cryptographically revoke token so it cannot be replayed from client cache or history
-    revokeToken(token);
+    // Cryptographically revoke token in SQLite WAL so it cannot be replayed from client cache or history
+    revokeToken(token, operatorName, 'User Logout');
+  } else {
+    operatorName = 'ANONYMOUS';
+    role = 'UNAUTHENTICATED';
   }
+
+  // Terminate any active WebSocket connections belonging to this session or token
+  terminateWebSocketsForSession(sessionId, tokenSig);
 
   appendForensicAuditLog('OPERATOR_LOGOUT', operatorName, role, 'AUTH_PORTAL', {
     ip: req.ip,
+    sessionId,
     terminatedAt: new Date().toISOString()
   });
 
-  // Clear persistent session cookie with immediate expiration
-  res.setHeader('Set-Cookie', 'delta_session_token=; Path=/; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT; SameSite=Lax; HttpOnly');
+  // Clear persistent session cookie with matching security attributes
+  res.setHeader('Set-Cookie', clearSessionCookieHeader(req));
 
   res.json({
     success: true,
@@ -827,6 +867,40 @@ const upload = multer({
   limits: { fileSize: 20 * 1024 * 1024 }
 });
 
+/**
+ * Terminate active WebSocket connections bound to a revoked session or token signature.
+ * Enforces immediate real-time disconnection across active clients.
+ */
+function terminateWebSocketsForSession(sessionId, tokenSignature = null) {
+  if (!sessionId && !tokenSignature) return 0;
+  let closedCount = 0;
+  try {
+    wss.clients.forEach(client => {
+      const matchSession = sessionId && (client.sessionId === sessionId || client.user?.sessionId === sessionId);
+      const matchSig = tokenSignature && (client.tokenSignature === tokenSignature);
+      if (matchSession || matchSig) {
+        try {
+          client.send(JSON.stringify({
+            type: 'SESSION_REVOKED',
+            data: {
+              sessionId: sessionId || client.sessionId,
+              reason: 'Session revoked or logged out.',
+              timestamp: new Date().toISOString()
+            }
+          }));
+        } catch (_) {}
+        try {
+          client.close(1008, 'Session Revoked');
+        } catch (_) {}
+        closedCount++;
+      }
+    });
+  } catch (err) {
+    console.warn('[WS] Error terminating sockets for session:', err.message);
+  }
+  return closedCount;
+}
+
 function broadcast(message, skipClusterPublish = false) {
   try {
     const jsonStr = JSON.stringify(message);
@@ -992,7 +1066,9 @@ wss.on('connection', (ws, req) => {
   const token = extractToken(req);
   const user = token ? verifyJwt(token) : null;
   ws.user = user;
-  ws.isAuthenticated = !!user;
+  ws.sessionId = user?.sessionId || null;
+  ws.tokenSignature = (token && token.split('.').length === 3) ? token.split('.')[2] : null;
+  ws.isAuthenticated = !!(user && !user.isRevoked);
 
   try {
     ws.send(JSON.stringify({
@@ -1003,7 +1079,7 @@ wss.on('connection', (ws, req) => {
     if (process.env.DEBUG_WS) console.error('[WS Init State Error]', e.message);
   }
 
-  // Helper to authorize message-level commands
+  // Helper to authorize message-level commands with continuous revocation validation
   function authorizeWsAction(allowedRoles, actionName) {
     if (!ws.user) {
       try {
@@ -1016,6 +1092,27 @@ wss.on('connection', (ws, req) => {
       if (typeof appendForensicAuditLog === 'function') {
         appendForensicAuditLog('UNAUTHORIZED_WS_ACTION', 'ANONYMOUS', 'BLOCKED', `Unauthenticated socket action: ${actionName}`, { socketIp: ws._socket?.remoteAddress });
       }
+      return false;
+    }
+
+    // Continuous revocation check on every privileged action
+    if (
+      (ws.tokenSignature && sqliteStore.isTokenOrSessionRevoked(ws.tokenSignature)) ||
+      (ws.sessionId && sqliteStore.isTokenOrSessionRevoked(ws.sessionId)) ||
+      (ws.user.sessionId && sqliteStore.isTokenOrSessionRevoked(ws.user.sessionId))
+    ) {
+      ws.user = null;
+      ws.sessionId = null;
+      ws.tokenSignature = null;
+      ws.isAuthenticated = false;
+      try {
+        ws.send(JSON.stringify({
+          type: 'SESSION_REVOKED',
+          action: actionName,
+          error: 'Session has been revoked or logged out.'
+        }));
+        ws.close(1008, 'Session Revoked');
+      } catch (e) {}
       return false;
     }
 
@@ -1060,6 +1157,8 @@ wss.on('connection', (ws, req) => {
         const verified = candidateToken ? verifyJwt(candidateToken) : null;
         if (verified && !verified.isRevoked) {
           ws.user = verified;
+          ws.sessionId = verified.sessionId || null;
+          ws.tokenSignature = (candidateToken && candidateToken.split('.').length === 3) ? candidateToken.split('.')[2] : null;
           ws.isAuthenticated = true;
           try {
             ws.send(JSON.stringify({

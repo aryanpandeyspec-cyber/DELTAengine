@@ -264,33 +264,83 @@
     bindAdminActionButtons();
   }
 
+  // --- CROSS-TAB LOGOUT SYNCHRONIZATION ---
+  const currentTabInstanceId = 'tab_' + Date.now() + '_' + Math.random().toString(36).substring(2);
+  try {
+    const authBroadcast = new BroadcastChannel('delta_auth_channel');
+    authBroadcast.addEventListener('message', (event) => {
+      // Only process logout broadcasts originating from OTHER tabs/windows
+      if (event.data && event.data.type === 'LOGOUT' && event.data.senderTabId !== currentTabInstanceId) {
+        const path = window.location.pathname;
+        const isProtected = path.includes('admin') || path.includes('volunteer') || path.endsWith('index.html') || path === '/' || path.endsWith('/');
+        if (isProtected) {
+          try {
+            if (window.deltaSocket && typeof window.deltaSocket.close === 'function') {
+              window.deltaSocket.close(1000, 'Cross-Tab Logout');
+            }
+          } catch (_) {}
+          const authKeys = ['delta_auth_token', 'delta_user_role', 'delta_user_name', 'delta_session_id', 'delta_user_session', 'delta_user_email'];
+          authKeys.forEach(k => { try { localStorage.removeItem(k); } catch (_) {} });
+          try { sessionStorage.clear(); } catch (_) {}
+          document.body.innerHTML = '<div style="background:#0f172a;color:#ffffff;min-height:100vh;display:flex;align-items:center;justify-content:center;font-family:\'Inter\',sans-serif;font-weight:800;font-size:1.15rem;">🔒 Signed out from another tab. Redirecting...</div>';
+          window.location.replace('login.html?logged_out=cross_tab');
+        }
+      }
+    });
+  } catch (_) {}
+
+  // Fallback for browsers without BroadcastChannel via localStorage storage event
+  window.addEventListener('storage', (event) => {
+    if (event.key === 'delta_auth_token' && !event.newValue) {
+      const path = window.location.pathname;
+      const isProtected = path.includes('admin') || path.includes('volunteer') || path.endsWith('index.html') || path === '/' || path.endsWith('/');
+      if (isProtected) {
+        document.body.innerHTML = '<div style="background:#0f172a;color:#ffffff;min-height:100vh;display:flex;align-items:center;justify-content:center;font-family:\'Inter\',sans-serif;font-weight:800;font-size:1.15rem;">🔒 Signed out from another tab. Redirecting...</div>';
+        window.location.replace('login.html?logged_out=cross_tab');
+      }
+    }
+  });
+
   async function logoutUser() {
     const token = localStorage.getItem('delta_auth_token');
-    const role = currentUserRole;
-    const name = currentUserName;
+    let isServerRevoked = false;
 
-    // 1. Immediately disconnect live WebSocket
+    // 1. Immediately notify other open tabs via BroadcastChannel
+    try {
+      const channel = new BroadcastChannel('delta_auth_channel');
+      channel.postMessage({ type: 'LOGOUT', senderTabId: currentTabInstanceId, timestamp: Date.now() });
+      channel.close();
+    } catch (_) {}
+
+    // 2. Immediately disconnect live WebSocket
     try {
       if (window.deltaSocket && typeof window.deltaSocket.close === 'function') {
         window.deltaSocket.close(1000, 'User Logout');
       }
     } catch (_) {}
 
-    // 2. Call server-side cryptographic session revocation endpoint
+    // 3. Call server-side cryptographic session revocation endpoint with abort timeout
     try {
-      await fetch('/api/auth/logout', {
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 2500);
+      const res = await fetch('/api/auth/logout', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           'Authorization': token ? `Bearer ${token}` : ''
         },
-        body: JSON.stringify({ role, username: name })
+        signal: controller.signal
       });
+      clearTimeout(timeoutId);
+      if (res.ok) {
+        isServerRevoked = true;
+      }
     } catch (e) {
-      console.warn('[Auth] Offline mode during logout');
+      console.warn('[Auth] Offline or network failure during server logout:', e.message);
+      isServerRevoked = false;
     }
 
-    // 3. Exhaustive storage purge across localStorage and sessionStorage
+    // 4. Exhaustive storage purge across localStorage and sessionStorage
     const authKeys = [
       'delta_auth_token',
       'delta_user_role',
@@ -306,7 +356,7 @@
       try { sessionStorage.removeItem(k); } catch (_) {}
     });
     try { sessionStorage.clear(); } catch (_) {}
-    document.cookie = 'delta_session_token=; Path=/; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT; SameSite=Lax;';
+    document.cookie = 'delta_session_token=; Path=/; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT; SameSite=Lax; HttpOnly';
 
     currentUserRole = 'coordinator';
     currentUserName = 'Guest';
@@ -315,14 +365,15 @@
       createToast('🚪 Logged out cleanly. Session and credentials terminated.', 'info');
     }
 
-    // 4. Blank out DOM immediately so no confidential data is retained in memory or bfcache
+    // 5. Blank out DOM immediately so no confidential data is retained in memory or bfcache
     try {
       document.body.innerHTML = '<div style="background:#0f172a;color:#ffffff;min-height:100vh;display:flex;align-items:center;justify-content:center;font-family:\'Inter\',sans-serif;font-weight:800;font-size:1.15rem;letter-spacing:0.5px;">🔒 Session Terminated. Redirecting to Login...</div>';
     } catch (_) {}
 
-    // 5. Replace current location in history so Back button cannot return to authenticated view
+    // 6. Replace current location in history so Back button cannot return to authenticated view
+    const targetQuery = isServerRevoked ? 'logged_out=true' : 'logged_out=offline_unconfirmed';
     setTimeout(() => {
-      window.location.replace('login.html?logged_out=true');
+      window.location.replace(`login.html?${targetQuery}`);
     }, 150);
   }
 

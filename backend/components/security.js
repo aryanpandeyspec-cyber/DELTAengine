@@ -180,6 +180,14 @@ function touchActiveSession(sessionId) {
 function revokeActiveSession(sessionId, revokedBy = 'Super Admin', reason = 'Administrative Revocation') {
   if (!sessionId) return false;
   revokedSessionIds.add(sessionId);
+  // Persist session revocation to SQLite WAL to survive daemon restarts and multi-process architecture
+  const expiresAt = Date.now() + (SESSION_DURATION_SECONDS * 1000);
+  try {
+    sqliteStore.recordRevokedToken(sessionId, 'SESSION_ID', expiresAt, revokedBy, reason);
+  } catch (err) {
+    console.warn('[Security] SQLite session revocation persistence warning:', err.message);
+  }
+
   const s = activeSessions.get(sessionId);
   if (s) {
     s.status = 'REVOKED';
@@ -188,33 +196,54 @@ function revokeActiveSession(sessionId, revokedBy = 'Super Admin', reason = 'Adm
     s.revocationReason = reason;
     return s;
   }
-  return false;
+  return true;
 }
 
 /**
  * Revokes a specific JWT token and associated session upon user logout.
  * Ensures the token cannot be reused even if presented by client cache or replay.
+ * Persists revocation into SQLite WAL with bounded expiration.
  * @param {string} token - The raw JWT token string
+ * @param {string} revokedBy - Actor initiating revocation
+ * @param {string} reason - Cause of revocation
  * @returns {boolean} True if successfully parsed and revoked
  */
-function revokeToken(token) {
+function revokeToken(token, revokedBy = 'Self (Logout)', reason = 'User Logged Out') {
   if (!token || typeof token !== 'string') return false;
   const parts = token.split('.');
   if (parts.length === 3) {
-    revokedTokenSignatures.add(parts[2]);
+    const signature = parts[2];
+    revokedTokenSignatures.add(signature);
+
+    let expiresAt = Date.now() + (SESSION_DURATION_SECONDS * 1000);
+    let sessionId = null;
+
     try {
       const payload = JSON.parse(base64UrlDecode(parts[1]));
-      if (payload && payload.sessionId) {
-        revokedSessionIds.add(payload.sessionId);
-        const s = activeSessions.get(payload.sessionId);
-        if (s) {
-          s.status = 'LOGGED_OUT';
-          s.revokedAt = new Date().toISOString();
-          s.revokedBy = payload.name || payload.username || 'Self (Logout)';
-          s.revocationReason = 'User Logged Out';
-        }
+      if (payload) {
+        if (payload.exp) expiresAt = payload.exp * 1000;
+        if (payload.sessionId) sessionId = payload.sessionId;
       }
     } catch (_) {}
+
+    // Persist token signature revocation to SQLite WAL
+    try {
+      sqliteStore.recordRevokedToken(signature, 'TOKEN_SIGNATURE', expiresAt, revokedBy, reason);
+    } catch (err) {
+      console.warn('[Security] SQLite token signature revocation warning:', err.message);
+    }
+
+    // Also cascade session revocation if bound to a sessionId
+    if (sessionId) {
+      revokeActiveSession(sessionId, revokedBy, reason);
+      const s = activeSessions.get(sessionId);
+      if (s) {
+        s.status = 'LOGGED_OUT';
+        s.revokedAt = new Date().toISOString();
+        s.revokedBy = revokedBy;
+        s.revocationReason = reason;
+      }
+    }
     return true;
   }
   return false;
@@ -390,26 +419,44 @@ function generateJwt(payload, expiresInSeconds = SESSION_DURATION_SECONDS) {
 
 /**
  * Refreshes an active session token for another 3 hours without requiring password re-entry.
+ * Rotates the token cryptographically and revokes the predecessor token.
  * @param {string} token Current valid JWT token
  * @param {number} expiresInSeconds New lifetime in seconds (default 3 hours)
  * @returns {string|null} Refreshed JWT token or null if current token is invalid
  */
 function refreshJwt(token, expiresInSeconds = SESSION_DURATION_SECONDS) {
   const verified = verifyJwt(token);
-  if (!verified) return null;
+  if (!verified || verified.isRevoked) return null;
   const cleanPayload = {
     id: verified.id,
     name: verified.name,
     role: verified.role,
     title: verified.title,
     email: verified.email,
-    authProvider: verified.authProvider
+    authProvider: verified.authProvider,
+    sessionId: verified.sessionId || `sess_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`
   };
-  return generateJwt(cleanPayload, expiresInSeconds);
+  const newToken = generateJwt(cleanPayload, expiresInSeconds);
+
+  // Rotate token: revoke old token signature after 30-second rollover grace period
+  if (token && typeof token === 'string') {
+    const oldParts = token.split('.');
+    if (oldParts.length === 3) {
+      setTimeout(() => {
+        try {
+          sqliteStore.recordRevokedToken(oldParts[2], 'TOKEN_ROTATED', Date.now() + 60000, 'System', 'Token Rotation Refresh');
+          revokedTokenSignatures.add(oldParts[2]);
+        } catch (_) {}
+      }, 30000);
+    }
+  }
+
+  return newToken;
 }
 
 /**
  * Verifies an RFC-7519 JWT signature and expiration.
+ * Validates against both in-memory cache and persistent SQLite WAL revocation store.
  */
 function verifyJwt(token) {
   if (!token || typeof token !== 'string') return null;
@@ -427,13 +474,25 @@ function verifyJwt(token) {
     .replace(/\+/g, '-')
     .replace(/\//g, '_');
 
-  if (signature !== expectedSignature) {
+  // Constant-time comparison to prevent timing side-channel attacks
+  const sigBuf = Buffer.from(signature);
+  const expBuf = Buffer.from(expectedSignature);
+  if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
     return null; // Signature mismatch!
   }
 
+  // Fast in-memory check
   if (revokedTokenSignatures.has(signature)) {
     return { isRevoked: true, reason: 'TOKEN_REVOKED_LOGOUT' };
   }
+
+  // Persistent SQLite WAL revocation check (survives daemon/server restarts)
+  try {
+    if (sqliteStore.isTokenOrSessionRevoked(signature)) {
+      revokedTokenSignatures.add(signature);
+      return { isRevoked: true, reason: 'TOKEN_REVOKED_PERSISTENT' };
+    }
+  } catch (_) {}
 
   try {
     const payload = JSON.parse(base64UrlDecode(payloadB64));
@@ -441,14 +500,124 @@ function verifyJwt(token) {
     if (payload.exp && payload.exp < now) {
       return null; // Expired token!
     }
-    if (payload.sessionId && revokedSessionIds.has(payload.sessionId)) {
-      return { ...payload, isRevoked: true }; // Flag revoked session
+    if (payload.sessionId) {
+      if (revokedSessionIds.has(payload.sessionId)) {
+        return { ...payload, isRevoked: true, reason: 'SESSION_REVOKED' };
+      }
+      try {
+        if (sqliteStore.isTokenOrSessionRevoked(payload.sessionId)) {
+          revokedSessionIds.add(payload.sessionId);
+          return { ...payload, isRevoked: true, reason: 'SESSION_REVOKED_PERSISTENT' };
+        }
+      } catch (_) {}
     }
     return payload;
   } catch (e) {
     return null;
   }
 }
+
+/**
+ * Builds standard secure Set-Cookie header for session token.
+ * Matches domain and path attributes for reliable creation and deletion.
+ */
+function buildSessionCookieHeader(token, maxAgeSeconds = SESSION_DURATION_SECONDS, req = null) {
+  const isSecure = (req && (req.secure || req.headers?.['x-forwarded-proto'] === 'https')) || process.env.NODE_ENV === 'production';
+  let cookieStr = `delta_session_token=${token}; Path=/; Max-Age=${maxAgeSeconds}; SameSite=Lax; HttpOnly`;
+  if (isSecure) {
+    cookieStr += '; Secure';
+  }
+  return cookieStr;
+}
+
+/**
+ * Builds clear Set-Cookie header with identical path and security attributes.
+ */
+function clearSessionCookieHeader(req = null) {
+  const isSecure = (req && (req.secure || req.headers?.['x-forwarded-proto'] === 'https')) || process.env.NODE_ENV === 'production';
+  let cookieStr = 'delta_session_token=; Path=/; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT; SameSite=Lax; HttpOnly';
+  if (isSecure) {
+    cookieStr += '; Secure';
+  }
+  return cookieStr;
+}
+
+/**
+ * Validates Origin/Referer for state-changing requests authenticated solely via cookies.
+ */
+function validateCsrfForCookieAuth(req) {
+  const authHeader = req.headers?.['authorization'] || req.headers?.['x-access-token'];
+  if (authHeader) return true; // Bearer token authorization header is immune to CSRF
+
+  const method = (req.method || '').toUpperCase();
+  if (['GET', 'HEAD', 'OPTIONS'].includes(method)) return true;
+
+  const origin = req.headers?.origin;
+  const referer = req.headers?.referer;
+  const host = req.headers?.host;
+
+  if (!origin && !referer) {
+    return false; // State-changing cookie request with missing origin/referer
+  }
+
+  const targetUrl = origin || referer;
+  try {
+    const parsed = new URL(targetUrl);
+    const isLoopback = ['localhost', '127.0.0.1'].includes(parsed.hostname);
+    const matchesHost = host && (parsed.host === host || parsed.hostname === host.split(':')[0]);
+    const allowedCustom = process.env.ALLOWED_ORIGINS ? process.env.ALLOWED_ORIGINS.split(',').map(s => s.trim()) : [];
+    const isAllowedCustom = allowedCustom.includes(parsed.origin) || allowedCustom.includes(parsed.hostname);
+
+    return isLoopback || matchesHost || isAllowedCustom;
+  } catch (e) {
+    return false;
+  }
+}
+
+// In-memory Brute-Force Rate Limiter for Login Attempts
+const loginFailuresMap = new Map();
+const MAX_CONSECUTIVE_LOGIN_FAILURES = 5;
+const LOGIN_LOCKOUT_MS = 15 * 60 * 1000; // 15-minute lockout
+
+function recordLoginFailure(ip, username) {
+  const key = `${ip || '127.0.0.1'}_${(username || 'anon').toLowerCase().trim()}`;
+  const now = Date.now();
+  const entry = loginFailuresMap.get(key) || { count: 0, lockedUntil: 0 };
+  if (entry.lockedUntil > now) {
+    return entry;
+  }
+  entry.count++;
+  if (entry.count >= MAX_CONSECUTIVE_LOGIN_FAILURES) {
+    entry.lockedUntil = now + LOGIN_LOCKOUT_MS;
+  }
+  loginFailuresMap.set(key, entry);
+  return entry;
+}
+
+function isLoginThrottled(ip, username) {
+  const key = `${ip || '127.0.0.1'}_${(username || 'anon').toLowerCase().trim()}`;
+  const entry = loginFailuresMap.get(key);
+  if (!entry) return false;
+  if (entry.lockedUntil > Date.now()) {
+    return true;
+  }
+  if (entry.lockedUntil > 0 && entry.lockedUntil <= Date.now()) {
+    loginFailuresMap.delete(key);
+  }
+  return false;
+}
+
+function clearLoginFailures(ip, username) {
+  const key = `${ip || '127.0.0.1'}_${(username || 'anon').toLowerCase().trim()}`;
+  loginFailuresMap.delete(key);
+}
+
+// Periodic cleanup of expired revocations from SQLite WAL
+setInterval(() => {
+  try {
+    sqliteStore.purgeExpiredRevocations();
+  } catch (_) {}
+}, 30 * 60 * 1000);
 
 // Pre-seeded authorized operator accounts for live enterprise access
 const OPERATOR_CREDENTIALS = {
@@ -480,6 +649,17 @@ function authenticateToken(req, res, next) {
           message: 'Your active session has been terminated by an Administrator.'
         });
       }
+
+      // If authenticated strictly via cookie on a state-changing request, perform CSRF Origin check
+      const authHeader = req.headers?.['authorization'] || req.headers?.['x-access-token'];
+      if (!authHeader && !validateCsrfForCookieAuth(req)) {
+        return res.status(403).json({
+          success: false,
+          error: 'CSRF_VALIDATION_FAILED',
+          message: 'State-changing request authenticated via cookie failed origin verification.'
+        });
+      }
+
       if (verified.sessionId) {
         touchActiveSession(verified.sessionId);
       }
@@ -737,5 +917,11 @@ module.exports = {
   revokeActiveSession,
   revokeToken,
   getActiveSessions,
-  detectSecurityDiscrepancies
+  detectSecurityDiscrepancies,
+  buildSessionCookieHeader,
+  clearSessionCookieHeader,
+  validateCsrfForCookieAuth,
+  recordLoginFailure,
+  isLoginThrottled,
+  clearLoginFailures
 };

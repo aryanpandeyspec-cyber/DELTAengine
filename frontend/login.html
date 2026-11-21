@@ -688,6 +688,11 @@
           showSuccess(`Authenticated as ${verifiedName} (${verifiedRole.toUpperCase()})! Redirecting...`);
 
           setTimeout(() => {
+            const safeRedirect = getSanitizedRedirectUrl();
+            if (safeRedirect && (verifiedRole === 'admin' || !safeRedirect.includes('admin'))) {
+              window.location.replace(safeRedirect);
+              return;
+            }
             if (verifiedRole === 'admin') {
               window.location.replace('admin.html');
             } else if (verifiedRole === 'volunteer') {
@@ -705,13 +710,37 @@
       }
     }
 
+    function getSanitizedRedirectUrl() {
+      const urlParams = new URLSearchParams(window.location.search);
+      const target = urlParams.get('redirect');
+      if (!target || typeof target !== 'string') return null;
+      // Open Redirect Protection: Block protocol schemes and domain escaping
+      if (target.includes('://') || target.startsWith('//') || target.startsWith('javascript:')) return null;
+      const allowed = ['index.html', 'admin.html', 'volunteer.html', 'app.html', 'signage.html', '/index.html', '/admin.html', '/volunteer.html', '/app.html', '/signage.html', '/'];
+      const baseTarget = target.split('?')[0].split('#')[0];
+      if (allowed.includes(baseTarget)) {
+        return target;
+      }
+      return null;
+    }
+
     // Auto-forward if already authenticated, or handle logout/revocation notice
     function checkExistingAuth() {
       const urlParams = new URLSearchParams(window.location.search);
       const isLoggedOut = urlParams.get('logged_out') === 'true';
+      const isOfflineLoggedOut = urlParams.get('logged_out') === 'offline_unconfirmed';
+      const isCrossTabLoggedOut = urlParams.get('logged_out') === 'cross_tab';
       const isRevoked = urlParams.get('revoked') === 'true';
       const isExpired = urlParams.get('expired') === 'true';
 
+      if (isOfflineLoggedOut) {
+        showError('⚠️ Logged out locally. The server could not be reached to confirm cryptographic session revocation (offline mode).');
+        return;
+      }
+      if (isCrossTabLoggedOut) {
+        showSuccess('🔒 You were signed out from another browser tab or window.');
+        return;
+      }
       if (isLoggedOut) {
         showSuccess('You have been logged out securely. Back-navigation is disabled.');
         return;
@@ -727,13 +756,18 @@
 
       const token = localStorage.getItem('delta_auth_token');
       const role = (localStorage.getItem('delta_user_role') || '').toLowerCase();
-      if (token && !isLoggedOut && !isRevoked && !isExpired) {
+      if (token && !isLoggedOut && !isOfflineLoggedOut && !isCrossTabLoggedOut && !isRevoked && !isExpired) {
         fetch('/api/auth/me', {
           headers: { 'Authorization': 'Bearer ' + token }
         }).then(r => r.ok ? r.json() : null)
           .then(data => {
             if (data && data.success && data.user) {
               const userRole = String(data.user.role || '').toLowerCase();
+              const safeRedirect = getSanitizedRedirectUrl();
+              if (safeRedirect && (userRole === 'admin' || !safeRedirect.includes('admin'))) {
+                window.location.replace(safeRedirect);
+                return;
+              }
               const dest = userRole === 'admin' ? 'admin.html' : (userRole === 'volunteer' ? 'volunteer.html' : 'index.html');
               window.location.replace(dest);
             }

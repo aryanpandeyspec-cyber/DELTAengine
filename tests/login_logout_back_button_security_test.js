@@ -116,6 +116,32 @@ async function runSecurityAudit() {
   });
   logTest('Logged-out token is rejected on /api/schedule/proposals with HTTP 401', privilegedAfterLogout.status === 401);
 
+  // 1.7 SQLite WAL Persistent Revocation Verification
+  const sqliteStore = require('../backend/components/sqliteStore');
+  const tokenSig = adminToken.split('.')[2];
+  const isRevokedInSqlite = sqliteStore.isTokenOrSessionRevoked(tokenSig);
+  logTest('Revoked token signature is persisted to SQLite WAL storage across process restarts', isRevokedInSqlite === true);
+
+  // 1.8 CSRF Protection Verification on State-Changing Cookie Requests
+  const validLoginForCsrf = await sendHttp('POST', '/api/auth/login', {}, {
+    username: 'admin_marcus',
+    password: process.env.ADMIN_PASSWORD || 'deltaAdmin2026!'
+  });
+  const csrfToken = validLoginForCsrf.body?.token;
+  const csrfAttackRes = await sendHttp('POST', '/api/schedule/proposals/prop_123/approve', {
+    'Cookie': `delta_session_token=${csrfToken}`,
+    'Origin': 'https://evil-malicious-site.com'
+  }, { notes: 'malicious CSRF execution' });
+  logTest('CSRF attack via session cookie with untrusted origin is blocked with HTTP 403', csrfAttackRes.status === 403 && csrfAttackRes.body?.error === 'CSRF_VALIDATION_FAILED');
+
+  // 1.9 Brute-Force Login Lockout Verification
+  const attackerUser = `test_attacker_${Date.now()}`;
+  for (let i = 0; i < 5; i++) {
+    await sendHttp('POST', '/api/auth/login', {}, { username: attackerUser, password: 'wrongpassword' });
+  }
+  const throttledAttempt = await sendHttp('POST', '/api/auth/login', {}, { username: attackerUser, password: 'wrongpassword' });
+  logTest('5 failed logins trigger consecutive brute-force lock with HTTP 429', throttledAttempt.status === 429 && throttledAttempt.body?.error === 'TOO_MANY_ATTEMPTS');
+
   // =====================================================================
   // 2. ANTI-CACHE HEADERS TO DEFEAT BFCACHE (BACK-FORWARD CACHE)
   // =====================================================================
@@ -150,11 +176,12 @@ async function runSecurityAudit() {
 
   // 3.1 auth.js audit
   const authJs = fs.readFileSync(path.join(__dirname, '../frontend/components/auth.js'), 'utf8');
-  logTest('auth.js uses window.location.replace on logout (prevents back-button return)', authJs.includes("window.location.replace('login.html?logged_out=true')"));
+  logTest('auth.js uses window.location.replace on logout (prevents back-button return)', authJs.includes("window.location.replace") && authJs.includes("login.html?"));
   logTest('auth.js registers window.addEventListener("pageshow") bfcache trap', authJs.includes("window.addEventListener('pageshow'") && authJs.includes('event.persisted'));
   logTest('auth.js closes active WebSocket upon logout', authJs.includes('deltaSocket.close'));
   logTest('auth.js blanks out DOM prior to redirect to prevent cached snapshot flash', authJs.includes('document.body.innerHTML'));
   logTest('auth.js purges all auth keys from localStorage and sessionStorage', authJs.includes('delta_auth_token') && authJs.includes('delta_session_id') && authJs.includes('sessionStorage.clear()'));
+  logTest('auth.js broadcasts logout across tabs via BroadcastChannel and storage events', authJs.includes('BroadcastChannel') && authJs.includes('delta_auth_channel'));
 
   // 3.2 admin.html audit
   const adminHtml = fs.readFileSync(path.join(__dirname, '../frontend/admin.html'), 'utf8');
@@ -172,8 +199,10 @@ async function runSecurityAudit() {
   // 3.4 login.html audit
   const loginHtml = fs.readFileSync(path.join(__dirname, '../frontend/login.html'), 'utf8');
   logTest('login.html auto-forwards already authenticated sessions to dashboard', loginHtml.includes('checkExistingAuth'));
-  logTest('login.html uses window.location.replace on successful authentication', loginHtml.includes("window.location.replace('admin.html')") || loginHtml.includes("window.location.replace(verifiedRole"));
+  logTest('login.html uses window.location.replace on successful authentication', loginHtml.includes("window.location.replace('admin.html')") || loginHtml.includes("window.location.replace(verifiedRole") || loginHtml.includes("window.location.replace(dest)"));
   logTest('login.html registers pageshow listener for history traversal', loginHtml.includes("window.addEventListener('pageshow'"));
+  logTest('login.html enforces Open Redirect protection via getSanitizedRedirectUrl', loginHtml.includes('getSanitizedRedirectUrl') && loginHtml.includes('includes(\'://\')'));
+  logTest('login.html handles offline and cross-tab logout notifications honestly', loginHtml.includes('offline_unconfirmed') && loginHtml.includes('cross_tab'));
 
   console.log('\n==================================================================');
   console.log(`SECURITY AUDIT SUMMARY: ${passed}/${total} ASSERTIONS PASSED (${Math.round((passed / total) * 100)}%)`);

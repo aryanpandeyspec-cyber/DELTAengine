@@ -229,6 +229,33 @@ class ApiService {
     await prefs.remove('delta_user_name');
   }
 
+  /// Secure Logout: Calls server-side cryptographic session revocation endpoint,
+  /// then purges local session storage and credentials. Returns true if server confirmed.
+  Future<bool> logout() async {
+    bool serverConfirmed = false;
+    final token = _authToken;
+    if (token != null && token.isNotEmpty) {
+      final uri = Uri.parse('$_baseUrl/api/auth/logout');
+      try {
+        final response = await http.post(
+          uri,
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': 'Bearer $token',
+          },
+        ).timeout(const Duration(seconds: 3));
+        if (response.statusCode == 200) {
+          serverConfirmed = true;
+        }
+      } catch (_) {
+        // Offline during logout
+        serverConfirmed = false;
+      }
+    }
+    await clearStoredSession();
+    return serverConfirmed;
+  }
+
   /// Validate Session against Backend & check for Admin revocation
   Future<bool> validateSession() async {
     if (_authToken == null || _authToken!.isEmpty) return false;

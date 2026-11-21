@@ -547,9 +547,18 @@ class _CockpitScreenState extends State<CockpitScreen> with TickerProviderStateM
       _telemetryTimer?.cancel();
       _tickerTimer?.cancel();
       _adminSessionsTimer?.cancel();
-      await _api.clearStoredSession();
       _ws.disconnect();
+      final serverConfirmed = await _api.logout();
       if (!mounted) return;
+      if (!serverConfirmed) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('⚠️ Signed out locally. Server could not be reached to confirm cryptographic revocation (offline mode).'),
+            backgroundColor: Color(0xFFD97706),
+            duration: Duration(seconds: 4),
+          ),
+        );
+      }
       Navigator.of(context).pushReplacement(
         MaterialPageRoute(builder: (_) => const LoginScreen()),
       );
