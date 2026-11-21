@@ -534,8 +534,8 @@
           localStorage.setItem('delta_user_name', data.user?.name || 'OAuth Operator');
           showSuccess('Authenticated via Supabase OAuth! Redirecting...');
           setTimeout(() => {
-            window.location.href = verifiedRole === 'admin' ? 'admin.html' : 'index.html';
-          }, 500);
+            window.location.replace(verifiedRole === 'admin' ? 'admin.html' : 'index.html');
+          }, 400);
         } catch (err) {
           showError('OAuth session exchange failed: ' + err.message);
         }
@@ -689,11 +689,13 @@
 
           setTimeout(() => {
             if (verifiedRole === 'admin') {
-              window.location.href = 'admin.html';
+              window.location.replace('admin.html');
+            } else if (verifiedRole === 'volunteer') {
+              window.location.replace('volunteer.html');
             } else {
-              window.location.href = 'index.html';
+              window.location.replace('index.html');
             }
-          }, 400);
+          }, 350);
         } else {
           showError('Authentication succeeded but no secure token was returned.');
         }
@@ -702,6 +704,47 @@
         showError('Network error connecting to authentication server.');
       }
     }
+
+    // Auto-forward if already authenticated, or handle logout/revocation notice
+    function checkExistingAuth() {
+      const urlParams = new URLSearchParams(window.location.search);
+      const isLoggedOut = urlParams.get('logged_out') === 'true';
+      const isRevoked = urlParams.get('revoked') === 'true';
+      const isExpired = urlParams.get('expired') === 'true';
+
+      if (isLoggedOut) {
+        showSuccess('You have been logged out securely. Back-navigation is disabled.');
+        return;
+      }
+      if (isRevoked) {
+        showError('Your previous session was revoked by an Administrator.');
+        return;
+      }
+      if (isExpired) {
+        showError('Your previous session has expired. Please log in again.');
+        return;
+      }
+
+      const token = localStorage.getItem('delta_auth_token');
+      const role = (localStorage.getItem('delta_user_role') || '').toLowerCase();
+      if (token && !isLoggedOut && !isRevoked && !isExpired) {
+        fetch('/api/auth/me', {
+          headers: { 'Authorization': 'Bearer ' + token }
+        }).then(r => r.ok ? r.json() : null)
+          .then(data => {
+            if (data && data.success && data.user) {
+              const userRole = String(data.user.role || '').toLowerCase();
+              const dest = userRole === 'admin' ? 'admin.html' : (userRole === 'volunteer' ? 'volunteer.html' : 'index.html');
+              window.location.replace(dest);
+            }
+          }).catch(() => {});
+      }
+    }
+
+    checkExistingAuth();
+    window.addEventListener('pageshow', function (event) {
+      checkExistingAuth();
+    });
   </script>
 </body>
 

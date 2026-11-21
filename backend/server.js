@@ -34,6 +34,7 @@ const {
   registerActiveSession,
   touchActiveSession,
   revokeActiveSession,
+  revokeToken,
   getActiveSessions,
   detectSecurityDiscrepancies
 } = require('./components/security');
@@ -115,12 +116,19 @@ app.use(express.json({ limit: '15mb' }));
 app.use(express.urlencoded({ extended: true, limit: '15mb' }));
 app.use(rateLimiter); // Apply Rate Limiter to prevent DoS attacks
 
-// Prevent browser from caching perception engine & client scripts
+// Prevent browser from caching perception engine & client scripts (Defeats bfcache & back-button retention)
 app.use((req, res, next) => {
-  if (req.url.endsWith('.js') || req.url.endsWith('.html') || req.url.endsWith('.css') || req.url.includes('/components/')) {
-    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+  const isDocument = (req.headers['accept'] && req.headers['accept'].includes('text/html')) || 
+                     req.url.endsWith('.html') || 
+                     ['/admin', '/volunteer', '/dashboard', '/login', '/signage', '/app', '/mobile', '/'].includes(req.path);
+  const isApi = req.url.startsWith('/api/');
+  const isDynamicAsset = req.url.endsWith('.js') || req.url.endsWith('.css') || req.url.includes('/components/');
+
+  if (isDocument || isApi || isDynamicAsset) {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private, max-age=0, post-check=0, pre-check=0');
     res.setHeader('Pragma', 'no-cache');
     res.setHeader('Expires', '0');
+    res.setHeader('Surrogate-Control', 'no-store');
   }
   next();
 });
@@ -633,7 +641,12 @@ app.post('/api/auth/logout', (req, res) => {
     if (verified) {
       operatorName = verified.name || operatorName;
       role = verified.role || role;
+      if (verified.sessionId) {
+        revokeActiveSession(verified.sessionId, operatorName, 'User Logout');
+      }
     }
+    // Cryptographically revoke token so it cannot be replayed from client cache or history
+    revokeToken(token);
   }
 
   appendForensicAuditLog('OPERATOR_LOGOUT', operatorName, role, 'AUTH_PORTAL', {
@@ -641,12 +654,12 @@ app.post('/api/auth/logout', (req, res) => {
     terminatedAt: new Date().toISOString()
   });
 
-  // Clear persistent session cookie
-  res.setHeader('Set-Cookie', 'delta_session_token=; Path=/; Max-Age=0; SameSite=Lax; HttpOnly');
+  // Clear persistent session cookie with immediate expiration
+  res.setHeader('Set-Cookie', 'delta_session_token=; Path=/; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT; SameSite=Lax; HttpOnly');
 
   res.json({
     success: true,
-    message: `Session terminated cleanly for ${operatorName}.`
+    message: `Session terminated cleanly and credentials revoked for ${operatorName}.`
   });
 });
 

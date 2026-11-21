@@ -269,6 +269,14 @@
     const role = currentUserRole;
     const name = currentUserName;
 
+    // 1. Immediately disconnect live WebSocket
+    try {
+      if (window.deltaSocket && typeof window.deltaSocket.close === 'function') {
+        window.deltaSocket.close(1000, 'User Logout');
+      }
+    } catch (_) {}
+
+    // 2. Call server-side cryptographic session revocation endpoint
     try {
       await fetch('/api/auth/logout', {
         method: 'POST',
@@ -282,11 +290,23 @@
       console.warn('[Auth] Offline mode during logout');
     }
 
-    try {
-      localStorage.removeItem('delta_auth_token');
-      localStorage.removeItem('delta_user_role');
-      localStorage.removeItem('delta_user_name');
-    } catch (e) {}
+    // 3. Exhaustive storage purge across localStorage and sessionStorage
+    const authKeys = [
+      'delta_auth_token',
+      'delta_user_role',
+      'delta_user_name',
+      'delta_session_id',
+      'delta_user_session',
+      'delta_user_email',
+      'delta_identity_name',
+      'delta_identity_role'
+    ];
+    authKeys.forEach(k => {
+      try { localStorage.removeItem(k); } catch (_) {}
+      try { sessionStorage.removeItem(k); } catch (_) {}
+    });
+    try { sessionStorage.clear(); } catch (_) {}
+    document.cookie = 'delta_session_token=; Path=/; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT; SameSite=Lax;';
 
     currentUserRole = 'coordinator';
     currentUserName = 'Guest';
@@ -295,11 +315,48 @@
       createToast('🚪 Logged out cleanly. Session and credentials terminated.', 'info');
     }
 
-    // Redirect to login page
+    // 4. Blank out DOM immediately so no confidential data is retained in memory or bfcache
+    try {
+      document.body.innerHTML = '<div style="background:#0f172a;color:#ffffff;min-height:100vh;display:flex;align-items:center;justify-content:center;font-family:\'Inter\',sans-serif;font-weight:800;font-size:1.15rem;letter-spacing:0.5px;">🔒 Session Terminated. Redirecting to Login...</div>';
+    } catch (_) {}
+
+    // 5. Replace current location in history so Back button cannot return to authenticated view
     setTimeout(() => {
-      window.location.href = 'login.html';
-    }, 350);
+      window.location.replace('login.html?logged_out=true');
+    }, 150);
   }
+
+  // --- GLOBAL BACK-FORWARD CACHE (BFCACHE) & NAVIGATION TRAP ---
+  // Defeats back-button authorization bypass when page is restored from memory cache
+  window.addEventListener('pageshow', function (event) {
+    const isRestoredFromBfcache = event.persisted || (window.performance && window.performance.navigation && window.performance.navigation.type === 2);
+    const token = localStorage.getItem('delta_auth_token');
+    const path = window.location.pathname;
+    const isProtected = path.includes('admin') || path.includes('volunteer') || path.endsWith('index.html') || path === '/';
+
+    if (isRestoredFromBfcache || (!token && isProtected)) {
+      if (!token) {
+        document.body.innerHTML = '<div style="background:#0f172a;color:#ffffff;min-height:100vh;display:flex;align-items:center;justify-content:center;font-family:sans-serif;font-weight:700;">Redirecting to Login...</div>';
+        window.location.replace('login.html?redirect=' + encodeURIComponent(path) + '&unauthorized=true');
+        return;
+      }
+
+      // Revalidate active token against server
+      fetch('/api/auth/me', {
+        headers: { 'Authorization': 'Bearer ' + token }
+      }).then(res => {
+        if (!res.ok) throw new Error('Revoked');
+        return res.json();
+      }).then(data => {
+        if (!data || !data.success) throw new Error('Invalid');
+      }).catch(() => {
+        const authKeys = ['delta_auth_token', 'delta_user_role', 'delta_user_name', 'delta_session_id', 'delta_user_session', 'delta_user_email'];
+        authKeys.forEach(k => { try { localStorage.removeItem(k); } catch (_) {} });
+        document.body.innerHTML = '<div style="background:#0f172a;color:#ffffff;min-height:100vh;display:flex;align-items:center;justify-content:center;font-family:sans-serif;font-weight:700;">Session Expired. Redirecting to Login...</div>';
+        window.location.replace('login.html?expired=true');
+      });
+    }
+  });
 
   window.logoutUser = logoutUser;
   window.loginUser = loginUser;

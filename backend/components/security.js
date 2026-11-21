@@ -138,6 +138,7 @@ const SESSION_DURATION_SECONDS = 3 * 60 * 60; // 10,800 seconds = 3 Hours Sessio
 
 const activeSessions = new Map();
 const revokedSessionIds = new Set();
+const revokedTokenSignatures = new Set();
 
 function registerActiveSession(user, req, customSessionId = null) {
   const sessionId = customSessionId || `sess_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
@@ -186,6 +187,35 @@ function revokeActiveSession(sessionId, revokedBy = 'Super Admin', reason = 'Adm
     s.revokedBy = revokedBy;
     s.revocationReason = reason;
     return s;
+  }
+  return false;
+}
+
+/**
+ * Revokes a specific JWT token and associated session upon user logout.
+ * Ensures the token cannot be reused even if presented by client cache or replay.
+ * @param {string} token - The raw JWT token string
+ * @returns {boolean} True if successfully parsed and revoked
+ */
+function revokeToken(token) {
+  if (!token || typeof token !== 'string') return false;
+  const parts = token.split('.');
+  if (parts.length === 3) {
+    revokedTokenSignatures.add(parts[2]);
+    try {
+      const payload = JSON.parse(base64UrlDecode(parts[1]));
+      if (payload && payload.sessionId) {
+        revokedSessionIds.add(payload.sessionId);
+        const s = activeSessions.get(payload.sessionId);
+        if (s) {
+          s.status = 'LOGGED_OUT';
+          s.revokedAt = new Date().toISOString();
+          s.revokedBy = payload.name || payload.username || 'Self (Logout)';
+          s.revocationReason = 'User Logged Out';
+        }
+      }
+    } catch (_) {}
+    return true;
   }
   return false;
 }
@@ -399,6 +429,10 @@ function verifyJwt(token) {
 
   if (signature !== expectedSignature) {
     return null; // Signature mismatch!
+  }
+
+  if (revokedTokenSignatures.has(signature)) {
+    return { isRevoked: true, reason: 'TOKEN_REVOKED_LOGOUT' };
   }
 
   try {
@@ -701,6 +735,7 @@ module.exports = {
   registerActiveSession,
   touchActiveSession,
   revokeActiveSession,
+  revokeToken,
   getActiveSessions,
   detectSecurityDiscrepancies
 };

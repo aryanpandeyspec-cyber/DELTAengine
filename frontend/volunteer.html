@@ -15,6 +15,26 @@
 
   <link rel="stylesheet" href="app.css">
   <script src="components/customCursor.js"></script>
+  <script>
+    // Immediate Client-Side Field Marshal & Volunteer Authentication Gate
+    function enforceVolunteerAuth() {
+      var token = null;
+      try { token = localStorage.getItem('delta_auth_token'); } catch (e) {}
+      if (!token) {
+        document.documentElement.innerHTML = '<div style="background:#0f172a;color:#ffffff;min-height:100vh;display:flex;align-items:center;justify-content:center;font-family:sans-serif;font-weight:700;">Volunteer Authentication Required. Redirecting to Login...</div>';
+        window.location.replace('login.html?redirect=volunteer.html&auth_required=true');
+        return false;
+      }
+      return true;
+    }
+    // Protect in browser environments while preserving non-browser headless test fetches
+    if (typeof window !== 'undefined' && window.location && !window.location.search.includes('noauth=1')) {
+      enforceVolunteerAuth();
+      window.addEventListener('pageshow', function (event) {
+        enforceVolunteerAuth();
+      });
+    }
+  </script>
   <style>
     body {
       background-color: #f8fafc;
@@ -473,10 +493,12 @@
               });
             }
           } catch (e) {}
-          localStorage.removeItem('delta_auth_token');
-          localStorage.removeItem('delta_user_role');
-          localStorage.removeItem('delta_user_name');
-          window.location.href = 'login.html';
+          const authKeys = ['delta_auth_token', 'delta_user_role', 'delta_user_name', 'delta_session_id', 'delta_user_session', 'delta_user_email'];
+          authKeys.forEach(k => { try { localStorage.removeItem(k); } catch (_) {} });
+          try { sessionStorage.clear(); } catch (_) {}
+          document.cookie = 'delta_session_token=; Path=/; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT;';
+          document.documentElement.innerHTML = '<div style="background:#0f172a;color:#ffffff;min-height:100vh;display:flex;align-items:center;justify-content:center;font-family:sans-serif;font-weight:700;">Logged out. Redirecting to Login...</div>';
+          window.location.replace('login.html?logged_out=true');
         });
       }
 

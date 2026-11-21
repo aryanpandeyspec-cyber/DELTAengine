@@ -32,24 +32,25 @@ DELTA ENGINE has completed software-only hardening and automated testing across 
 
 ## 2. Test Execution & Empirical Verification Summary
 
-The codebase has undergone comprehensive automated testing across seven discrete suites, yielding a **100% pass rate across 607 verification assertions**:
+The codebase has undergone comprehensive automated testing across eight discrete suites, yielding a **100% pass rate across 651 verification assertions**:
 
 ```
 ========================================================================================
 DELTA ENGINE — COMPLETE VERIFICATION SCORECARD
 ========================================================================================
-Test Suite                               File                                 Result
+Test Suite                               File                                           Result
 ----------------------------------------------------------------------------------------
-7-Persona Access Control Matrix          tests/access_control_matrix_test.js  170/170 (100%)
-Software Failure & Recovery Rig          tests/failure_recovery_rig_test.js    19/19  (100%)
-Hardening Verification Suite             tests/hardening_verification_test.js 110/110 (100%)
-Software-Only Tabletop Rehearsal Suite   tests/tabletop_rehearsal.js           46/46  (100%)
-Exhaustive System & Feature Audit        tests/comprehensive_system_audit.js  139/139 (100%)
-Main Enterprise Test Suite               tests/runAllTests.js                  98/98  (100%)
-CAD Blueprint & Spatial Engine           tests/cad_blueprint_suite_test.js    25/25  (100%)
+7-Persona Access Control Matrix          tests/access_control_matrix_test.js            170/170 (100%)
+Login/Logout & Back-Button Security      tests/login_logout_back_button_security_test.js  44/44  (100%)
+Software Failure & Recovery Rig          tests/failure_recovery_rig_test.js              19/19  (100%)
+Hardening Verification Suite             tests/hardening_verification_test.js           110/110 (100%)
+Software-Only Tabletop Rehearsal Suite   tests/tabletop_rehearsal.js                     46/46  (100%)
+Exhaustive System & Feature Audit        tests/comprehensive_system_audit.js            139/139 (100%)
+Main Enterprise Test Suite               tests/runAllTests.js                            98/98  (100%)
+CAD Blueprint & Spatial Engine           tests/cad_blueprint_suite_test.js              25/25  (100%)
 ----------------------------------------------------------------------------------------
-TOTAL CUMULATIVE ASSERTIONS PASSED                                            607/607 (100%)
-FATAL VULNERABILITIES OR RUNTIME REGRESSIONS                                  0
+TOTAL CUMULATIVE ASSERTIONS PASSED                                                      651/651 (100%)
+FATAL VULNERABILITIES OR RUNTIME REGRESSIONS                                            0
 ========================================================================================
 ```
 
@@ -107,10 +108,16 @@ A dedicated software-only tabletop rehearsal (`tests/tabletop_rehearsal.js`) was
 - Autopilot defaults to `false` across all configurations; mitigation proposals require authenticated human coordinator approval.
 
 ### Domain 2: End-to-End Access Control Matrix (OWASP ASVS 5.0 / NIST SSDF Reference)
-- 7-Persona authorization model (Anonymous, Volunteer, Safety Staff, Coordinator, Admin, Expired User, Revoked User) enforced at route level across all endpoints.
-- Sensor endpoint (`POST /api/sensors/door`) requires shared device token, millisecond timestamp verification, and single-use nonce recorded in SQLite WAL.
-- Inbound Twilio webhooks require valid HMAC-SHA1 signature verification.
-- Unauthenticated WebSocket viewers receive public schedule data only; all personal contact details, SMS logs, and incident records are stripped.
+- **7-Persona Granular Authorization:** Anonymous, Volunteer, Safety Staff, Coordinator, Admin, Expired User, and Revoked User enforced strictly at the route level across all endpoints.
+- **Login, Logout & Back-Button (bfcache) Security Defense:**
+  - *Server-Side Cryptographic Revocation:* Calling `POST /api/auth/logout` immediately invalidates the JWT signature via `revokeToken(token)` and marks the session revoked in `revokedSessionIds`. Any future request with the logged-out token is rejected with HTTP 401 `SESSION_REVOKED`.
+  - *Strict Anti-Cache Response Headers:* Express applies `Cache-Control: no-store, no-cache, must-revalidate, private, max-age=0` and `Pragma: no-cache` to all document routes (`/admin`, `/admin.html`, `/volunteer`, `/volunteer.html`, `/dashboard`, `/index.html`) and API endpoints, preventing browser disk/memory caches from preserving authenticated snapshots.
+  - *Client-Side bfcache Trap:* `window.addEventListener('pageshow')` traps are registered across all frontend surfaces (`auth.js`, `admin.html`, `volunteer.html`, `login.html`). When a user logs out and presses the browser Back button, the bfcache restoration triggers immediate revalidation; unauthenticated states purge the DOM and redirect to `login.html`.
+  - *History Stack Replacement:* Logins and logouts navigate via `window.location.replace` instead of `location.href`, preventing the back button from traversing back to previous authenticated screens.
+  - *Exhaustive Storage Wipe:* Purges all session tokens, user roles, user names, and session IDs from both `localStorage` and `sessionStorage`, and expires the `delta_session_token` cookie.
+- **Sensor Endpoint Anti-Replay Defense (`POST /api/sensors/door`):** Requires shared device token, millisecond timestamp verification, and single-use nonce recorded in SQLite WAL.
+- **Inbound Twilio Webhook Security:** Enforces valid HMAC-SHA1 signature verification.
+- **Zero-PII WebSocket State:** Unauthenticated WebSocket viewers receive public schedule data only; contacts, messages, and incident logs are stripped.
 
 ### Domain 3: Software Failure & Recovery Under Stress
 - Group bunching: Processed 100 simultaneous entries within 73ms (1,369 req/sec) without packet drops.

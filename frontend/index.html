@@ -204,7 +204,7 @@
             </a>
           </li>
           <li>
-            <a href="login.html" class="sidebar-nav-link link-white" title="Sign out or switch role">
+            <a href="#" id="btn-logout" class="sidebar-nav-link link-white btn-logout-trigger" onclick="if(window.logoutUser){window.logoutUser();}else{localStorage.clear();window.location.replace('login.html');}return false;" title="Sign out or switch role">
               <span class="nav-icon">🚪</span>
               <span class="nav-label">Switch Role / Logout</span>
             </a>
