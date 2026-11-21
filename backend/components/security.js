@@ -7,6 +7,10 @@ function getOrGenerateJwtSecret() {
   if (process.env.JWT_SECRET) return process.env.JWT_SECRET;
   const secretPath = path.join(__dirname, '../data/.jwt_secret');
   try {
+    const dataDir = path.dirname(secretPath);
+    if (!fs.existsSync(dataDir)) {
+      try { fs.mkdirSync(dataDir, { recursive: true }); } catch (_) {}
+    }
     if (fs.existsSync(secretPath)) {
       const saved = fs.readFileSync(secretPath, 'utf8').trim();
       if (saved.length >= 32) return saved;
@@ -17,7 +21,8 @@ function getOrGenerateJwtSecret() {
     } catch (_) {}
     return generated;
   } catch (_) {
-    return 'delta-engine-enterprise-secure-jwt-secret-key-2025';
+    // Generate an ephemeral cryptographically random secret in memory rather than using a static constant
+    return crypto.randomBytes(32).toString('hex');
   }
 }
 const JWT_SECRET = getOrGenerateJwtSecret();
@@ -317,6 +322,13 @@ function extractToken(req) {
   const cookies = parseCookies(req);
   if (cookies['delta_session_token']) {
     return cookies['delta_session_token'];
+  }
+  if (req?.url && req.url.includes('token=')) {
+    try {
+      const urlObj = new URL(req.url, 'http://localhost');
+      const qToken = urlObj.searchParams.get('token');
+      if (qToken) return qToken.trim();
+    } catch (_) {}
   }
   return null;
 }

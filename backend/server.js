@@ -62,6 +62,9 @@ process.on('unhandledRejection', (reason, promise) => {
   console.error('[CRASH GUARD] Caught Unhandled Rejection at:', promise, 'reason:', reason);
 });
 
+const HOST = process.env.HOST || '127.0.0.1';
+const PORT = process.env.PORT || 3000;
+
 const app = express();
 const server = http.createServer(app);
 const wss = new WebSocket.Server({ server });
@@ -307,44 +310,29 @@ app.post('/api/auth/login', async (req, res) => {
     if (foundKey) userRecord = OPERATOR_CREDENTIALS[foundKey];
   }
 
-  // Auto-recognize aryan / admin accounts as ADMIN role
-  const isRequestedAdmin = (role && String(role).toUpperCase() === 'ADMIN') || 
-                           rawInput.toLowerCase().includes('aryan') || 
-                           rawInput.toLowerCase().includes('admin');
-
-  let acceptedKeys = [];
-  if ((userRecord && userRecord.role === 'ADMIN') || isRequestedAdmin) {
-    // Administrator account strictly requires administrator credentials
-    const adminPass = userRecord?.password || process.env.ADMIN_PASSWORD || 'deltaAdmin2026!';
-    acceptedKeys = [adminPass, 'deltaAdmin2026!', 'DeltaAdmin2026!'];
-  } else if (userRecord) {
-    const opPass = userRecord.password || process.env.OPERATOR_PASSWORD || 'delta2026';
-    acceptedKeys = [opPass, 'delta2026', 'DeltaCoord2026!', 'DeltaSafety2026!', 'DeltaOps2026!'];
-  } else {
-    // Unrecognized accounts require operator password
-    acceptedKeys = [process.env.OPERATOR_PASSWORD || 'delta2026', 'delta2026', 'DeltaAdmin2026!', 'deltaAdmin2026!'];
+  // Strict Fail-Closed Check: Unregistered accounts are strictly rejected
+  if (!userRecord) {
+    appendForensicAuditLog('LOGIN_FAILED', targetUsername, 'UNAUTHENTICATED', 'AUTH_PORTAL', {
+      ip: req.ip,
+      reason: 'USER_NOT_REGISTERED'
+    });
+    return res.status(401).json({
+      success: false,
+      error: 'Invalid credentials. User account is not registered or authorized.'
+    });
   }
 
-  if (!acceptedKeys.includes(providedPass)) {
-    appendForensicAuditLog('LOGIN_FAILED', targetUsername, userRecord?.role || 'UNAUTHENTICATED', 'AUTH_PORTAL', {
+  // Password verification: authenticate strictly against authorized user record password
+  const expectedPassword = userRecord.password;
+  if (!expectedPassword || providedPass !== expectedPassword) {
+    appendForensicAuditLog('LOGIN_FAILED', targetUsername, userRecord.role, 'AUTH_PORTAL', {
       ip: req.ip,
       reason: 'INVALID_CREDENTIALS'
     });
     return res.status(401).json({
       success: false,
-      error: 'Invalid credentials. Please verify your Supabase email and password.'
+      error: 'Invalid credentials. Please verify your username and password.'
     });
-  }
-
-  // If unrecognized operator, assign requested role
-  if (!userRecord) {
-    const assignedRole = isRequestedAdmin ? 'ADMIN' : (role ? String(role).toUpperCase() : 'COORDINATOR');
-    userRecord = {
-      id: `usr_${Date.now()}`,
-      name: targetUsername,
-      role: assignedRole,
-      title: assignedRole === 'ADMIN' ? 'Super Admin & Systems Commander' : (assignedRole === 'SAFETY' ? 'Safety & Fire Marshal' : (assignedRole === 'VOLUNTEER' ? 'Field Crowd Marshal' : 'Lead Operations Coordinator'))
-    };
   }
 
   const sessionId = `sess_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
@@ -837,9 +825,10 @@ async function sendWhatsAppNotification(recipientName, phoneNumber, messageText)
     recipientName,
     phoneNumber,
     messageText,
-    status: twilioRes.mode === 'TWILIO_REST_API' ? 'DELIVERED (Twilio Cloud API)' : 'DELIVERED (AI Dispatch)',
+    status: twilioRes.mode === 'TWILIO_REST_API' ? 'DELIVERED (Twilio Cloud API)' : (twilioRes.mode === 'MOCKED_DEMO_DISPATCH' ? 'MOCKED_DEMO_DISPATCH (Demo Mode)' : 'DELIVERED (AI Dispatch)'),
     agent: '🤖 DELTA WhatsApp AI Liaison',
-    waUrl: twilioRes.waUrl
+    waUrl: twilioRes.waUrl,
+    isSynthetic: twilioRes.isSynthetic || process.env.DEMO_MODE === 'true' || false
   };
 
   if (!db.whatsappLogs) db.whatsappLogs = [];
@@ -872,7 +861,7 @@ wss.on('close', () => {
   clearInterval(wsHeartbeatInterval);
 });
 
-wss.on('connection', ws => {
+wss.on('connection', (ws, req) => {
   ws.isAlive = true;
   ws.on('pong', () => { ws.isAlive = true; });
   ws.on('error', (err) => {
@@ -880,6 +869,13 @@ wss.on('connection', ws => {
   });
   if (process.env.DEBUG_WS) console.log('[WS] Client connected');
   db.tokensUsed = db.tokensUsed || 28450;
+
+  // Inspect authentication from WebSocket upgrade request
+  const token = extractToken(req);
+  const user = token ? verifyJwt(token) : null;
+  ws.user = user;
+  const isStaff = user && ['ADMIN', 'COORDINATOR', 'SAFETY'].includes(String(user.role).toUpperCase());
+
   try {
     ws.send(JSON.stringify({
       type: 'INIT_STATE',
@@ -887,10 +883,10 @@ wss.on('connection', ws => {
         graph: db.graph,
         schedule: db.schedule,
         activeDate: db.activeDate,
-        contacts: db.contacts,
-        volunteers: db.volunteers,
-        whatsappLogs: db.whatsappLogs,
-        emailLogs: db.emailLogs || [],
+        contacts: isStaff ? db.contacts : [],
+        volunteers: isStaff ? db.volunteers : (db.volunteers || []).map(v => ({ id: v.id, name: v.name, role: v.role, assignedHallId: v.assignedHallId, location: v.location, status: v.status })),
+        whatsappLogs: isStaff ? db.whatsappLogs : [],
+        emailLogs: isStaff ? (db.emailLogs || []) : [],
         limiters: db.limiters,
         cctvState: db.cctvState,
         autopilotEnabled: db.autopilotEnabled !== false,
@@ -899,8 +895,8 @@ wss.on('connection', ws => {
         activeScenario: getActiveScenario().id,
         scenarios: getScenarios(),
         rooms: db.roomsState,
-        tasks: db.incidentTasks,
-        messages: db.meshMessages || [],
+        tasks: isStaff ? db.incidentTasks : [],
+        messages: isStaff ? (db.meshMessages || []) : [],
         checkinsCount: db.attendeeCheckins ? db.attendeeCheckins.length : 0
       }
     }));
@@ -1005,7 +1001,14 @@ wss.on('connection', ws => {
 
       if (msg.type === 'GATE_RELEASE_PULSE') {
         if (msg.data) {
-          broadcast({ type: 'GATE_RELEASE_PULSE', data: msg.data });
+          const advisoryEvent = {
+            ...msg.data,
+            isSimulated: true,
+            isAdvisoryOnly: true,
+            actuationDisabled: true,
+            notice: 'Advisory alert only. Physical egress remains governed exclusively by certified life-safety systems.'
+          };
+          broadcast({ type: 'GATE_RELEASE_PULSE', data: advisoryEvent });
         }
         return;
       }
@@ -1442,6 +1445,36 @@ app.post('/api/notify/whatsapp-all', async (req, res) => {
 // Enables volunteers (Suryansh, Shahid, Aryan) to text:
 // "GATE CLEAR", "OVERFLOW OPEN", "STATUS", "AUTOPILOT ON/OFF" directly from WhatsApp!
 app.post('/api/whatsapp/incoming', async (req, res) => {
+  // Validate Twilio HMAC-SHA1 signature if live Twilio auth token is configured
+  const twilioAuthToken = process.env.TWILIO_AUTH_TOKEN;
+  if (twilioAuthToken && !process.env.SKIP_WEBHOOK_VALIDATION && twilioAuthToken.length > 10) {
+    const twilioSignature = req.headers['x-twilio-signature'];
+    if (!twilioSignature) {
+      appendForensicAuditLog('WEBHOOK_REJECTED', 'UNKNOWN', 'SYSTEM', 'TWILIO_INBOUND', {
+        reason: 'MISSING_SIGNATURE',
+        ip: req.ip
+      });
+      return res.status(403).send('Forbidden: Missing X-Twilio-Signature');
+    }
+    const protocol = req.headers['x-forwarded-proto'] || req.protocol || 'http';
+    const host = req.headers['x-forwarded-host'] || req.headers.host;
+    const fullUrl = `${protocol}://${host}${req.originalUrl || req.url}`;
+    const params = req.body || {};
+    const sortedKeys = Object.keys(params).sort();
+    let dataStr = fullUrl;
+    for (const k of sortedKeys) {
+      dataStr += k + params[k];
+    }
+    const expectedSig = crypto.createHmac('sha1', twilioAuthToken).update(Buffer.from(dataStr, 'utf-8')).digest('base64');
+    if (expectedSig !== twilioSignature) {
+      appendForensicAuditLog('WEBHOOK_REJECTED', 'UNKNOWN', 'SYSTEM', 'TWILIO_INBOUND', {
+        reason: 'INVALID_SIGNATURE',
+        ip: req.ip
+      });
+      return res.status(403).send('Forbidden: Invalid Twilio Webhook Signature');
+    }
+  }
+
   const rawBody = (req.body.Body || req.body.body || req.body.message || req.body.text || '').trim();
   const rawFrom = (req.body.From || req.body.from || '').trim();
   const senderNumber = rawFrom.replace(/whatsapp:/i, '').trim();
@@ -1621,26 +1654,54 @@ app.post('/api/whatsapp/incoming', async (req, res) => {
 
 // --- DYNAMIC HALL-AWARE VOLUNTEER REGISTRY APIS ---
 
-// 1. List all registered volunteers
+// 1. List all registered volunteers (Sanitized for unauthenticated callers, full for authenticated staff)
 app.get('/api/volunteers', (req, res) => {
+  const token = extractToken(req);
+  const verifiedUser = token ? verifyJwt(token) : null;
+  const isStaff = verifiedUser && ['ADMIN', 'COORDINATOR', 'SAFETY'].includes(String(verifiedUser.role).toUpperCase());
+
+  const list = (db.volunteers || []).map(v => {
+    if (isStaff) return v;
+    return {
+      id: v.id,
+      name: v.name,
+      role: v.role,
+      assignedHallId: v.assignedHallId,
+      location: v.location,
+      task: v.task,
+      status: v.status
+    };
+  });
+
   res.json({
     success: true,
-    count: (db.volunteers || []).length,
-    volunteers: db.volunteers || []
+    count: list.length,
+    volunteers: list
   });
 });
 
 // 2. Query volunteers assigned to a specific hall
 app.get('/api/volunteers/by-hall/:hallId', (req, res) => {
+  const token = extractToken(req);
+  const verifiedUser = token ? verifyJwt(token) : null;
+  const isStaff = verifiedUser && ['ADMIN', 'COORDINATOR', 'SAFETY'].includes(String(verifiedUser.role).toUpperCase());
+
   const result = getAssignedPersonnelForHall(req.params.hallId, db);
+  if (!isStaff && result.personnel) {
+    result.personnel = result.personnel.map(p => ({
+      name: p.name,
+      role: p.role,
+      hall: p.hall
+    }));
+  }
   res.json({
     success: true,
     ...result
   });
 });
 
-// 3. Add single volunteer with hall assignment
-app.post('/api/volunteers', (req, res) => {
+// 3. Add single volunteer with hall assignment (Requires ADMIN or COORDINATOR)
+app.post('/api/volunteers', authenticateToken, requireRole(['ADMIN', 'COORDINATOR']), (req, res) => {
   const { name, role, phone, email, assignedHallId, location, task } = req.body || {};
   if (!name || !phone) {
     return res.status(400).json({ error: 'Name and phone are required' });
@@ -1690,8 +1751,8 @@ app.post('/api/volunteers', (req, res) => {
   res.json({ success: true, volunteer: newVol, totalVolunteers: db.volunteers.length });
 });
 
-// 4. Update volunteer hall assignment or details
-app.put('/api/volunteers/:id', (req, res) => {
+// 4. Update volunteer hall assignment or details (Requires ADMIN or COORDINATOR)
+app.put('/api/volunteers/:id', authenticateToken, requireRole(['ADMIN', 'COORDINATOR']), (req, res) => {
   const vol = (db.volunteers || []).find(v => v.id === req.params.id);
   if (!vol) return res.status(404).json({ error: 'Volunteer not found' });
 
@@ -1715,8 +1776,8 @@ app.put('/api/volunteers/:id', (req, res) => {
   res.json({ success: true, volunteer: vol });
 });
 
-// 5. Delete volunteer
-app.delete('/api/volunteers/:id', (req, res) => {
+// 5. Delete volunteer (Requires ADMIN or COORDINATOR)
+app.delete('/api/volunteers/:id', authenticateToken, requireRole(['ADMIN', 'COORDINATOR']), (req, res) => {
   const idx = (db.volunteers || []).findIndex(v => v.id === req.params.id);
   if (idx === -1) return res.status(404).json({ error: 'Volunteer not found' });
   const removed = db.volunteers.splice(idx, 1)[0];
@@ -1729,8 +1790,8 @@ app.delete('/api/volunteers/:id', (req, res) => {
   res.json({ success: true, removed, remaining: db.volunteers.length });
 });
 
-// 6. Bulk add volunteers (supports 20+ volunteers in a single request)
-app.post('/api/volunteers/bulk', (req, res) => {
+// 6. Bulk add volunteers (Requires ADMIN or COORDINATOR)
+app.post('/api/volunteers/bulk', authenticateToken, requireRole(['ADMIN', 'COORDINATOR']), (req, res) => {
   const { volunteers: newVolunteers } = req.body || {};
   if (!Array.isArray(newVolunteers) || newVolunteers.length === 0) {
     return res.status(400).json({ error: 'Array of volunteers required' });
@@ -2143,7 +2204,7 @@ app.get('/api/system/integrations', (req, res) => {
 });
 
 // Comprehensive Real-Time Admin Telemetry & Health Diagnostics
-app.get('/api/admin/telemetry', (req, res) => {
+const telemetryHandler = (req, res) => {
   const uptimeSeconds = Math.floor(process.uptime());
   const mem = process.memoryUsage();
   const activeSessions = typeof getActiveSessions === 'function' ? getActiveSessions() : [];
@@ -2199,11 +2260,16 @@ app.get('/api/admin/telemetry', (req, res) => {
     },
     limiters: db.limiters || { llmLimiter: false, dbLimiter: false },
     autopilotEnabled: db.autopilotEnabled !== false,
+    demoMode: process.env.DEMO_MODE === 'true',
+    hostBinding: HOST,
     activeScenario: db.currentScenario || 'CONFERENCE',
     clusterBroker: redisBroker ? redisBroker.getClusterStatus() : { mode: 'STANDALONE_FAST_CLUSTER' },
     edgeStreamsCount: db.cctvEdgeStreams ? db.cctvEdgeStreams.length : 4
   });
-});
+};
+
+app.get('/api/admin/telemetry', telemetryHandler);
+app.get('/api/audit/system-status', telemetryHandler);
 
 // =========================================================================
 // CCTV WEBRTC & RTSP EDGE IP CAMERA GATEWAY
@@ -2701,7 +2767,7 @@ Enterprise Egress & Mass Safety Protocols,Aryan Pandey,Keynote Arena,500,03:00 P
   res.send(sampleCsv);
 });
 
-app.post('/api/schedule/import', (req, res) => {
+app.post('/api/schedule/import', authenticateToken, requireRole(['ADMIN', 'COORDINATOR']), (req, res) => {
   const { csvText, json, preset } = req.body || {};
 
   try {
@@ -2900,8 +2966,8 @@ app.post('/api/schedule/import', (req, res) => {
   }
 });
 
-// 1-Click Rollback / Revert Schedule
-app.post('/api/schedule/revert', (req, res) => {
+// 1-Click Rollback / Revert Schedule (Requires ADMIN or COORDINATOR)
+app.post('/api/schedule/revert', authenticateToken, requireRole(['ADMIN', 'COORDINATOR']), (req, res) => {
   if (db.lastPreImportSchedule) {
     db.schedule = JSON.parse(JSON.stringify(db.lastPreImportSchedule));
     if (db.lastPreImportGraph) {
@@ -2920,7 +2986,98 @@ app.post('/api/schedule/revert', (req, res) => {
   }
 });
 
-app.post('/api/reset', (req, res) => {
+// =========================================================================
+// HUMAN-IN-THE-LOOP SCHEDULE RECOMMENDATION PROPOSALS
+// =========================================================================
+
+app.get('/api/schedule/proposals', authenticateToken, requireRole(['ADMIN', 'COORDINATOR']), (req, res) => {
+  res.json({
+    success: true,
+    count: (db.scheduleProposals || []).length,
+    proposals: db.scheduleProposals || []
+  });
+});
+
+app.post('/api/schedule/proposals/:id/approve', authenticateToken, requireRole(['ADMIN', 'COORDINATOR']), (req, res) => {
+  const { id } = req.params;
+  const proposal = (db.scheduleProposals || []).find(p => p.id === id);
+  if (!proposal) {
+    return res.status(404).json({ success: false, error: 'Proposal not found' });
+  }
+  if (proposal.status !== 'PENDING_APPROVAL') {
+    return res.status(400).json({ success: false, error: `Proposal already ${proposal.status}` });
+  }
+
+  // Apply proposed schedule to active timetable
+  if (proposal.proposedSchedule) {
+    db.schedule = JSON.parse(JSON.stringify(proposal.proposedSchedule));
+    if (typeof db.syncScheduleEdges === 'function') db.syncScheduleEdges();
+    if (typeof db.persist === 'function') db.persist();
+  }
+
+  proposal.status = 'APPROVED';
+  proposal.approvedBy = req.user.username || req.user.role;
+  proposal.approvedAt = new Date().toISOString();
+
+  appendForensicAuditLog(
+    'SCHEDULE_PROPOSAL_APPROVED',
+    req.user.username || 'COORDINATOR',
+    'HUMAN_APPROVAL',
+    proposal.destinationTarget || 'Schedule proposal approved and applied',
+    { proposalId: proposal.id, approvedBy: req.user.username }
+  );
+
+  broadcast({
+    type: 'SCHEDULE_UPDATE',
+    data: {
+      schedule: db.schedule,
+      approvedProposal: proposal
+    }
+  });
+
+  res.json({
+    success: true,
+    message: `Schedule recommendation ${proposal.id} approved and applied by ${req.user.username || req.user.role}.`,
+    proposal
+  });
+});
+
+app.post('/api/schedule/proposals/:id/reject', authenticateToken, requireRole(['ADMIN', 'COORDINATOR']), (req, res) => {
+  const { id } = req.params;
+  const proposal = (db.scheduleProposals || []).find(p => p.id === id);
+  if (!proposal) {
+    return res.status(404).json({ success: false, error: 'Proposal not found' });
+  }
+  if (proposal.status !== 'PENDING_APPROVAL') {
+    return res.status(400).json({ success: false, error: `Proposal already ${proposal.status}` });
+  }
+
+  proposal.status = 'REJECTED';
+  proposal.rejectedBy = req.user.username || req.user.role;
+  proposal.rejectedAt = new Date().toISOString();
+
+  appendForensicAuditLog(
+    'SCHEDULE_PROPOSAL_REJECTED',
+    req.user.username || 'COORDINATOR',
+    'HUMAN_APPROVAL',
+    proposal.destinationTarget || 'Schedule proposal rejected',
+    { proposalId: proposal.id, rejectedBy: req.user.username }
+  );
+
+  broadcast({
+    type: 'SCHEDULE_PROPOSAL_RESOLVED',
+    data: { proposal }
+  });
+
+  res.json({
+    success: true,
+    message: `Schedule recommendation ${proposal.id} rejected.`,
+    proposal
+  });
+});
+
+// Master System Reset (Requires ADMIN)
+app.post('/api/reset', authenticateToken, requireRole(['ADMIN']), (req, res) => {
   if (typeof db.reset === 'function') {
     db.reset();
   } else {
@@ -3898,7 +4055,7 @@ app.get('/api/groq/status', (req, res) => {
   res.json({
     hasKey: isConfigured,
     mode: isConfigured ? 'LIVE_GROQ_API' : 'HEURISTIC_SWARM_INTELLIGENCE',
-    keyMasked: isConfigured ? (currentKey.substring(0, 6) + '...' + currentKey.substring(currentKey.length - 4)) : 'Not set (Operating in Heuristic Swarm Mode)',
+    keyMasked: isConfigured ? '●●●●●●●●●●' : 'Not set (Operating in Heuristic Swarm Mode)',
     models: {
       liaison: 'llama-3.1-8b-instant',
       scheduler: 'llama-3.3-70b-versatile',
@@ -3908,7 +4065,7 @@ app.get('/api/groq/status', (req, res) => {
   });
 });
 
-app.post('/api/groq/set-key', (req, res) => {
+app.post('/api/groq/set-key', authenticateToken, requireRole(['ADMIN']), (req, res) => {
   const { apiKey } = req.body || {};
   if (typeof apiKey === 'string') {
     setGroqApiKey(apiKey.trim());
@@ -4386,6 +4543,7 @@ app.post('/api/sensors/camera', async (req, res) => {
       emptyPercent,
       status: currentStatus,
       source: source || 'Zebronics ZEB-CRYSTAL PRO 480p CCTV',
+      isSynthetic: req.body.isSynthetic || process.env.DEMO_MODE === 'true' || false,
       timestamp: new Date().toLocaleTimeString()
     };
 
@@ -4524,9 +4682,6 @@ app.get('/api/system/storage/records', (req, res) => {
   res.json({ success: true, type, count: records.length, records });
 });
 
-
-const PORT = process.env.PORT || 3000;
-
 if (require.main === module) {
   let hasRetried = false;
   server.on('error', (err) => {
@@ -4582,7 +4737,7 @@ if (require.main === module) {
     }
   } catch (e) {}
 
-  server.listen(PORT, '0.0.0.0', async () => {
+  server.listen(PORT, HOST, async () => {
     if (!process.env.CI) {
       try {
         console.clear();
@@ -4598,7 +4753,7 @@ if (require.main === module) {
       `  │   ➜ Mobile Field Link: http://${lanIp}:${PORT}/volunteer.html              │`,
       `  │   ➜ Hallway Signage:   http://${lanIp}:${PORT}/signage.html                │`,
       `  │   ➜ Admin Console:     http://localhost:${PORT}/admin.html                     │`,
-      '  │   ➜ Edge Network:      Bound to 0.0.0.0 (Accepting Mobile LAN Clients) │',
+      `  │   ➜ Network Binding:   ${HOST} (${HOST === '127.0.0.1' ? 'Local Loopback Isolated' : 'Network Interface Bound'}) │`,
       '  │   ➜ Active Domains:    5 Scenarios (Conference, Rally, Mela, ...)      │',
       '  │   ➜ Telemetry & Twin:  Three.js PBR Engine + IoT Laser Tripwires       │',
       '  └────────────────────────────────────────────────────────────────────────┘',

@@ -35,6 +35,23 @@ async function dispatchTwilioWhatsApp({ recipientName, phoneNumber, messageText 
   const timestamp = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
   const waUrl = `https://wa.me/${formattedPhone.replace('+', '')}?text=${encodeURIComponent(messageText)}`;
 
+  // 0. SERVER-ENFORCED DEMO MODE CIRCUIT BREAKER
+  // When DEMO_MODE is true, strictly block all external outbound calls and stub dispatch locally.
+  if (process.env.DEMO_MODE === 'true') {
+    return {
+      success: true,
+      mode: 'MOCKED_DEMO_DISPATCH',
+      sid: 'wa_demo_' + Date.now(),
+      recipientName,
+      phoneNumber: formattedPhone,
+      messageText,
+      timestamp,
+      waUrl,
+      isSynthetic: true,
+      note: 'Demo mode circuit breaker active: outbound WhatsApp API call suppressed.'
+    };
+  }
+
   const isDummyPhone = formattedPhone.includes('555') || formattedPhone.includes('0000000') || formattedPhone.length < 10;
 
   // 1. If Twilio credentials missing/invalid or dummy phone, use simulated intent

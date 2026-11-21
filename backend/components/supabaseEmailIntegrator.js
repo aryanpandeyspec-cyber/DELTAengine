@@ -72,6 +72,18 @@ function composeAntiSpamEmailHTML(eventDetails) {
  * Uses official onboarding sender in sandbox mode and delivers to verified coordinator Aryan.
  */
 async function sendRealEmailWithResend({ to, subject, html }) {
+  // 0. SERVER-ENFORCED DEMO MODE CIRCUIT BREAKER
+  // When DEMO_MODE is true, strictly block all outbound external email delivery.
+  if (process.env.DEMO_MODE === 'true') {
+    return {
+      success: true,
+      mode: 'MOCKED_DEMO_DISPATCH',
+      isSynthetic: true,
+      id: 'demo_email_' + Date.now(),
+      reason: 'DEMO_MODE_ACTIVE: External email dispatch blocked'
+    };
+  }
+
   const apiKey = process.env.RESEND_API_KEY;
   if (!apiKey) {
     console.log('[Resend Mailer] No RESEND_API_KEY found, running in simulated mode.');

@@ -315,14 +315,25 @@ async function runAudit() {
     logFail('SELF_HEALING', 'POST /api/simulate/delay', err.message);
   }
 
-  // Test Reset DB
+  // Test Reset DB with Admin Authorization
   try {
+    const unauthReset = await httpRequest({ hostname: 'localhost', port: 3000, path: '/api/reset', method: 'POST' });
+    if (unauthReset.statusCode === 401) {
+      logPass('API_RESET_GUARD', 'Unauthenticated POST /api/reset safely rejected (HTTP 401)');
+    }
+
     const res = await httpRequest(
-      { hostname: 'localhost', port: 3000, path: '/api/reset', method: 'POST' },
+      { 
+        hostname: 'localhost', 
+        port: 3000, 
+        path: '/api/reset', 
+        method: 'POST',
+        headers: adminSessionToken ? { 'Authorization': `Bearer ${adminSessionToken}`, 'Content-Type': 'application/json' } : { 'Content-Type': 'application/json' }
+      },
       JSON.stringify({})
     );
     if (res.statusCode === 200 && res.json && res.json.success) {
-      logPass('API_RESET', 'POST /api/reset (Database & Schedule Restore)', 'Restored');
+      logPass('API_RESET', 'POST /api/reset (Database & Schedule Restore)', 'Restored with Admin Auth');
     } else {
       logFail('API_RESET', 'POST /api/reset', `Status ${res.statusCode}`);
     }
@@ -518,7 +529,13 @@ async function runAudit() {
   // Add Volunteer
   try {
     const res = await httpRequest(
-      { hostname: 'localhost', port: 3000, path: '/api/volunteers', method: 'POST' },
+      { 
+        hostname: 'localhost', 
+        port: 3000, 
+        path: '/api/volunteers', 
+        method: 'POST',
+        headers: adminSessionToken ? { 'Authorization': `Bearer ${adminSessionToken}`, 'Content-Type': 'application/json' } : { 'Content-Type': 'application/json' }
+      },
       JSON.stringify({ name: 'Test Marshal', hall: 'hall-1', phone: '+1234567890', role: 'Crowd Marshal' })
     );
     if (res.statusCode === 200 && res.json && res.json.volunteer) {
@@ -535,7 +552,13 @@ async function runAudit() {
   if (testVolId) {
     try {
       const res = await httpRequest(
-        { hostname: 'localhost', port: 3000, path: `/api/volunteers/${testVolId}`, method: 'PUT' },
+        { 
+          hostname: 'localhost', 
+          port: 3000, 
+          path: `/api/volunteers/${testVolId}`, 
+          method: 'PUT',
+          headers: adminSessionToken ? { 'Authorization': `Bearer ${adminSessionToken}`, 'Content-Type': 'application/json' } : { 'Content-Type': 'application/json' }
+        },
         JSON.stringify({ role: 'Lead Incident Commander' })
       );
       if (res.statusCode === 200 && res.json && res.json.success) {
@@ -581,7 +604,13 @@ async function runAudit() {
   // Delete test volunteer
   if (testVolId) {
     try {
-      const res = await httpRequest({ hostname: 'localhost', port: 3000, path: `/api/volunteers/${testVolId}`, method: 'DELETE' });
+      const res = await httpRequest({ 
+        hostname: 'localhost', 
+        port: 3000, 
+        path: `/api/volunteers/${testVolId}`, 
+        method: 'DELETE',
+        headers: adminSessionToken ? { 'Authorization': `Bearer ${adminSessionToken}` } : {}
+      });
       if (res.statusCode === 200) {
         logPass('VOLUNTEER_API', `DELETE /api/volunteers/${testVolId}`, 'Cleaned up');
       }
@@ -919,14 +948,20 @@ async function runAudit() {
       port: 3000,
       path: '/api/volunteers',
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' }
+      headers: adminSessionToken ? { 'Authorization': `Bearer ${adminSessionToken}`, 'Content-Type': 'application/json' } : { 'Content-Type': 'application/json' }
     }, volPayload);
     const volData = JSON.parse(volRes.body);
     if (volData.success && volData.volunteer && !volData.volunteer.name.includes('<script>') && volData.volunteer.name.includes('&lt;script&gt;')) {
       logPass('INPUT_SANITIZATION', 'XSS Input Sanitization verified on volunteer entity inputs');
       // Cleanup created test volunteer
       if (volData.volunteer.id) {
-        await httpRequest({ hostname: 'localhost', port: 3000, path: `/api/volunteers/${volData.volunteer.id}`, method: 'DELETE' });
+        await httpRequest({ 
+          hostname: 'localhost', 
+          port: 3000, 
+          path: `/api/volunteers/${volData.volunteer.id}`, 
+          method: 'DELETE',
+          headers: adminSessionToken ? { 'Authorization': `Bearer ${adminSessionToken}` } : {}
+        });
       }
     } else {
       logFail('INPUT_SANITIZATION', 'Volunteer input was not properly escaped', JSON.stringify(volData));

@@ -443,31 +443,60 @@ async function runTest14_DynamicScheduleImporterAndTour() {
   const templateCsv = await templateRes.text();
   assert(templateRes.status === 200 && templateCsv.includes('Title,Speaker,Room,Capacity,TimeSlot,StartHour,Attendees'), 'CSV Template endpoint exports valid schema headers');
 
-  // 2. Preset Ingestion (ESPORTS_ARENA)
+  // 1b. Verify unauthenticated import is rejected with 401
+  const unauthImport = await fetch(`${BASE_URL}/api/schedule/import`, { 
+    method: 'POST', 
+    headers: { 'Content-Type': 'application/json' }, 
+    body: JSON.stringify({ preset: 'ESPORTS_ARENA' }) 
+  });
+  assert(unauthImport.status === 401, 'Unauthenticated POST /api/schedule/import is strictly rejected with HTTP 401');
+
+  // Authenticate as Admin to authorize schedule import/reset operations
+  const loginRes = await fetchJson('/api/auth/login', {
+    method: 'POST',
+    body: JSON.stringify({
+      username: 'admin_marcus',
+      password: process.env.ADMIN_PASSWORD || 'deltaAdmin2026!'
+    })
+  });
+  const adminHeaders = {
+    'Authorization': `Bearer ${loginRes.token}`,
+    'Content-Type': 'application/json'
+  };
+
+  // 2. Preset Ingestion (ESPORTS_ARENA) with authorization
   const presetRes = await fetchJson('/api/schedule/import', {
     method: 'POST',
+    headers: adminHeaders,
     body: JSON.stringify({ preset: 'ESPORTS_ARENA' })
   });
   assert(presetRes && presetRes.success && presetRes.counts.halls >= 4, 'Dynamic preset importer compiles custom hall/session graph');
   assert(presetRes.graph.halls['hall-main'] && presetRes.graph.halls['hall-main'].name.includes('Main Championship Stage'), 'Preset registers dynamic arena hall topologies');
 
-  // 3. Custom CSV Ingestion
+  // 3. Custom CSV Ingestion with authorization
   const customCsv = `Title,Speaker,Room,Capacity,TimeSlot,StartHour,Attendees
 Quantum Key Distribution,Dr. Alice Rao,Quantum Lab,120,09:00 AM - 10:00 AM,9.0,95
 Post-Quantum Cryptography,Prof. Bob Vance,Security Hall,180,10:30 AM - 11:30 AM,10.5,160`;
 
   const csvImportRes = await fetchJson('/api/schedule/import', {
     method: 'POST',
+    headers: adminHeaders,
     body: JSON.stringify({ csvText: customCsv })
   });
   assert(csvImportRes && csvImportRes.success && csvImportRes.counts.topics === 2, 'Dynamic CSV parser converts raw text into schedule graph nodes & edges');
 
-  // 4. Rollback / Revert Functionality
-  const revertRes = await fetchJson('/api/schedule/revert', { method: 'POST' });
+  // 4. Rollback / Revert Functionality with authorization
+  const revertRes = await fetchJson('/api/schedule/revert', { 
+    method: 'POST',
+    headers: adminHeaders
+  });
   assert(revertRes && revertRes.success, 'Schedule snapshot rollback restores previous configuration');
 
-  // 5. Clean Baseline Reset
-  const resetRes = await fetchJson('/api/reset', { method: 'POST' });
+  // 5. Clean Baseline Reset with Admin authorization
+  const resetRes = await fetchJson('/api/reset', { 
+    method: 'POST',
+    headers: adminHeaders
+  });
   assert(resetRes && resetRes.success, 'System reset restores default conference baseline');
 
   // 6. Tour Guide DOM & Script Integrity
