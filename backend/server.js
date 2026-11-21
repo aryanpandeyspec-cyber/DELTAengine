@@ -1187,6 +1187,24 @@ wss.on('connection', (ws, req) => {
         }
         return;
       }
+
+      // Autopilot Toggle (Requires ADMIN)
+      if (msg.type === 'SET_AUTOPILOT' || msg.type === 'TOGGLE_AUTOPILOT') {
+        if (!authorizeWsAction(['ADMIN'], 'SET_AUTOPILOT')) return;
+        db.autopilotEnabled = Boolean(msg.enabled);
+        broadcast({ type: 'AUTOPILOT_TOGGLED', enabled: db.autopilotEnabled });
+        return;
+      }
+
+      // Any other action requires authentication
+      if (!ws.user) {
+        ws.send(JSON.stringify({
+          type: 'UNAUTHORIZED_ACTION',
+          action: msg.type,
+          error: `Authentication required for action: ${msg.type}. Send { type: "AUTH", token: "<jwt>" } or login via HTTP.`
+        }));
+        return;
+      }
     } catch (err) {
       if (process.env.DEBUG_WS) console.warn('[WS Message Parse Error]', err.message);
     }

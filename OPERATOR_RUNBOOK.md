@@ -1,29 +1,39 @@
 # DELTA ENGINE — OPERATOR RUNBOOK
 **Standard Operating Procedures (SOP) for Central Command & Field Personnel**
-*Document Version: 1.0.0 (Pre-Field-Test Release Gate)*
-*Classification: Venue Safety Decision-Support System (Strictly Non-Actuating)*
+*Document Version: 1.1.0 (Pre-Field-Test Gate: Software Decision-Support Only)*
+*Reviewers: Shahid Uddin Shaik, Aryan Pandey, Suryansh Singh (DELTA Operations Team)*
 
 ---
 
 ## 1. Safety Boundary & Operating Principle
+
 > [!CAUTION]
 > **LIFE-SAFETY BOUNDARY — ZERO PHYSICAL CONTROL:**
-> DELTA ENGINE is an advisory decision-support system. It **DOES NOT** physically actuate doors, turnstiles, fire barriers, or emergency egress gates. Under the National Building Code of India (NBC 2016 Part 4 / BIS SP 73:2023) and NFPA 101, all emergency egress gates must remain fail-safe, unhindered, and manually operable. No software calculation (including pressure or optical estimates) may lock, unlock, or barricade physical exits.
+> DELTA ENGINE is an advisory decision-support system. It **DOES NOT** physically actuate doors, turnstiles, fire barriers, or emergency egress gates.
+> 
+> Under the **National Building Code of India (NBC 2016 Part 4 / BIS SP 73:2023)** and **NFPA 101 Life Safety Code**, all emergency egress gates must remain fail-safe, unhindered, and manually operable at all times. No software calculation (including pressure or optical estimates) may lock, unlock, or barricade physical exits. Physical actuation logic is permanently severed in software (`actuationDisabled: true, advisoryOnly: true`).
+
+> [!IMPORTANT]
+> **DEVELOPMENT REFERENCES & READINESS BASELINE:**
+> - Standards (BIS, NBC, NFPA) and security frameworks (OWASP ASVS 5.0, NIST SP 800-218 SSDF) are utilized strictly as **engineering references and development guidance**; DELTA ENGINE does not hold official statutory certification or accreditation.
+> - Automated software checks passed 100% on commit `3fd5336` and review commits on branch `hardening-review`.
+> - **No physical hardware or live field validation has occurred.** All benchmarks to date utilized synthetic simulation frames.
+> - The next operational gate is a **controlled hardware lab bench trial** with manual ground-truth counts before any venue deployment.
 
 ---
 
 ## 2. Operating Modes & Data Provenance
 
-DELTA ENGINE enforces three distinct operating modes governed by the server-side egress policy:
+DELTA ENGINE enforces three distinct operating modes governed by server-side egress policy:
 
 | Mode | Environment Flag | Egress Policy | Provenance Label | Use Case |
 |---|---|---|---|---|
-| **DEMO_MODE** *(Default)* | `DELTA_MODE=DEMO_MODE` | 100% blocked outbound cloud (Twilio, Resend, ElevenLabs, Groq, Gemini, Supabase). | `SYNTHETIC_SIMULATION` | Lab testing, software audits, synthetic crowd simulations. |
-| **SHADOW_MODE** | `DELTA_MODE=SHADOW_MODE` | Ingests real field sensor/CCTV feeds; **100% blocks physical actions, dispatches, PA broadcasts, auto schedule shifts**. | `SHADOW_FIELD_OBSERVATION` | Venue passive observation, camera calibration, crowd density estimation pilot. |
+| **DEMO_MODE** *(Default)* | `DELTA_MODE=DEMO_MODE` | 100% blocked outbound cloud (Twilio, Resend, ElevenLabs, Groq, Gemini, Supabase). | `SYNTHETIC_DEMO` | Software audits, synthetic crowd simulations, offline testing. |
+| **SHADOW_MODE** | `DELTA_MODE=SHADOW_MODE` | Ingests real field sensor/CCTV feeds; **100% blocks physical actions, dispatches, PA broadcasts, auto schedule shifts**. | `SHADOW_FIELD_OBSERVATION` | Passive observation, camera calibration, crowd density estimation pilot. |
 | **OPERATIONAL** | `DELTA_MODE=OPERATIONAL` | Supervised operations with human coordinator sign-off required for alerts. | `LIVE_FIELD_INGRESS` | Supervised event operations with trained safety lead. |
 
 > [!IMPORTANT]
-> **FAIL-SAFE RESOLUTION:** If environment settings conflict (e.g. `SHADOW_MODE=true` and `DEMO_MODE=true`) or a typo is passed (e.g. `DELTA_MODE=OPRATIONAL`), the system **automatically fails closed to DEMO_MODE**.
+> **FAIL-SAFE RESOLUTION:** If environment settings conflict (e.g. `SHADOW_MODE=true` and `DEMO_MODE=true`) or an unrecognized value is passed (e.g. `DELTA_MODE=OPRATIONAL`), the system **automatically fails closed to DEMO_MODE**.
 
 ---
 
