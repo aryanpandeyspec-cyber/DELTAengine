@@ -27,7 +27,8 @@ const {
   refreshJwt,
   OPERATOR_CREDENTIALS, 
   authenticateToken, 
-  requireRole, 
+  requireRole,
+  authenticateDeviceOrOperator, 
   appendForensicAuditLog, 
   getForensicAuditLogs,
   registerActiveSession,
@@ -68,7 +69,31 @@ const PORT = process.env.PORT || 3000;
 
 const app = express();
 const server = http.createServer(app);
-const wss = new WebSocket.Server({ server });
+const wss = new WebSocket.Server({ 
+  server,
+  verifyClient: (info, callback) => {
+    const origin = info.req.headers.origin;
+    const host = info.req.headers.host;
+    if (origin) {
+      try {
+        const parsedOrigin = new URL(origin);
+        const isLoopback = ['localhost', '127.0.0.1'].includes(parsedOrigin.hostname);
+        const isLocalSubnet = /^192\.168\.\d+\.\d+$/.test(parsedOrigin.hostname) || /^10\.\d+\.\d+\.\d+$/.test(parsedOrigin.hostname);
+        const matchesHost = host && (parsedOrigin.host === host || parsedOrigin.hostname === host.split(':')[0]);
+        const allowedCustom = process.env.ALLOWED_ORIGINS ? process.env.ALLOWED_ORIGINS.split(',').map(s => s.trim()) : [];
+        const isAllowedCustom = allowedCustom.includes(parsedOrigin.origin) || allowedCustom.includes(parsedOrigin.hostname);
+
+        if (!isLoopback && !isLocalSubnet && !matchesHost && !isAllowedCustom) {
+          console.warn(`[WS Handshake] Rejected unauthorized origin: ${origin}`);
+          return callback(false, 403, 'Forbidden: Origin not allowed');
+        }
+      } catch (e) {
+        return callback(false, 400, 'Bad Request: Malformed origin header');
+      }
+    }
+    callback(true);
+  }
+});
 
 // Enable Cross-Origin Resource Sharing (CORS) & Strict Security Headers
 app.use((req, res, next) => {
@@ -871,6 +896,52 @@ wss.on('connection', (ws, req) => {
   if (process.env.DEBUG_WS) console.log('[WS] Client connected');
   db.tokensUsed = db.tokensUsed || 28450;
 
+  // Validate request origin for WebSocket connections
+  const origin = req.headers.origin;
+  const host = req.headers.host;
+  if (origin) {
+    try {
+      const parsedOrigin = new URL(origin);
+      const isLoopback = ['localhost', '127.0.0.1'].includes(parsedOrigin.hostname);
+      const isLocalSubnet = /^192\.168\.\d+\.\d+$/.test(parsedOrigin.hostname) || /^10\.\d+\.\d+\.\d+$/.test(parsedOrigin.hostname);
+      const matchesHost = host && (parsedOrigin.host === host || parsedOrigin.hostname === host.split(':')[0]);
+      const allowedCustom = process.env.ALLOWED_ORIGINS ? process.env.ALLOWED_ORIGINS.split(',').map(s => s.trim()) : [];
+      const isAllowedCustom = allowedCustom.includes(parsedOrigin.origin) || allowedCustom.includes(parsedOrigin.hostname);
+
+      if (!isLoopback && !isLocalSubnet && !matchesHost && !isAllowedCustom) {
+        console.warn(`[WS] Rejected connection from unauthorized origin: ${origin}`);
+        try { ws.close(1008, 'Origin not allowed'); } catch (e) {}
+        return;
+      }
+    } catch (e) {
+      console.warn(`[WS] Malformed origin header: ${origin}`);
+      try { ws.close(1008, 'Malformed origin'); } catch (e) {}
+      return;
+    }
+  }
+
+  // Explicit minimal public payload for unauthenticated public displays (e.g. hallway signage)
+  function getPublicViewerStatePayload() {
+    return {
+      schedule: db.schedule,
+      activeDate: db.activeDate,
+      activeScenario: getActiveScenario().id,
+      halls: Object.values(db.graph?.halls || {}).map(h => ({
+        id: h.id,
+        name: h.name,
+        capacity: h.capacity
+      })),
+      topics: Object.values(db.graph?.topics || {}).map(t => ({
+        id: t.id,
+        title: t.title,
+        duration: t.duration,
+        tags: t.tags
+      })),
+      operatingMode: getOperationalMode(),
+      isPublicView: true
+    };
+  }
+
   // Helper to compile state payload based on verified identity
   function getSocketStatePayload(userRecord) {
     const isStaff = userRecord && ['ADMIN', 'COORDINATOR', 'SAFETY'].includes(String(userRecord.role).toUpperCase());
@@ -911,9 +982,11 @@ wss.on('connection', (ws, req) => {
   try {
     ws.send(JSON.stringify({
       type: 'INIT_STATE',
-      data: getSocketStatePayload(ws.user)
+      data: ws.user ? getSocketStatePayload(ws.user) : getPublicViewerStatePayload()
     }));
-  } catch (e) {}
+  } catch (e) {
+    if (process.env.DEBUG_WS) console.error('[WS Init State Error]', e.message);
+  }
 
   // Helper to authorize message-level commands
   function authorizeWsAction(allowedRoles, actionName) {
@@ -994,12 +1067,12 @@ wss.on('connection', (ws, req) => {
         return;
       }
 
-      // Safe state refresh: unauthenticated clients receive sanitized baseline; staff receive full operations
+      // Safe state refresh: unauthenticated clients receive public viewer baseline; staff receive full operations
       if (msg.type === 'GET_STATE' || msg.type === 'REQUEST_STATE') {
         try {
           ws.send(JSON.stringify({
             type: 'INIT_STATE',
-            data: getSocketStatePayload(ws.user)
+            data: ws.user ? getSocketStatePayload(ws.user) : getPublicViewerStatePayload()
           }));
         } catch (e) {}
         return;
@@ -3278,7 +3351,7 @@ let lastLoggedDoorTick = 0;
 let lastLoggedFaceTick = 0;
 const TELEMETRY_LOG_COOLDOWN_MS = 6000;
 
-app.post('/api/sensors/door', async (req, res) => {
+app.post('/api/sensors/door', authenticateDeviceOrOperator, async (req, res) => {
   try {
     const { hallId, netOccupancy, entries, exits, dist1, dist2, gateId, gateName } = req.body;
     const event = req.body.event || req.body.type || (req.body.action === 'EMERGENCY_RELEASE' ? 'EMERGENCY_RELEASE' : 'DOOR_TRIGGER');
@@ -3415,15 +3488,19 @@ app.post('/api/sensors/door', async (req, res) => {
     }
 
     if (event === 'ENTRY') {
-      doorSensorTotalEntries = (entries !== undefined && entries > 0) ? entries : (doorSensorTotalEntries + 1);
-      doorSensorNetOccupancy = (netOccupancy !== undefined && netOccupancy > 0) ? netOccupancy : (doorSensorNetOccupancy + 1);
-      currentGate.entries++;
-      currentGate.net++;
+      doorSensorTotalEntries = (entries !== undefined && parseInt(entries, 10) >= 0) ? parseInt(entries, 10) : (doorSensorTotalEntries + 1);
+      doorSensorNetOccupancy = (netOccupancy !== undefined && parseInt(netOccupancy, 10) >= 0) ? parseInt(netOccupancy, 10) : (doorSensorNetOccupancy + 1);
+      currentGate.entries = (entries !== undefined && parseInt(entries, 10) >= 0) ? parseInt(entries, 10) : (currentGate.entries + 1);
+      currentGate.net = doorSensorNetOccupancy;
     } else if (event === 'EXIT') {
-      doorSensorTotalExits = (exits !== undefined && exits > 0) ? exits : (doorSensorTotalExits + 1);
-      if (doorSensorNetOccupancy > 0) doorSensorNetOccupancy--;
-      currentGate.exits++;
-      if (currentGate.net > 0) currentGate.net--;
+      doorSensorTotalExits = (exits !== undefined && parseInt(exits, 10) >= 0) ? parseInt(exits, 10) : (doorSensorTotalExits + 1);
+      if (netOccupancy !== undefined && parseInt(netOccupancy, 10) >= 0) {
+        doorSensorNetOccupancy = parseInt(netOccupancy, 10);
+      } else if (doorSensorNetOccupancy > 0) {
+        doorSensorNetOccupancy--;
+      }
+      currentGate.exits = (exits !== undefined && parseInt(exits, 10) >= 0) ? parseInt(exits, 10) : (currentGate.exits + 1);
+      currentGate.net = doorSensorNetOccupancy;
     }
     currentGate.lastUpdated = timeStr;
     try { sqliteStore.recordDoorPassage(targetGateId, event || 'ENTRY', doorSensorNetOccupancy); } catch (e) {}
@@ -3521,7 +3598,7 @@ app.post('/api/sensors/door', async (req, res) => {
 });
 
 // Endpoint for Camera Face Verification (Entry / Exit / Re-entry)
-app.post('/api/sensors/face-passage', async (req, res) => {
+app.post('/api/sensors/face-passage', authenticateDeviceOrOperator, async (req, res) => {
   const { event, attendeeId, attendeeName, netOccupancy, totalEntries, totalExits, reEntries, hallId } = req.body;
   const targetHallId = hallId || 'hall-1';
   const hall = db.graph.halls[targetHallId] || { name: 'Turing Hall', capacity: 250 };
@@ -4614,7 +4691,7 @@ let lastCctvAlertState = null;
 let lastAlertTimestamp = 0;
 
 // 1. CCTV & Webcam Room Occupancy Perception Endpoint (% Occupied / % Empty)
-app.post('/api/sensors/camera', async (req, res) => {
+app.post('/api/sensors/camera', authenticateDeviceOrOperator, async (req, res) => {
   try {
     const { hallId, peopleDetected, capacity, status, source } = req.body || {};
     const targetHallId = normalizeHallId(hallId || 'hall-1');

@@ -491,6 +491,128 @@ function requireRole(allowedRoles = []) {
   };
 }
 
+// In-memory sliding window replay cache for sensor packets (cleans up entries older than 90 seconds)
+const sensorReplayCache = new Map();
+const SENSOR_MAX_CLOCK_DRIFT_MS = 60 * 1000; // 60 seconds allowable clock drift
+
+function cleanupSensorReplayCache() {
+  const now = Date.now();
+  for (const [nonce, expiresAt] of sensorReplayCache.entries()) {
+    if (now > expiresAt) sensorReplayCache.delete(nonce);
+  }
+}
+setInterval(cleanupSensorReplayCache, 30000);
+
+/**
+ * Express Middleware: authenticateDeviceOrOperator
+ * Closes the sensor intake gap by requiring:
+ * 1. Device credential:
+ *    - 'x-device-token', 'x-sensor-key', 'x-api-key' header or req.body.deviceKey
+ *      matching SENSOR_API_KEY / DEVICE_SECRET / 'delta-sensor-device-key-2026',
+ *    - OR an operator Bearer JWT with role ADMIN, COORDINATOR, SAFETY, or VOLUNTEER.
+ * 2. Replay Protection:
+ *    - Timestamp verification: x-timestamp header or req.body.timestamp / req.body.ts
+ *      within SENSOR_MAX_CLOCK_DRIFT_MS (60s) of server clock.
+ *    - Nonce verification: x-nonce header or req.body.nonce / packetId / msgId
+ *      checked against sliding window cache to block duplicate packets.
+ */
+function authenticateDeviceOrOperator(req, res, next) {
+  // 1. Authenticate identity (Device Key or Operator JWT)
+  const deviceToken = req.headers['x-device-token'] || req.headers['x-sensor-key'] || req.headers['x-api-key'] || req.body?.deviceKey;
+  const configuredDeviceKey = process.env.SENSOR_API_KEY || process.env.DEVICE_SECRET || 'delta-sensor-device-key-2026';
+
+  let isAuthenticated = false;
+  let callerType = 'UNAUTHENTICATED';
+
+  if (deviceToken && deviceToken === configuredDeviceKey) {
+    isAuthenticated = true;
+    callerType = 'DEVICE';
+    req.sensorDevice = {
+      id: req.headers['x-device-id'] || req.body?.deviceId || req.body?.gateId || req.body?.source || 'iot-sensor-node',
+      type: 'HARDWARE_DEVICE'
+    };
+  } else {
+    // Check if operator Bearer token is provided
+    const token = extractToken(req);
+    if (token) {
+      const verified = verifyJwt(token);
+      if (verified && !verified.isRevoked && ['ADMIN', 'COORDINATOR', 'SAFETY', 'VOLUNTEER', 'DEVICE'].includes(String(verified.role).toUpperCase())) {
+        isAuthenticated = true;
+        callerType = 'OPERATOR';
+        req.user = verified;
+      }
+    }
+  }
+
+  if (!isAuthenticated) {
+    return res.status(401).json({
+      success: false,
+      error: 'UNAUTHORIZED_SENSOR_INGRESS',
+      message: 'Access denied: Valid sensor device key (x-device-token) or operator authorization token required.'
+    });
+  }
+
+  // 2. Replay & Timestamp Verification
+  const rawTimestamp = req.headers['x-timestamp'] || req.body?.timestamp || req.body?.ts;
+  let parsedTimestamp = null;
+
+  if (rawTimestamp !== undefined && rawTimestamp !== null) {
+    if (typeof rawTimestamp === 'number') {
+      parsedTimestamp = rawTimestamp;
+    } else if (!isNaN(Number(rawTimestamp))) {
+      parsedTimestamp = Number(rawTimestamp);
+    } else {
+      parsedTimestamp = Date.parse(rawTimestamp);
+    }
+  }
+
+  const now = Date.now();
+  let operationalMode = 'DEMO_MODE';
+  try {
+    const { getOperationalMode } = require('./egressPolicy');
+    operationalMode = getOperationalMode();
+  } catch (_) {
+    operationalMode = process.env.DELTA_MODE || 'DEMO_MODE';
+  }
+
+  if (!parsedTimestamp || isNaN(parsedTimestamp)) {
+    if (operationalMode === 'OPERATIONAL' || operationalMode === 'SHADOW_MODE') {
+      return res.status(403).json({
+        success: false,
+        error: 'MISSING_SENSOR_TIMESTAMP',
+        message: 'Sensor packet rejected: x-timestamp header or timestamp body property required for replay prevention.'
+      });
+    }
+    parsedTimestamp = now;
+  }
+
+  const clockDrift = Math.abs(now - parsedTimestamp);
+  if (clockDrift > SENSOR_MAX_CLOCK_DRIFT_MS) {
+    return res.status(403).json({
+      success: false,
+      error: 'CLOCK_DRIFT_EXCESSIVE',
+      message: `Sensor packet rejected: timestamp clock drift ${clockDrift}ms exceeds max permitted ${SENSOR_MAX_CLOCK_DRIFT_MS}ms.`
+    });
+  }
+
+  // Check Nonce / Message Deduplication
+  const nonce = req.headers['x-nonce'] || req.body?.nonce || req.body?.packetId || req.body?.msgId;
+  if (nonce) {
+    if (sensorReplayCache.has(nonce)) {
+      return res.status(409).json({
+        success: false,
+        error: 'REPLAY_ATTACK_DETECTED',
+        message: `Sensor packet with nonce "${nonce}" already processed within replay window.`
+      });
+    }
+    // Store in cache expiring in 90 seconds
+    sensorReplayCache.set(nonce, now + 90000);
+  }
+
+  req.sensorCallerType = callerType;
+  next();
+}
+
 // =========================================================================
 // 📜 IMMUTABLE FORENSIC AUDIT TRAIL (CRYPTOGRAPHIC SHA-256 HASH CHAINING)
 // =========================================================================
@@ -553,6 +675,7 @@ module.exports = {
   OPERATOR_CREDENTIALS,
   authenticateToken,
   requireRole,
+  authenticateDeviceOrOperator,
   appendForensicAuditLog,
   getForensicAuditLogs,
   registerActiveSession,

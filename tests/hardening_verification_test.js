@@ -108,6 +108,14 @@ async function runHardeningVerification() {
   const currentMode = egressPolicy.getOperationalMode();
   logTest('Operational mode detected', ['DEMO_MODE', 'SHADOW_MODE', 'OPERATIONAL'].includes(currentMode), `Mode: ${currentMode}`);
 
+  // Test mode typo validation: invalid/typo mode fails safely to DEMO_MODE
+  const origDeltaMode = process.env.DELTA_MODE;
+  process.env.DELTA_MODE = 'OPRATIONAL_TYPO';
+  const fallbackMode = egressPolicy.getOperationalMode();
+  logTest('Invalid DELTA_MODE typo fails safely to DEMO_MODE', fallbackMode === 'DEMO_MODE');
+  if (origDeltaMode !== undefined) process.env.DELTA_MODE = origDeltaMode;
+  else delete process.env.DELTA_MODE;
+
   // Test provenance resolution prevents client spoofing
   const demoProv = egressPolicy.resolveDataProvenance('test-source', 'VOLUNTEER');
   logTest('Server-controlled provenance calculation', typeof demoProv.isSynthetic === 'boolean' && typeof demoProv.isShadow === 'boolean');
@@ -175,12 +183,59 @@ async function runHardeningVerification() {
   }
 
   // =========================================================================
-  // 4. DECOUPLED ADVISORY DOOR SENSOR & ACTUATION SAFETY
+  // 4. SENSOR INTAKE SECURITY, REPLAY PROTECTION & ACTUATION SAFETY
   // =========================================================================
-  console.log('\n--- 4. Decoupled Advisory Door Release & Sensor Provenance ---');
+  console.log('\n--- 4. Sensor Ingress Security, Replay Defense & Actuation Safety ---');
 
-  // Trigger door sensor with EMERGENCY_RELEASE / 8.5 PSI
-  const doorPulseRes = await request('POST', '/api/sensors/door', {}, {
+  // Test 4.1: Unauthenticated sensor POST safely rejected with HTTP 401
+  const unauthSensorRes = await request('POST', '/api/sensors/door', {}, {
+    event: 'ENTRY',
+    hallId: 'hall-1',
+    gateId: 'gate-a'
+  });
+  logTest('Unauthenticated sensor intake rejected with 401', unauthSensorRes.status === 401);
+
+  // Test 4.2: Stale timestamp / clock drift > 60s rejected with HTTP 403
+  const staleTimestampRes = await request('POST', '/api/sensors/door', {
+    'x-device-token': 'delta-sensor-device-key-2026',
+    'x-timestamp': (Date.now() - 120000).toString(),
+    'x-nonce': 'stale-test-' + Date.now()
+  }, {
+    event: 'ENTRY',
+    hallId: 'hall-1'
+  });
+  logTest('Sensor packet with excessive clock drift (>60s) rejected with 403', staleTimestampRes.status === 403);
+
+  // Test 4.3: Nonce deduplication & replay protection
+  const testNonce = 'nonce-replay-detect-' + Date.now();
+  const firstPacketRes = await request('POST', '/api/sensors/door', {
+    'x-device-token': 'delta-sensor-device-key-2026',
+    'x-timestamp': Date.now().toString(),
+    'x-nonce': testNonce
+  }, {
+    event: 'ENTRY',
+    hallId: 'hall-1',
+    gateId: 'gate-a'
+  });
+  logTest('First sensor packet with unique nonce accepted (200)', firstPacketRes.status === 200);
+
+  const replayedPacketRes = await request('POST', '/api/sensors/door', {
+    'x-device-token': 'delta-sensor-device-key-2026',
+    'x-timestamp': Date.now().toString(),
+    'x-nonce': testNonce
+  }, {
+    event: 'ENTRY',
+    hallId: 'hall-1',
+    gateId: 'gate-a'
+  });
+  logTest('Duplicate nonce replay attack rejected with 409', replayedPacketRes.status === 409);
+
+  // Trigger door sensor with EMERGENCY_RELEASE / 8.5 PSI with valid device token
+  const doorPulseRes = await request('POST', '/api/sensors/door', {
+    'x-device-token': 'delta-sensor-device-key-2026',
+    'x-timestamp': Date.now().toString(),
+    'x-nonce': 'emerg-pulse-' + Date.now()
+  }, {
     action: 'EMERGENCY_RELEASE',
     hallId: 'hall-1',
     gateId: 'gate-b',
@@ -193,7 +248,11 @@ async function runHardeningVerification() {
   logTest('Door sensor returns verified provenance object', !!doorPulseRes.body?.provenance);
 
   // Normal passage with client attempting isSynthetic: false
-  const doorEntryRes = await request('POST', '/api/sensors/door', {}, {
+  const doorEntryRes = await request('POST', '/api/sensors/door', {
+    'x-device-token': 'delta-sensor-device-key-2026',
+    'x-timestamp': Date.now().toString(),
+    'x-nonce': 'entry-pulse-' + Date.now()
+  }, {
     event: 'ENTRY',
     hallId: 'hall-1',
     gateId: 'gate-a',
@@ -201,8 +260,12 @@ async function runHardeningVerification() {
   });
   logTest('Door passage returns valid provenance', !!doorEntryRes.body?.provenance);
 
-  // Face passage sensor
-  const facePassageRes = await request('POST', '/api/sensors/face-passage', {}, {
+  // Face passage sensor with valid device credentials
+  const facePassageRes = await request('POST', '/api/sensors/face-passage', {
+    'x-device-token': 'delta-sensor-device-key-2026',
+    'x-timestamp': Date.now().toString(),
+    'x-nonce': 'face-pulse-' + Date.now()
+  }, {
     event: 'ENTRY',
     attendeeId: 'att-123',
     attendeeName: 'Test Attendee',
@@ -211,8 +274,12 @@ async function runHardeningVerification() {
   });
   logTest('Face passage returns server-computed provenance', typeof facePassageRes.body?.passageData?.isSynthetic === 'boolean');
 
-  // Camera sensor
-  const cameraRes = await request('POST', '/api/sensors/camera', {}, {
+  // Camera sensor with valid device credentials
+  const cameraRes = await request('POST', '/api/sensors/camera', {
+    'x-device-token': 'delta-sensor-device-key-2026',
+    'x-timestamp': Date.now().toString(),
+    'x-nonce': 'cam-pulse-' + Date.now()
+  }, {
     hallId: 'hall-1',
     peopleDetected: 35,
     source: 'test-camera'
@@ -220,9 +287,39 @@ async function runHardeningVerification() {
   logTest('Camera sensor returns server-computed provenance', typeof cameraRes.body?.data?.isSynthetic === 'boolean');
 
   // =========================================================================
-  // 5. WEBSOCKET AUTHENTICATION & ROLE AUTHORIZATION
+  // 5. WEBSOCKET AUTHENTICATION, ORIGIN GATING & ROLE AUTHORIZATION
   // =========================================================================
   console.log('\n--- 5. WebSocket Access Control & Message Authorization ---');
+
+  // Test 5.1: Unauthorized cross-origin connection rejected with code 403 during handshake
+  await new Promise((resolve) => {
+    const evilWs = new WebSocket(WS_URL, {
+      headers: { 'Origin': 'http://malicious-external-site.com' }
+    });
+    let handled = false;
+    evilWs.on('error', (err) => {
+      if (!handled) {
+        handled = true;
+        logTest('Unauthorized WebSocket cross-origin rejected during handshake (HTTP 403)', err.message.includes('403') || err.message.includes('Unexpected server response'));
+        resolve();
+      }
+    });
+    evilWs.on('open', () => {
+      if (!handled) {
+        handled = true;
+        logTest('Unauthorized WebSocket cross-origin rejected during handshake (HTTP 403)', false, 'Socket opened unexpectedly');
+        evilWs.close();
+        resolve();
+      }
+    });
+    evilWs.on('close', (code) => {
+      if (!handled) {
+        handled = true;
+        logTest('Unauthorized WebSocket cross-origin rejected during handshake (HTTP 403)', code === 1008 || code === 1006, `Close code: ${code}`);
+        resolve();
+      }
+    });
+  });
 
   await new Promise((resolve) => {
     const ws = new WebSocket(WS_URL);
@@ -244,12 +341,14 @@ async function runHardeningVerification() {
         if (msg.type === 'INIT_STATE') {
           const state = msg.data || {};
           if (!authUpgraded) {
-            const isSanitized = (!state.contacts || state.contacts.length === 0) &&
-                                (!state.whatsappLogs || state.whatsappLogs.length === 0) &&
-                                (!state.emailLogs || state.emailLogs.length === 0) &&
-                                (!state.tasks || state.tasks.length === 0) &&
-                                (!state.messages || state.messages.length === 0);
-            logTest('Anonymous WebSocket receives sanitized state (Zero PII leak)', isSanitized);
+            const isPublicPayload = state.isPublicView === true &&
+                                    state.contacts === undefined &&
+                                    state.volunteers === undefined &&
+                                    state.whatsappLogs === undefined &&
+                                    state.emailLogs === undefined &&
+                                    state.tasks === undefined &&
+                                    state.messages === undefined;
+            logTest('Anonymous WebSocket receives strictly minimal public payload (Zero PII/logs/tasks leak)', isPublicPayload);
             stateVerified = true;
 
             // Step B: Attempt privileged action while unauthenticated

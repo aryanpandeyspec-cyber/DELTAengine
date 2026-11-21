@@ -68,7 +68,13 @@ function assert(condition, message) {
 
 async function fetchJson(endpoint, options = {}, retries = 2) {
   const url = `${BASE_URL}${endpoint}`;
-  const defaultHeaders = { 'Content-Type': 'application/json', 'Connection': 'close' };
+  const defaultHeaders = { 
+    'Content-Type': 'application/json', 
+    'Connection': 'close',
+    'x-device-token': 'delta-sensor-device-key-2026',
+    'x-timestamp': Date.now().toString(),
+    'x-nonce': 'runall-' + Math.random().toString(36).slice(2) + '-' + Date.now()
+  };
   if (adminToken && !options.noAuth && !options.headers?.Authorization) {
     defaultHeaders['Authorization'] = `Bearer ${adminToken}`;
   }
@@ -150,7 +156,12 @@ async function runTest4_WebSocketBroadcast() {
       // Trigger a door sensor ping
       fetch(`${BASE_URL}/api/sensors/door`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 
+          'Content-Type': 'application/json',
+          'x-device-token': 'delta-sensor-device-key-2026',
+          'x-timestamp': Date.now().toString(),
+          'x-nonce': 'ping-door-' + Date.now()
+        },
         body: JSON.stringify({ event: 'PULSE', hallId: 'hall-1', netOccupancy: 120, entries: 130, exits: 10 })
       }).catch(() => {});
     });

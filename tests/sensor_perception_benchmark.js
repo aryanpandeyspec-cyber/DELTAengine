@@ -39,7 +39,10 @@ function postJson(endpoint, data, token = null) {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        'Content-Length': Buffer.byteLength(postData)
+        'Content-Length': Buffer.byteLength(postData),
+        'x-device-token': 'delta-sensor-device-key-2026',
+        'x-timestamp': Date.now().toString(),
+        'x-nonce': 'bench-' + Math.random().toString(36).slice(2) + '-' + Date.now()
       }
     };
     if (token) {

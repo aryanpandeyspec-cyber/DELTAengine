@@ -7,8 +7,17 @@
  * - SHADOW_MODE: Real sensor ingestion, 100% disabled actions/dispatches (no door, SMS, email, PA).
  * - OPERATIONAL: Live production pilot with verified operator credentials.
  */
+const VALID_MODES = new Set(['DEMO_MODE', 'SHADOW_MODE', 'OPERATIONAL']);
+
 function getOperationalMode() {
-  if (process.env.DELTA_MODE) return process.env.DELTA_MODE;
+  if (process.env.DELTA_MODE) {
+    const candidate = String(process.env.DELTA_MODE).trim().toUpperCase();
+    if (VALID_MODES.has(candidate)) {
+      return candidate;
+    }
+    console.warn(`[EgressPolicy] ⚠️ Invalid DELTA_MODE "${process.env.DELTA_MODE}" detected! Failing safely to closed DEMO_MODE.`);
+    return 'DEMO_MODE';
+  }
   if (process.env.SHADOW_MODE === 'true') return 'SHADOW_MODE';
   if (process.env.DEMO_MODE === 'false') return 'OPERATIONAL';
   return 'DEMO_MODE'; // Safe containment default: DEMO_MODE unless explicitly set to false
@@ -88,6 +97,7 @@ function resolveDataProvenance(sourceHint = 'FIELD_SENSOR', verifiedRole = null)
 }
 
 module.exports = {
+  VALID_MODES,
   getOperationalMode,
   isCloudEgressPermitted,
   resolveDataProvenance
