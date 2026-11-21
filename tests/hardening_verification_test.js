@@ -115,9 +115,9 @@ async function runHardeningVerification() {
   // Verify client passing isSynthetic: false cannot spoof if DEMO_MODE is true
   if (process.env.DEMO_MODE === 'true' || currentMode === 'DEMO_MODE') {
     logTest('Demo mode strictly forces isSynthetic: true', demoProv.isSynthetic === true);
-    logTest('Demo mode blocks Twilio cloud egress', egressPolicy.isCloudEgressPermitted('twilio') === false);
-    logTest('Demo mode blocks Resend cloud egress', egressPolicy.isCloudEgressPermitted('resend') === false);
-    logTest('Demo mode blocks ElevenLabs cloud egress', egressPolicy.isCloudEgressPermitted('elevenlabs') === false);
+    logTest('Demo mode blocks Twilio cloud egress', egressPolicy.isCloudEgressPermitted('twilio').permitted === false);
+    logTest('Demo mode blocks Resend cloud egress', egressPolicy.isCloudEgressPermitted('resend').permitted === false);
+    logTest('Demo mode blocks ElevenLabs cloud egress', egressPolicy.isCloudEgressPermitted('elevenlabs').permitted === false);
   }
 
   // =========================================================================

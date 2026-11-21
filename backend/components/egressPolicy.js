@@ -8,9 +8,10 @@
  * - OPERATIONAL: Live production pilot with verified operator credentials.
  */
 function getOperationalMode() {
-  if (process.env.DEMO_MODE === 'true') return 'DEMO_MODE';
+  if (process.env.DELTA_MODE) return process.env.DELTA_MODE;
   if (process.env.SHADOW_MODE === 'true') return 'SHADOW_MODE';
-  return 'OPERATIONAL';
+  if (process.env.DEMO_MODE === 'false') return 'OPERATIONAL';
+  return 'DEMO_MODE'; // Safe containment default: DEMO_MODE unless explicitly set to false
 }
 
 /**
