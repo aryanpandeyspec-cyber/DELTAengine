@@ -4,6 +4,7 @@
 
 const { supabase } = require('./supabaseDb');
 const sqliteStore = require('./sqliteStore');
+const { isCloudEgressPermitted } = require('./egressPolicy');
 
 let syncInterval = null;
 let isSyncing = false;
@@ -24,7 +25,8 @@ function startCloudSyncWorker(intervalMs = 6000) {
   console.log(`☁️ [Cloud Sync Worker] Outbox worker initialized (Interval: ${intervalMs / 1000}s)`);
 
   syncInterval = setInterval(async () => {
-    if (isSyncing || !supabase) return;
+    const egress = isCloudEgressPermitted('Supabase');
+    if (!egress.permitted || isSyncing || !supabase) return;
     isSyncing = true;
 
     try {

@@ -104,6 +104,16 @@ function initSqliteStore() {
       );
     `);
 
+    // 8. Schema: Persistent Nonces for Sensor Anti-Replay Defense
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS sensor_nonces (
+        nonce TEXT PRIMARY KEY,
+        received_at INTEGER NOT NULL,
+        expires_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_sensor_nonces_expires ON sensor_nonces(expires_at);
+    `);
+
     isInitialized = true;
     console.log('🏛️ [SQLite WAL Engine] Initialized embedded ACID storage:', DB_FILE);
     return db;
@@ -364,6 +374,45 @@ function getPersistedTasks() {
   }
 }
 
+/**
+ * Checks and atomically records a sensor nonce.
+ * Returns true if new nonce recorded successfully.
+ * Returns false if duplicate nonce detected (replay attempt).
+ * Returns null if database is unavailable.
+ */
+function checkAndRecordNonce(nonce, expiresAt) {
+  if (!db && !initSqliteStore()) return null;
+  const now = Date.now();
+  try {
+    const stmt = db.prepare(`
+      INSERT INTO sensor_nonces (nonce, received_at, expires_at)
+      VALUES (?, ?, ?)
+    `);
+    stmt.run(String(nonce), now, expiresAt);
+    return true;
+  } catch (err) {
+    if (err.message && (err.message.includes('UNIQUE constraint failed') || err.message.includes('PRIMARY KEY'))) {
+      return false; // Replay attack detected!
+    }
+    console.warn('[SQLite] checkAndRecordNonce error:', err.message);
+    return null;
+  }
+}
+
+/**
+ * Purges expired nonces from SQLite to maintain slim footprint.
+ */
+function purgeExpiredNonces() {
+  if (!db && !initSqliteStore()) return 0;
+  try {
+    const stmt = db.prepare('DELETE FROM sensor_nonces WHERE expires_at < ?');
+    const result = stmt.run(Date.now());
+    return result?.changes || 0;
+  } catch (err) {
+    return 0;
+  }
+}
+
 module.exports = {
   recordTask,
   getPersistedTasks,
@@ -378,6 +427,8 @@ module.exports = {
   getRecentVenueShifts,
   getStorageMetrics,
   getSyncCursor,
-  setSyncCursor
+  setSyncCursor,
+  checkAndRecordNonce,
+  purgeExpiredNonces
 };
 

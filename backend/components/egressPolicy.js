@@ -18,6 +18,13 @@ function getOperationalMode() {
     console.warn(`[EgressPolicy] ⚠️ Invalid DELTA_MODE "${process.env.DELTA_MODE}" detected! Failing safely to closed DEMO_MODE.`);
     return 'DEMO_MODE';
   }
+
+  // Conflict & Ambiguity Resolution: if multiple conflicting environment flags are set, fail safely to DEMO_MODE
+  if (process.env.SHADOW_MODE === 'true' && process.env.DEMO_MODE === 'true') {
+    console.warn('[EgressPolicy] ⚠️ Conflicting environment flags: Both SHADOW_MODE and DEMO_MODE are true! Failing safely to DEMO_MODE.');
+    return 'DEMO_MODE';
+  }
+
   if (process.env.SHADOW_MODE === 'true') return 'SHADOW_MODE';
   if (process.env.DEMO_MODE === 'false') return 'OPERATIONAL';
   return 'DEMO_MODE'; // Safe containment default: DEMO_MODE unless explicitly set to false
@@ -25,7 +32,7 @@ function getOperationalMode() {
 
 /**
  * Evaluates whether outbound cloud egress is permitted for a given service.
- * @param {string} serviceName - e.g. 'Twilio', 'Resend', 'ElevenLabs', 'Groq', 'Gemini'
+ * @param {string} serviceName - e.g. 'Twilio', 'Resend', 'ElevenLabs', 'Groq', 'Gemini', 'Supabase'
  * @returns {{ permitted: boolean, mode: string, reason?: string }}
  */
 function isCloudEgressPermitted(serviceName) {
@@ -41,7 +48,7 @@ function isCloudEgressPermitted(serviceName) {
 
   if (mode === 'SHADOW_MODE') {
     // In SHADOW mode, all outbound actuation, messaging and PA broadcast systems are blocked.
-    const isActionOrDispatch = ['Twilio', 'Resend', 'ElevenLabs', 'WhatsApp', 'Email', 'PA_Voice'].includes(serviceName);
+    const isActionOrDispatch = ['Twilio', 'Resend', 'ElevenLabs', 'WhatsApp', 'Email', 'PA_Voice', 'DoorRelease', 'PhysicalAction'].includes(serviceName);
     if (isActionOrDispatch) {
       return {
         permitted: false,

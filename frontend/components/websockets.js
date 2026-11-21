@@ -90,6 +90,39 @@ function startFallbackPolling() {
   }, 8000);
 }
 
+function updateGlobalModeBanner(mode, provenance) {
+  const banner = document.getElementById('delta-mode-banner');
+  if (!banner) return;
+  const isDemo = mode === 'DEMO_MODE';
+  const isShadow = mode === 'SHADOW_MODE';
+
+  banner.className = `delta-mode-banner ${isDemo ? 'mode-demo' : isShadow ? 'mode-shadow' : 'mode-operational'}`;
+  banner.style.background = isDemo ? '#fee2e2' : isShadow ? '#fef9c3' : '#dcfce7';
+
+  const badgeEl = banner.querySelector('.delta-mode-badge');
+  if (badgeEl) {
+    badgeEl.textContent = `MODE: ${mode || 'DEMO_MODE'}`;
+    badgeEl.style.background = isDemo ? '#ef4444' : isShadow ? '#f59e0b' : '#22c55e';
+    badgeEl.style.color = isDemo ? '#fff' : isShadow ? '#000' : '#000';
+  }
+
+  const provEl = banner.querySelector('.delta-provenance-badge');
+  if (provEl) {
+    provEl.textContent = `SOURCE: ${provenance || (isDemo ? 'SYNTHETIC_SIMULATION' : isShadow ? 'SHADOW_FIELD_OBSERVATION' : 'LIVE_FIELD_INGRESS')}`;
+    provEl.style.background = isDemo ? '#fef08a' : isShadow ? '#fed7aa' : '#bbf7d0';
+  }
+
+  const egressEl = banner.querySelector('.delta-egress-badge');
+  if (egressEl) {
+    egressEl.textContent = isDemo 
+      ? 'CLOUD EGRESS: 100% BLOCKED' 
+      : isShadow 
+        ? 'ACTUATION: DISABLED (MONITOR ONLY)' 
+        : 'LIVE PILOT (SUPERVISED)';
+  }
+}
+window.updateGlobalModeBanner = updateGlobalModeBanner;
+
 function initWebSockets() {
   if (ws && (ws.readyState === WebSocket.CONNECTING || ws.readyState === WebSocket.OPEN)) {
     return;
@@ -148,6 +181,15 @@ function initWebSockets() {
         safeSyncUI(selectedNodeId);
         if (typeof window.syncAdminDashboard === 'function') {
           window.syncAdminDashboard(payload.data);
+        }
+        if (payload.data && payload.data.operatingMode) {
+          updateGlobalModeBanner(payload.data.operatingMode, payload.data.dataProvenance);
+        }
+        break;
+
+      case 'OPERATING_MODE_CHANGE':
+        if (payload.data) {
+          updateGlobalModeBanner(payload.data.mode, payload.data.provenance);
         }
         break;
 

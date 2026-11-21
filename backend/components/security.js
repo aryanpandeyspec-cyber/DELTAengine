@@ -2,6 +2,7 @@
 const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
+const sqliteStore = require('./sqliteStore');
 
 function getOrGenerateJwtSecret() {
   if (process.env.JWT_SECRET) return process.env.JWT_SECRET;
@@ -500,6 +501,7 @@ function cleanupSensorReplayCache() {
   for (const [nonce, expiresAt] of sensorReplayCache.entries()) {
     if (now > expiresAt) sensorReplayCache.delete(nonce);
   }
+  try { sqliteStore.purgeExpiredNonces(); } catch (_) {}
 }
 setInterval(cleanupSensorReplayCache, 30000);
 
@@ -598,15 +600,33 @@ function authenticateDeviceOrOperator(req, res, next) {
   // Check Nonce / Message Deduplication
   const nonce = req.headers['x-nonce'] || req.body?.nonce || req.body?.packetId || req.body?.msgId;
   if (nonce) {
-    if (sensorReplayCache.has(nonce)) {
+    const nonceStr = String(nonce);
+    const expiresAt = now + 90000;
+
+    // 1. Fast in-memory sliding window check
+    if (sensorReplayCache.has(nonceStr)) {
       return res.status(409).json({
         success: false,
         error: 'REPLAY_ATTACK_DETECTED',
-        message: `Sensor packet with nonce "${nonce}" already processed within replay window.`
+        message: `Sensor packet with nonce "${nonceStr}" already processed within replay window.`
       });
     }
-    // Store in cache expiring in 90 seconds
-    sensorReplayCache.set(nonce, now + 90000);
+
+    // 2. Persistent SQLite check (guarantees anti-replay defense survives server restart)
+    try {
+      const recorded = sqliteStore.checkAndRecordNonce(nonceStr, expiresAt);
+      if (recorded === false) {
+        sensorReplayCache.set(nonceStr, expiresAt);
+        return res.status(409).json({
+          success: false,
+          error: 'REPLAY_ATTACK_DETECTED',
+          message: `Sensor packet with nonce "${nonceStr}" already processed in persistent store. Replay defense triggered.`
+        });
+      }
+    } catch (_) {}
+
+    // Store in memory cache expiring in 90 seconds
+    sensorReplayCache.set(nonceStr, expiresAt);
   }
 
   req.sensorCallerType = callerType;

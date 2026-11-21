@@ -2,6 +2,7 @@
 require('dotenv').config({ quiet: true });
 
 const { createClient } = require('@supabase/supabase-js');
+const { isCloudEgressPermitted } = require('./egressPolicy');
 
 const supabaseUrl = process.env.SUPABASE_URL;
 const supabaseKey = process.env.SUPABASE_SECRET_KEY || process.env.SUPABASE_KEY || process.env.SUPABASE_ANON_KEY || process.env.SUPABASE_PUBLISHABLE_KEY;
@@ -12,6 +13,12 @@ const supabase = (supabaseUrl && supabaseKey)
 
 // Hydrate In-Memory Graph from Supabase PostgreSQL on Server Boot
 async function loadGraphFromSupabase(dbContainer) {
+  const egress = isCloudEgressPermitted('Supabase');
+  if (!egress.permitted) {
+    console.log(`[Supabase Egress Guard] ${egress.reason} Hydrating from local embedded storage.`);
+    return false;
+  }
+
   if (!supabase) {
     return false;
   }
@@ -57,7 +64,8 @@ async function loadGraphFromSupabase(dbContainer) {
 
 // Persist schedule changes back to Supabase PostgreSQL
 async function saveScheduleToSupabase(slotId, hallId, topicId) {
-  if (!supabase) return;
+  const egress = isCloudEgressPermitted('Supabase');
+  if (!egress.permitted || !supabase) return;
   try {
     await supabase.from('schedule_mappings').upsert({
       slot_id: slotId,

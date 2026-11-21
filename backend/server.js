@@ -938,6 +938,7 @@ wss.on('connection', (ws, req) => {
         tags: t.tags
       })),
       operatingMode: getOperationalMode(),
+      dataProvenance: resolveDataProvenance('PUBLIC_SIGNAGE', null).provenance,
       isPublicView: true
     };
   }
@@ -962,6 +963,7 @@ wss.on('connection', (ws, req) => {
       cctvState: db.cctvState,
       autopilotEnabled: db.autopilotEnabled === true,
       operatingMode: getOperationalMode(),
+      dataProvenance: resolveDataProvenance('OPERATOR_SOCKET', userRecord?.role).provenance,
       uptimeSeconds: Math.floor(process.uptime()),
       tokensUsed: db.tokensUsed,
       activeScenario: getActiveScenario().id,
@@ -1279,7 +1281,7 @@ app.get('/api/state', (req, res) => {
     emailLogs: db.emailLogs || [],
     limiters: db.limiters,
     cctvState: db.cctvState,
-    autopilotEnabled: db.autopilotEnabled !== false,
+    autopilotEnabled: db.autopilotEnabled === true,
     uptimeSeconds: Math.floor(process.uptime()),
     tokensUsed: db.tokensUsed,
     activeScenario: getActiveScenario().id,
@@ -2427,7 +2429,7 @@ const telemetryHandler = (req, res) => {
       adminCount: activeSessions.filter(s => s.role === 'ADMIN').length
     },
     limiters: db.limiters || { llmLimiter: false, dbLimiter: false },
-    autopilotEnabled: db.autopilotEnabled !== false,
+    autopilotEnabled: db.autopilotEnabled === true,
     demoMode: process.env.DEMO_MODE === 'true',
     hostBinding: HOST,
     activeScenario: db.currentScenario || 'CONFERENCE',
@@ -3346,6 +3348,66 @@ app.get('/api/sensors/doors/mesh', (req, res) => {
   res.json({ success: true, gates: db.gatesMesh, netOccupancy: doorSensorNetOccupancy });
 });
 
+// Comprehensive Sensor Health & Freshness Telemetry Endpoint (20s Stale Detection)
+app.get('/api/sensors/health', (req, res) => {
+  const nowMs = Date.now();
+  const STALE_THRESHOLD_MS = 20000; // 20s stale threshold per pre-field-test spec
+  const operatingMode = getOperationalMode();
+  const provenance = resolveDataProvenance('SENSOR_HEALTH_CHECK', req.user?.role);
+
+  const gateHealth = {};
+  if (db.gatesMesh) {
+    for (const [gId, g] of Object.entries(db.gatesMesh)) {
+      const lastSeen = g.lastSeenTimestamp || 0;
+      const elapsedMs = lastSeen > 0 ? (nowMs - lastSeen) : null;
+      const isStale = lastSeen === 0 ? true : (elapsedMs > STALE_THRESHOLD_MS);
+      gateHealth[gId] = {
+        id: g.id,
+        name: g.name,
+        hallId: g.hallId,
+        lastSeenTimestamp: lastSeen || null,
+        secondsSinceLastSeen: elapsedMs !== null ? Math.round(elapsedMs / 1000) : null,
+        isStale,
+        status: isStale ? 'STALE_UNKNOWN' : (g.status || 'HEALTHY_ACTIVE'),
+        netOccupancy: g.net || 0,
+        entries: g.entries || 0,
+        exits: g.exits || 0
+      };
+    }
+  }
+
+  const cameraHealth = {};
+  if (db.cctvMultiCam) {
+    for (const [hallId, cams] of Object.entries(db.cctvMultiCam)) {
+      cameraHealth[hallId] = {};
+      for (const [camId, c] of Object.entries(cams)) {
+        const lastSeen = c.timestamp || 0;
+        const elapsedMs = lastSeen > 0 ? (nowMs - lastSeen) : null;
+        const isStale = lastSeen === 0 ? true : (elapsedMs > STALE_THRESHOLD_MS);
+        cameraHealth[hallId][camId] = {
+          cameraId: camId,
+          hallId,
+          lastSeenTimestamp: lastSeen || null,
+          secondsSinceLastSeen: elapsedMs !== null ? Math.round(elapsedMs / 1000) : null,
+          isStale,
+          status: isStale ? 'STALE_UNKNOWN' : 'HEALTHY_STREAMING',
+          count: c.count || 0
+        };
+      }
+    }
+  }
+
+  res.json({
+    success: true,
+    operatingMode,
+    provenance,
+    staleThresholdSeconds: STALE_THRESHOLD_MS / 1000,
+    timestamp: new Date().toISOString(),
+    gates: gateHealth,
+    cameras: cameraHealth
+  });
+});
+
 // Telemetry console log throttling to keep terminal clean during high-frequency sensor ticks
 let lastLoggedDoorTick = 0;
 let lastLoggedFaceTick = 0;
@@ -3364,9 +3426,10 @@ app.post('/api/sensors/door', authenticateDeviceOrOperator, async (req, res) => 
     const targetGateId = gateId || 'gate-a';
     const targetGateName = gateName || (targetGateId === 'gate-b' ? 'Gate B (Emergency Egress)' : targetGateId === 'gate-c' ? 'Gate C (VIP Passage)' : 'Gate A (Main Entrance)');
     if (!db.gatesMesh[targetGateId]) {
-      db.gatesMesh[targetGateId] = { id: targetGateId, name: targetGateName, entries: 0, exits: 0, net: 0, hallId: targetHallId, lastUpdated: timeStr };
+      db.gatesMesh[targetGateId] = { id: targetGateId, name: targetGateName, entries: 0, exits: 0, net: 0, hallId: targetHallId, lastUpdated: timeStr, lastSeenTimestamp: Date.now() };
     }
     const currentGate = db.gatesMesh[targetGateId];
+    currentGate.lastSeenTimestamp = Date.now();
 
     // Emergency Barricade Pressure Surge (Decoupled Advisory Only - Human in the loop)
     if (event === 'EMERGENCY_RELEASE' || req.body.action === 'EMERGENCY_RELEASE') {
@@ -4797,8 +4860,8 @@ app.post('/api/sensors/camera', authenticateDeviceOrOperator, async (req, res) =
           sendWhatsAppNotification
         });
 
-        // Autonomous Venue Shift & Capacity Self-Healing Engine
-        if (db.autopilotEnabled !== false && currentCount > targetCap) {
+        // Autonomous Venue Shift & Capacity Self-Healing Engine (Autopilot must be explicitly engaged)
+        if (db.autopilotEnabled === true && currentCount > targetCap) {
           let activeTopicId = null;
           if (db.schedule) {
             for (const slotId in db.schedule) {

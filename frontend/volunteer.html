@@ -222,6 +222,15 @@
       </div>
     </header>
 
+    <!-- GLOBAL OPERATING MODE & DATA SOURCE PROVENANCE NEUBRUTALIST BANNER -->
+    <div id="delta-mode-banner" class="delta-mode-banner mode-demo" style="background:#fee2e2; border:3px solid #000; box-shadow:4px 4px 0px #000; border-radius:12px; padding:8px 12px; margin-bottom:14px; font-family:'Inter',sans-serif; font-size:11px; font-weight:800; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px;">
+      <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+        <span class="delta-mode-badge" style="background:#ef4444; color:#fff; padding:2px 8px; border:1.5px solid #000; border-radius:4px;">MODE: DEMO_MODE</span>
+        <span class="delta-provenance-badge" style="background:#fef08a; color:#854d0e; padding:2px 8px; border:1.5px solid #000; border-radius:4px;">SOURCE: SYNTHETIC</span>
+      </div>
+      <span class="delta-egress-badge" style="background:#fff; color:#000; padding:2px 6px; border:1.5px solid #000; border-radius:4px; font-size:10px;">EGRESS: BLOCKED</span>
+    </div>
+
     <!-- ROLE BRIEFING BANNER -->
     <div id="vol-role-banner" style="display:none; background:#FFDD4A; border:3px solid #000; box-shadow:4px 4px 0px #000; border-radius:12px; padding:10px 14px; margin-bottom:14px;">
       <div style="display:flex; justify-content:space-between; align-items:center;">
@@ -925,6 +934,18 @@
               div.style.color = '#1e40af';
               div.innerHTML = `📋 <strong>TASK DISPATCH:</strong> ${msg.data?.title || 'Venue Task'} at ${msg.data?.location || 'Venue'}`;
               elOrdersLog.insertBefore(div, elOrdersLog.firstChild);
+            }
+            if (msg.type === 'INIT_STATE' || msg.type === 'OPERATING_MODE_CHANGE') {
+              const mode = msg.data?.operatingMode || msg.data?.mode;
+              const prov = msg.data?.dataProvenance || msg.data?.provenance;
+              const b = document.getElementById('delta-mode-banner');
+              if (b && mode) {
+                const mb = b.querySelector('.delta-mode-badge');
+                const pb = b.querySelector('.delta-provenance-badge');
+                if (mb) mb.textContent = `MODE: ${mode}`;
+                if (pb && prov) pb.textContent = `SOURCE: ${prov}`;
+                b.style.background = mode === 'DEMO_MODE' ? '#fee2e2' : (mode === 'SHADOW_MODE' ? '#fef9c3' : '#dcfce7');
+              }
             }
             if (['STATE_UPDATE', 'INIT_STATE', 'SCHEDULE_UPDATED', 'CCTV_OCCUPANCY_UPDATE', 'ROOM_OCCUPANCY_UPDATE', 'DOOR_TRIGGER', 'GATE_MESH_UPDATE', 'SCENARIO_CHANGED', 'GRAPH_UPDATED'].includes(msg.type)) {
               syncHallState();
