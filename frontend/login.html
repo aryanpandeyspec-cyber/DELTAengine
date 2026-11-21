@@ -734,7 +734,8 @@
       const isExpired = urlParams.get('expired') === 'true';
 
       if (isOfflineLoggedOut) {
-        showError('⚠️ Logged out locally. The server could not be reached to confirm cryptographic session revocation (offline mode).');
+        showError('⚠️ Logged Out (Offline): Local credentials were cleared from this browser, but the server could not be reached to confirm cryptographic session revocation (offline mode). Pending session revocations are queued and will be retried automatically once online.');
+        syncPendingOfflineRevocations();
         return;
       }
       if (isCrossTabLoggedOut) {
@@ -774,6 +775,48 @@
           }).catch(() => {});
       }
     }
+
+    // Retry queued offline revocations when online
+    async function syncPendingOfflineRevocations() {
+      let pending;
+      try {
+        pending = JSON.parse(localStorage.getItem('delta_pending_offline_revocations') || '[]');
+      } catch (_) {
+        pending = [];
+      }
+      if (!Array.isArray(pending) || pending.length === 0) return;
+
+      const remaining = [];
+      for (const item of pending) {
+        try {
+          const res = await fetch('/api/auth/logout', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'Authorization': item.token ? `Bearer ${item.token}` : ''
+            },
+            body: JSON.stringify({ sessionId: item.sessionId })
+          });
+          if (!res.ok) {
+            remaining.push(item);
+          }
+        } catch (_) {
+          remaining.push(item);
+        }
+      }
+
+      try {
+        if (remaining.length > 0) {
+          localStorage.setItem('delta_pending_offline_revocations', JSON.stringify(remaining));
+        } else {
+          localStorage.removeItem('delta_pending_offline_revocations');
+          showSuccess('✅ Reconnected: All pending offline session revocations were confirmed by the server.');
+        }
+      } catch (_) {}
+    }
+
+    window.addEventListener('online', syncPendingOfflineRevocations);
+    document.addEventListener('DOMContentLoaded', syncPendingOfflineRevocations);
 
     checkExistingAuth();
     window.addEventListener('pageshow', function (event) {

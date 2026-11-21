@@ -178,14 +178,14 @@ function touchActiveSession(sessionId) {
 }
 
 function revokeActiveSession(sessionId, revokedBy = 'Super Admin', reason = 'Administrative Revocation') {
-  if (!sessionId) return false;
+  if (!sessionId) return { success: false, error: 'SESSION_ID_REQUIRED' };
   revokedSessionIds.add(sessionId);
   // Persist session revocation to SQLite WAL to survive daemon restarts and multi-process architecture
   const expiresAt = Date.now() + (SESSION_DURATION_SECONDS * 1000);
-  try {
-    sqliteStore.recordRevokedToken(sessionId, 'SESSION_ID', expiresAt, revokedBy, reason);
-  } catch (err) {
-    console.warn('[Security] SQLite session revocation persistence warning:', err.message);
+  const writeRes = sqliteStore.recordRevokedToken(sessionId, 'SESSION_ID', expiresAt, revokedBy, reason);
+  if (!writeRes || !writeRes.success) {
+    console.warn('[Security] SQLite session revocation persistence error:', writeRes?.error);
+    return { success: false, error: writeRes?.error || 'SQLITE_SESSION_WRITE_FAILED' };
   }
 
   const s = activeSessions.get(sessionId);
@@ -194,9 +194,9 @@ function revokeActiveSession(sessionId, revokedBy = 'Super Admin', reason = 'Adm
     s.revokedAt = new Date().toISOString();
     s.revokedBy = revokedBy;
     s.revocationReason = reason;
-    return s;
+    return { success: true, session: s };
   }
-  return true;
+  return { success: true };
 }
 
 /**
@@ -206,47 +206,46 @@ function revokeActiveSession(sessionId, revokedBy = 'Super Admin', reason = 'Adm
  * @param {string} token - The raw JWT token string
  * @param {string} revokedBy - Actor initiating revocation
  * @param {string} reason - Cause of revocation
- * @returns {boolean} True if successfully parsed and revoked
+ * @returns {{ success: boolean, error?: string, signature?: string, sessionId?: string }}
  */
 function revokeToken(token, revokedBy = 'Self (Logout)', reason = 'User Logged Out') {
-  if (!token || typeof token !== 'string') return false;
+  if (!token || typeof token !== 'string') return { success: false, error: 'INVALID_TOKEN' };
   const parts = token.split('.');
-  if (parts.length === 3) {
-    const signature = parts[2];
-    revokedTokenSignatures.add(signature);
+  if (parts.length !== 3) return { success: false, error: 'INVALID_TOKEN_FORMAT' };
 
-    let expiresAt = Date.now() + (SESSION_DURATION_SECONDS * 1000);
-    let sessionId = null;
+  const signature = parts[2];
+  revokedTokenSignatures.add(signature);
 
-    try {
-      const payload = JSON.parse(base64UrlDecode(parts[1]));
-      if (payload) {
-        if (payload.exp) expiresAt = payload.exp * 1000;
-        if (payload.sessionId) sessionId = payload.sessionId;
-      }
-    } catch (_) {}
+  let expiresAt = Date.now() + (SESSION_DURATION_SECONDS * 1000);
+  let sessionId = null;
 
-    // Persist token signature revocation to SQLite WAL
-    try {
-      sqliteStore.recordRevokedToken(signature, 'TOKEN_SIGNATURE', expiresAt, revokedBy, reason);
-    } catch (err) {
-      console.warn('[Security] SQLite token signature revocation warning:', err.message);
+  try {
+    const payload = JSON.parse(base64UrlDecode(parts[1]));
+    if (payload) {
+      if (payload.exp) expiresAt = payload.exp * 1000;
+      if (payload.sessionId) sessionId = payload.sessionId;
     }
+  } catch (_) {}
 
-    // Also cascade session revocation if bound to a sessionId
-    if (sessionId) {
-      revokeActiveSession(sessionId, revokedBy, reason);
-      const s = activeSessions.get(sessionId);
-      if (s) {
-        s.status = 'LOGGED_OUT';
-        s.revokedAt = new Date().toISOString();
-        s.revokedBy = revokedBy;
-        s.revocationReason = reason;
-      }
-    }
-    return true;
+  // Persist token signature revocation to SQLite WAL
+  const writeRes = sqliteStore.recordRevokedToken(signature, 'TOKEN_SIGNATURE', expiresAt, revokedBy, reason);
+  if (!writeRes || !writeRes.success) {
+    console.warn('[Security] SQLite token signature revocation error:', writeRes?.error);
+    return { success: false, error: writeRes?.error || 'SQLITE_TOKEN_WRITE_FAILED' };
   }
-  return false;
+
+  // Also cascade session revocation if bound to a sessionId
+  if (sessionId) {
+    revokeActiveSession(sessionId, revokedBy, reason);
+    const s = activeSessions.get(sessionId);
+    if (s) {
+      s.status = 'LOGGED_OUT';
+      s.revokedAt = new Date().toISOString();
+      s.revokedBy = revokedBy;
+      s.revocationReason = reason;
+    }
+  }
+  return { success: true, signature, sessionId };
 }
 
 function getActiveSessions() {
@@ -487,12 +486,14 @@ function verifyJwt(token) {
   }
 
   // Persistent SQLite WAL revocation check (survives daemon/server restarts)
-  try {
-    if (sqliteStore.isTokenOrSessionRevoked(signature)) {
-      revokedTokenSignatures.add(signature);
-      return { isRevoked: true, reason: 'TOKEN_REVOKED_PERSISTENT' };
-    }
-  } catch (_) {}
+  const tokenStatus = sqliteStore.checkRevocationStatus(signature);
+  if (tokenStatus.storageError) {
+    return { isRevoked: true, storageError: true, reason: 'REVOCATION_STORE_ERROR' };
+  }
+  if (tokenStatus.revoked) {
+    revokedTokenSignatures.add(signature);
+    return { isRevoked: true, reason: 'TOKEN_REVOKED_PERSISTENT' };
+  }
 
   try {
     const payload = JSON.parse(base64UrlDecode(payloadB64));
@@ -504,12 +505,14 @@ function verifyJwt(token) {
       if (revokedSessionIds.has(payload.sessionId)) {
         return { ...payload, isRevoked: true, reason: 'SESSION_REVOKED' };
       }
-      try {
-        if (sqliteStore.isTokenOrSessionRevoked(payload.sessionId)) {
-          revokedSessionIds.add(payload.sessionId);
-          return { ...payload, isRevoked: true, reason: 'SESSION_REVOKED_PERSISTENT' };
-        }
-      } catch (_) {}
+      const sessionStatus = sqliteStore.checkRevocationStatus(payload.sessionId);
+      if (sessionStatus.storageError) {
+        return { ...payload, isRevoked: true, storageError: true, reason: 'REVOCATION_STORE_ERROR' };
+      }
+      if (sessionStatus.revoked) {
+        revokedSessionIds.add(payload.sessionId);
+        return { ...payload, isRevoked: true, reason: 'SESSION_REVOKED_PERSISTENT' };
+      }
     }
     return payload;
   } catch (e) {
@@ -522,7 +525,7 @@ function verifyJwt(token) {
  * Matches domain and path attributes for reliable creation and deletion.
  */
 function buildSessionCookieHeader(token, maxAgeSeconds = SESSION_DURATION_SECONDS, req = null) {
-  const isSecure = (req && (req.secure || req.headers?.['x-forwarded-proto'] === 'https')) || process.env.NODE_ENV === 'production';
+  const isSecure = (req && (req.secure || req.headers?.['x-forwarded-proto'] === 'https' || (typeof req.get === 'function' && req.get('x-forwarded-proto') === 'https'))) || process.env.NODE_ENV === 'production';
   let cookieStr = `delta_session_token=${token}; Path=/; Max-Age=${maxAgeSeconds}; SameSite=Lax; HttpOnly`;
   if (isSecure) {
     cookieStr += '; Secure';
@@ -534,7 +537,7 @@ function buildSessionCookieHeader(token, maxAgeSeconds = SESSION_DURATION_SECOND
  * Builds clear Set-Cookie header with identical path and security attributes.
  */
 function clearSessionCookieHeader(req = null) {
-  const isSecure = (req && (req.secure || req.headers?.['x-forwarded-proto'] === 'https')) || process.env.NODE_ENV === 'production';
+  const isSecure = (req && (req.secure || req.headers?.['x-forwarded-proto'] === 'https' || (typeof req.get === 'function' && req.get('x-forwarded-proto') === 'https'))) || process.env.NODE_ENV === 'production';
   let cookieStr = 'delta_session_token=; Path=/; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT; SameSite=Lax; HttpOnly';
   if (isSecure) {
     cookieStr += '; Secure';
@@ -642,11 +645,19 @@ function authenticateToken(req, res, next) {
   if (token) {
     const verified = verifyJwt(token);
     if (verified) {
+      if (verified.storageError) {
+        return res.status(503).json({
+          success: false,
+          error: 'SECURITY_STORE_UNAVAILABLE',
+          message: 'Security revocation authority is temporarily unreachable. Access denied.'
+        });
+      }
+
       if (verified.isRevoked) {
         return res.status(401).json({
           success: false,
           error: 'SESSION_REVOKED',
-          message: 'Your active session has been terminated by an Administrator.'
+          message: 'Your active session has been terminated or logged out.'
         });
       }
 
@@ -896,6 +907,79 @@ function getForensicAuditLogs(limit = 100) {
   return forensicAuditTrail.slice(-limit).reverse();
 }
 
+/**
+ * Strictly authoritative server-side role resolver.
+ * Rejects client-supplied user_metadata.role for ADMIN elevation.
+ * Eliminates substring email matching vulnerabilities (e.g. aryan_attacker@gmail.com).
+ * Uses SQLite WAL authorized_roles and immutable Supabase UID or canonical email.
+ * @param {object} userObject - Supabase user, local operator, or token payload
+ * @param {string} fallbackEmail - Optional email parameter
+ * @returns {{ role: string, title: string, isAuthoritative: boolean, source: string }}
+ */
+function resolveAuthoritativeRole(userObject, fallbackEmail = null) {
+  const uid = userObject?.id || null;
+  const email = (userObject?.email || fallbackEmail || '').trim().toLowerCase();
+  const meta = userObject?.user_metadata || {};
+  const appMeta = userObject?.app_metadata || {};
+
+  // 1. Check authoritative server store (SQLite WAL + explicit env whitelist)
+  const authRecord = sqliteStore.getAuthoritativeRole(uid, email);
+  if (authRecord) {
+    return {
+      role: authRecord.role,
+      title: authRecord.title || (authRecord.role === 'ADMIN' ? 'Super Admin & Systems Commander' : 'Lead Operations Coordinator'),
+      isAuthoritative: true,
+      source: authRecord.source
+    };
+  }
+
+  // 2. Check Supabase app_metadata (Server-controlled via service role only; users cannot edit this)
+  if (appMeta.role && typeof appMeta.role === 'string') {
+    const appRole = appMeta.role.toUpperCase();
+    if (appRole === 'ADMIN') {
+      return {
+        role: 'ADMIN',
+        title: appMeta.title || 'Super Admin & Systems Commander',
+        isAuthoritative: true,
+        source: 'SUPABASE_APP_METADATA'
+      };
+    }
+  }
+
+  // 3. Detect and block untrusted client elevation via user_metadata
+  if (meta.role && String(meta.role).toUpperCase() === 'ADMIN') {
+    appendForensicAuditLog('PRIVILEGE_ELEVATION_ATTEMPT_BLOCKED', email || uid || 'Unknown', 'COORDINATOR', 'SECURITY_GUARD', {
+      reason: 'UNTRUSTED_USER_METADATA_ADMIN_CLAIM',
+      attemptedRole: meta.role,
+      uid,
+      email
+    });
+    console.warn(`[Security Alert] Blocked untrusted ADMIN role claim in user_metadata for identity: ${email || uid}`);
+  }
+
+  // 4. For non-admin roles, allow volunteer or coordinator, defaulting safely to COORDINATOR
+  let safeRole = 'COORDINATOR';
+  if (meta.role) {
+    const candidateRole = String(meta.role).toUpperCase();
+    if (candidateRole === 'VOLUNTEER' || candidateRole === 'SAFETY_DIRECTOR') {
+      safeRole = candidateRole;
+    }
+  }
+
+  const defaultTitles = {
+    COORDINATOR: 'Lead Operations Coordinator',
+    VOLUNTEER: 'Event Volunteer & Door Marshal',
+    SAFETY_DIRECTOR: 'Safety & Life-Safety Director'
+  };
+
+  return {
+    role: safeRole,
+    title: meta.title || defaultTitles[safeRole] || 'Operations Personnel',
+    isAuthoritative: false,
+    source: 'DEFAULT_RESTRICTED'
+  };
+}
+
 module.exports = {
   escapeHtml,
   rateLimiter,
@@ -923,5 +1007,6 @@ module.exports = {
   validateCsrfForCookieAuth,
   recordLoginFailure,
   isLoginThrottled,
-  clearLoginFailures
+  clearLoginFailures,
+  resolveAuthoritativeRole
 };

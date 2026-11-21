@@ -194,7 +194,7 @@ async function runSecurityAudit() {
   const volHtml = fs.readFileSync(path.join(__dirname, '../frontend/volunteer.html'), 'utf8');
   logTest('volunteer.html contains client-side authentication gate in <head>', volHtml.includes('enforceVolunteerAuth'));
   logTest('volunteer.html registers window.addEventListener("pageshow") for back-button detection', volHtml.includes("window.addEventListener('pageshow'"));
-  logTest('volunteer.html logout uses window.location.replace', volHtml.includes("window.location.replace('login.html?logged_out=true')"));
+  logTest('volunteer.html logout uses window.location.replace', volHtml.includes("window.location.replace('login.html?logged_out=true')") || volHtml.includes("window.location.replace(`login.html?${targetQuery}`)"));
 
   // 3.4 login.html audit
   const loginHtml = fs.readFileSync(path.join(__dirname, '../frontend/login.html'), 'utf8');

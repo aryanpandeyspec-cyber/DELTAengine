@@ -128,6 +128,46 @@ function initSqliteStore() {
       CREATE INDEX IF NOT EXISTS idx_revoked_tokens_expires ON revoked_tokens(expires_at);
     `);
 
+    // 10. Schema: Authoritative Role Hierarchy & Identity Mappings
+    // Authoritative server-controlled role resolution (rejects client-supplied user_metadata tampering)
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS authorized_roles (
+        identity_key TEXT PRIMARY KEY, -- Immutable Supabase UID, username, or canonical email
+        role TEXT NOT NULL,           -- 'ADMIN', 'COORDINATOR', 'SAFETY_DIRECTOR', etc.
+        title TEXT,
+        source TEXT NOT NULL,         -- 'SYSTEM_SEED', 'ADMIN_CONSOLE', 'ENV_CONFIG'
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_authorized_roles_role ON authorized_roles(role);
+    `);
+
+    const defaultAuthorized = [
+      { key: 'admin@delta-engine.in', role: 'ADMIN', title: 'Super Admin & Systems Commander', source: 'SYSTEM_SEED' },
+      { key: 'aryan.pandey777hyd@gmail.com', role: 'ADMIN', title: 'Lead Architect & Systems Commander', source: 'SYSTEM_SEED' },
+      { key: 'aryan.pandey.spec@gmail.com', role: 'ADMIN', title: 'Lead Architect & Systems Commander', source: 'SYSTEM_SEED' },
+      { key: 'usr_admin', role: 'ADMIN', title: 'Super Administrator', source: 'SYSTEM_SEED' },
+      { key: 'usr_aryan', role: 'ADMIN', title: 'Lead Architect', source: 'SYSTEM_SEED' },
+      { key: 'admin', role: 'ADMIN', title: 'Super Admin & Systems Commander', source: 'SYSTEM_SEED' },
+      { key: 'aryan', role: 'ADMIN', title: 'Lead Architect & Systems Commander', source: 'SYSTEM_SEED' }
+    ];
+
+    const seedStmt = db.prepare(`
+      INSERT INTO authorized_roles (identity_key, role, title, source, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?)
+      ON CONFLICT(identity_key) DO UPDATE SET
+        role = excluded.role,
+        title = excluded.title,
+        updated_at = excluded.updated_at
+    `);
+
+    const now = Date.now();
+    for (const entry of defaultAuthorized) {
+      try {
+        seedStmt.run(entry.key.toLowerCase(), entry.role, entry.title, entry.source, now, now);
+      } catch (_) {}
+    }
+
     isInitialized = true;
     console.log('🏛️ [SQLite WAL Engine] Initialized embedded ACID storage:', DB_FILE);
     return db;
@@ -430,10 +470,11 @@ function purgeExpiredNonces() {
 /**
  * Persists a cryptographically revoked token signature or session ID to SQLite WAL.
  * Ensures revocation survives server process restarts and cluster restarts.
+ * Returns an object with explicit success flag and error details.
  */
 function recordRevokedToken(identifier, type, expiresAt, revokedBy = 'System', reason = 'User Logout') {
-  if (!db && !initSqliteStore()) return false;
-  if (!identifier) return false;
+  if (!identifier) return { success: false, error: 'IDENTIFIER_REQUIRED' };
+  if (!db && !initSqliteStore()) return { success: false, error: 'SQLITE_STORE_UNAVAILABLE' };
   try {
     const stmt = db.prepare(`
       INSERT INTO revoked_tokens (identifier, type, revoked_at, expires_at, revoked_by, reason)
@@ -444,20 +485,26 @@ function recordRevokedToken(identifier, type, expiresAt, revokedBy = 'System', r
         revoked_by = excluded.revoked_by,
         reason = excluded.reason
     `);
-    stmt.run(String(identifier), type, Date.now(), Number(expiresAt) || (Date.now() + 14400000), revokedBy, reason);
-    return true;
+    const result = stmt.run(String(identifier), type, Date.now(), Number(expiresAt) || (Date.now() + 14400000), revokedBy, reason);
+    if (!result || (result.changes === 0 && result.lastInsertRowid === 0)) {
+      return { success: false, error: 'NO_ROWS_MODIFIED' };
+    }
+    return { success: true };
   } catch (err) {
     console.warn('[SQLite] recordRevokedToken error:', err.message);
-    return false;
+    return { success: false, error: err.message };
   }
 }
 
 /**
  * Checks whether a token signature or sessionId has been revoked in persistent SQLite WAL.
+ * Returns explicit status object including storageError flag for fail-closed handling.
  */
-function isTokenOrSessionRevoked(identifier) {
-  if (!identifier) return false;
-  if (!db && !initSqliteStore()) return false;
+function checkRevocationStatus(identifier) {
+  if (!identifier) return { revoked: false };
+  if (!db && !initSqliteStore()) {
+    return { revoked: true, storageError: true, error: 'SQLITE_STORE_UNAVAILABLE' };
+  }
   try {
     const stmt = db.prepare(`
       SELECT 1 FROM revoked_tokens 
@@ -465,9 +512,107 @@ function isTokenOrSessionRevoked(identifier) {
       LIMIT 1
     `);
     const row = stmt.get(String(identifier), Date.now());
-    return !!row;
+    return { revoked: !!row, storageError: false };
   } catch (err) {
-    console.warn('[SQLite] isTokenOrSessionRevoked error:', err.message);
+    console.warn('[SQLite] checkRevocationStatus error:', err.message);
+    // Fail-closed: storage failure is treated as potentially revoked to prevent security bypass
+    return { revoked: true, storageError: true, error: err.message };
+  }
+}
+
+/**
+ * Convenience boolean check that fails closed (returns true if revoked or store error).
+ */
+function isTokenOrSessionRevoked(identifier) {
+  const status = checkRevocationStatus(identifier);
+  return status.revoked;
+}
+
+/**
+ * Resolves authoritative role and title from SQLite store or environment whitelist.
+ * NEVER trusts client-supplied user_metadata or email substring!
+ * @param {string} identityKey - Supabase UID, username, or email
+ * @param {string} email - Optional fallback email
+ * @returns {{ role: string, title?: string, isAuthoritative: boolean, source: string } | null}
+ */
+function getAuthoritativeRole(identityKey, email = null) {
+  if (!db && !initSqliteStore()) {
+    // If SQLite is completely down, check emergency hardcoded whitelist to avoid total system lock-out
+    const fallbackAdmins = new Set([
+      'admin@delta-engine.in',
+      'aryan.pandey777hyd@gmail.com',
+      'aryan.pandey.spec@gmail.com',
+      'admin',
+      'aryan'
+    ]);
+    const keysToCheck = [identityKey, email].filter(Boolean).map(k => String(k).trim().toLowerCase());
+    for (const k of keysToCheck) {
+      if (fallbackAdmins.has(k)) {
+        return { role: 'ADMIN', title: 'Super Admin & Systems Commander', isAuthoritative: true, source: 'EMERGENCY_WHITELIST' };
+      }
+    }
+    return null;
+  }
+
+  // Check explicit environment variables if configured
+  const envAdminEmails = (process.env.DELTA_ADMIN_EMAILS || process.env.ADMIN_EMAILS || '')
+    .split(',')
+    .map(e => e.trim().toLowerCase())
+    .filter(Boolean);
+  const envAdminUids = (process.env.DELTA_ADMIN_UIDS || process.env.ADMIN_SUPABASE_UIDS || '')
+    .split(',')
+    .map(u => u.trim())
+    .filter(Boolean);
+
+  const keysToCheck = [identityKey, email].filter(Boolean).map(k => String(k).trim().toLowerCase());
+  for (const k of keysToCheck) {
+    if (envAdminEmails.includes(k) || envAdminUids.includes(k)) {
+      return { role: 'ADMIN', title: 'System Administrator (ENV)', isAuthoritative: true, source: 'ENV_CONFIG' };
+    }
+  }
+
+  try {
+    const stmt = db.prepare(`
+      SELECT role, title, source FROM authorized_roles
+      WHERE identity_key = ?
+      LIMIT 1
+    `);
+
+    for (const k of keysToCheck) {
+      const row = stmt.get(k);
+      if (row) {
+        return { role: row.role, title: row.title, isAuthoritative: true, source: row.source };
+      }
+    }
+  } catch (err) {
+    console.warn('[SQLite] getAuthoritativeRole error:', err.message);
+  }
+
+  return null;
+}
+
+/**
+ * Assigns or updates an authoritative role mapping in SQLite WAL.
+ * Only callable by authenticated server-side administrative procedures.
+ */
+function setAuthoritativeRole(identityKey, role, title = null, source = 'ADMIN_CONSOLE') {
+  if (!identityKey || !role) return false;
+  if (!db && !initSqliteStore()) return false;
+  try {
+    const stmt = db.prepare(`
+      INSERT INTO authorized_roles (identity_key, role, title, source, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?)
+      ON CONFLICT(identity_key) DO UPDATE SET
+        role = excluded.role,
+        title = excluded.title,
+        source = excluded.source,
+        updated_at = excluded.updated_at
+    `);
+    const now = Date.now();
+    stmt.run(String(identityKey).trim().toLowerCase(), String(role).toUpperCase(), title, source, now, now);
+    return true;
+  } catch (err) {
+    console.warn('[SQLite] setAuthoritativeRole error:', err.message);
     return false;
   }
 }
@@ -505,7 +650,10 @@ module.exports = {
   checkAndRecordNonce,
   purgeExpiredNonces,
   recordRevokedToken,
+  checkRevocationStatus,
   isTokenOrSessionRevoked,
+  getAuthoritativeRole,
+  setAuthoritativeRole,
   purgeExpiredRevocations
 };
 

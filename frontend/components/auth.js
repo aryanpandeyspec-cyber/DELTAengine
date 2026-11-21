@@ -303,7 +303,9 @@
 
   async function logoutUser() {
     const token = localStorage.getItem('delta_auth_token');
+    const sessionId = localStorage.getItem('delta_session_id');
     let isServerRevoked = false;
+    let offlineUnconfirmed = false;
 
     // 1. Immediately notify other open tabs via BroadcastChannel
     try {
@@ -329,15 +331,28 @@
           'Content-Type': 'application/json',
           'Authorization': token ? `Bearer ${token}` : ''
         },
+        body: JSON.stringify({ sessionId }),
         signal: controller.signal
       });
       clearTimeout(timeoutId);
       if (res.ok) {
         isServerRevoked = true;
+      } else {
+        offlineUnconfirmed = true;
       }
     } catch (e) {
       console.warn('[Auth] Offline or network failure during server logout:', e.message);
       isServerRevoked = false;
+      offlineUnconfirmed = true;
+    }
+
+    // If offline / unconfirmed, queue revocation locally for subsequent background retry
+    if ((offlineUnconfirmed || !isServerRevoked) && token) {
+      try {
+        const queue = JSON.parse(localStorage.getItem('delta_pending_offline_revocations') || '[]');
+        queue.push({ token, sessionId, timestamp: Date.now() });
+        localStorage.setItem('delta_pending_offline_revocations', JSON.stringify(queue.slice(-20)));
+      } catch (_) {}
     }
 
     // 4. Exhaustive storage purge across localStorage and sessionStorage
@@ -356,7 +371,8 @@
       try { sessionStorage.removeItem(k); } catch (_) {}
     });
     try { sessionStorage.clear(); } catch (_) {}
-    document.cookie = 'delta_session_token=; Path=/; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT; SameSite=Lax; HttpOnly';
+    // Note: HttpOnly session cookie cannot and should not be manipulated by client-side JavaScript.
+    // The server-side /api/auth/logout endpoint issues Set-Cookie: Max-Age=0.
 
     currentUserRole = 'coordinator';
     currentUserName = 'Guest';
@@ -376,6 +392,47 @@
       window.location.replace(`login.html?${targetQuery}`);
     }, 150);
   }
+
+  // --- RETRY PENDING OFFLINE REVOCATIONS ONCE ONLINE ---
+  async function syncPendingOfflineRevocations() {
+    let pending;
+    try {
+      pending = JSON.parse(localStorage.getItem('delta_pending_offline_revocations') || '[]');
+    } catch (_) {
+      pending = [];
+    }
+    if (!Array.isArray(pending) || pending.length === 0) return;
+
+    const remaining = [];
+    for (const item of pending) {
+      try {
+        const res = await fetch('/api/auth/logout', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': item.token ? `Bearer ${item.token}` : ''
+          },
+          body: JSON.stringify({ sessionId: item.sessionId })
+        });
+        if (!res.ok) {
+          remaining.push(item);
+        }
+      } catch (_) {
+        remaining.push(item);
+      }
+    }
+
+    try {
+      if (remaining.length > 0) {
+        localStorage.setItem('delta_pending_offline_revocations', JSON.stringify(remaining));
+      } else {
+        localStorage.removeItem('delta_pending_offline_revocations');
+        console.log('[Auth] Flushed all queued offline revocations to server.');
+      }
+    } catch (_) {}
+  }
+
+  window.addEventListener('online', syncPendingOfflineRevocations);
 
   // --- GLOBAL BACK-FORWARD CACHE (BFCACHE) & NAVIGATION TRAP ---
   // Defeats back-button authorization bypass when page is restored from memory cache

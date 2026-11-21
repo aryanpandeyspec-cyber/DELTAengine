@@ -41,7 +41,8 @@ const {
   clearSessionCookieHeader,
   recordLoginFailure,
   isLoginThrottled,
-  clearLoginFailures
+  clearLoginFailures,
+  resolveAuthoritativeRole
 } = require('./components/security');
 const { getScenarios, getScenario, getActiveScenario, setActiveScenario, getScenarioGraph } = require('./components/scenarioManager');
 const { processOperationalTelemetry, detectIncidentsFromTelemetry, assessOperationalImpact, solveOperationalAction, executeOperationalAction } = require('./components/operationsEngine');
@@ -74,6 +75,7 @@ const HOST = process.env.HOST || '127.0.0.1';
 const PORT = process.env.PORT || 3000;
 
 const app = express();
+app.set('trust proxy', 1);
 const server = http.createServer(app);
 const wss = new WebSocket.Server({ 
   server,
@@ -301,10 +303,11 @@ app.post('/api/auth/login', async (req, res) => {
         clearLoginFailures(req.ip, rawInput);
         const sbUser = sbData.user;
         const meta = sbUser.user_metadata || {};
-        // Trusted server-side role resolution: NEVER trust unverified client-supplied role for ADMIN elevation!
-        const isSuperAdminAccount = targetEmail === 'admin@delta-engine.in' || targetEmail.includes('aryan') || (meta.role && String(meta.role).toUpperCase() === 'ADMIN');
-        const serverRole = isSuperAdminAccount ? 'ADMIN' : (meta.role ? String(meta.role).toUpperCase() : 'COORDINATOR');
-        const serverTitle = meta.title || (serverRole === 'ADMIN' ? 'Super Admin & Systems Commander' : 'Lead Operations Coordinator');
+        
+        // Authoritative server-side role resolution: rejects user_metadata tampering & substring elevation
+        const roleInfo = resolveAuthoritativeRole(sbUser, targetEmail);
+        const serverRole = roleInfo.role;
+        const serverTitle = roleInfo.title;
 
         const userRecord = {
           id: sbUser.id,
@@ -324,6 +327,7 @@ app.post('/api/auth/login', async (req, res) => {
           email: userRecord.email,
           supabaseUid: sbUser.id,
           provider: 'Supabase PostgreSQL Auth',
+          roleSource: roleInfo.source,
           sessionId
         });
 
@@ -388,6 +392,10 @@ app.post('/api/auth/login', async (req, res) => {
   }
 
   clearLoginFailures(req.ip, rawInput);
+  const roleInfo = resolveAuthoritativeRole({ id: userRecord.id, email: userRecord.email || targetUsername, role: userRecord.role }, targetUsername);
+  userRecord.role = roleInfo.role;
+  userRecord.title = roleInfo.title || userRecord.title;
+
   const sessionId = `sess_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
   const activeSession = registerActiveSession(userRecord, req, sessionId);
 
@@ -665,24 +673,38 @@ app.post('/api/auth/logout', (req, res) => {
     if (parts.length === 3) tokenSig = parts[2];
   }
 
+  let revocationResult = { success: true };
+
   if (token) {
     const verified = verifyJwt(token);
-    if (verified) {
+    if (verified && !verified.isRevoked) {
       operatorName = verified.name || verified.username || operatorName;
       role = verified.role || role;
       if (verified.sessionId) {
         sessionId = verified.sessionId;
-        revokeActiveSession(verified.sessionId, operatorName, 'User Logout');
       }
     } else {
       operatorName = 'ANONYMOUS';
       role = 'UNAUTHENTICATED';
     }
     // Cryptographically revoke token in SQLite WAL so it cannot be replayed from client cache or history
-    revokeToken(token, operatorName, 'User Logout');
+    revocationResult = revokeToken(token, operatorName, 'User Logout');
+  } else if (sessionId) {
+    operatorName = 'ANONYMOUS';
+    role = 'UNAUTHENTICATED';
+    revocationResult = revokeActiveSession(sessionId, operatorName, 'User Logout');
   } else {
     operatorName = 'ANONYMOUS';
     role = 'UNAUTHENTICATED';
+  }
+
+  // Check and handle SQLite revocation write result: do not report success if write failed
+  if (!revocationResult.success) {
+    return res.status(500).json({
+      success: false,
+      error: 'REVOCATION_PERSISTENCE_FAILED',
+      message: 'Failed to durably persist session revocation in security database. Please retry.'
+    });
   }
 
   // Terminate any active WebSocket connections belonging to this session or token
@@ -810,38 +832,42 @@ app.post('/api/auth/oauth-session', async (req, res) => {
     }
 
     const sbUser = userData.user;
-    const meta = sbUser.user_metadata || {};
-    // Strict server-side role resolution: Only users with verified role in metadata or known admin email can receive ADMIN
-    const isAdminEmail = sbUser.email === 'admin@delta-engine.in';
-    const serverRole = (meta.role && String(meta.role).toUpperCase() === 'ADMIN') || isAdminEmail
-      ? 'ADMIN'
-      : (meta.role ? String(meta.role).toUpperCase() : 'COORDINATOR');
-    const serverTitle = meta.title || (serverRole === 'ADMIN' ? 'Super Admin & Systems Commander' : 'Lead Operations Coordinator');
+    
+    // Strictly authoritative server-side role resolution (rejects user_metadata tampering)
+    const roleInfo = resolveAuthoritativeRole(sbUser, sbUser.email);
+    const serverRole = roleInfo.role;
+    const serverTitle = roleInfo.title;
 
     const userRecord = {
       id: sbUser.id,
       email: sbUser.email,
-      name: meta.name || sbUser.email.split('@')[0],
+      name: sbUser.user_metadata?.name || (sbUser.email ? sbUser.email.split('@')[0] : 'OAuth User'),
       role: serverRole,
       title: serverTitle,
       authProvider: 'SUPABASE_OAUTH'
     };
 
-    const token = generateJwt(userRecord, SESSION_DURATION_SECONDS);
+    const sessionId = `sess_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+    const activeSession = registerActiveSession(userRecord, req, sessionId);
+    const token = generateJwt({ ...userRecord, sessionId }, SESSION_DURATION_SECONDS);
 
     appendForensicAuditLog('SUPABASE_OAUTH_LOGIN', userRecord.name, userRecord.role, 'AUTH_PORTAL', {
       ip: req.ip,
       email: userRecord.email,
       supabaseUid: sbUser.id,
-      provider: sbUser.app_metadata?.provider || 'oauth'
+      roleSource: roleInfo.source,
+      provider: sbUser.app_metadata?.provider || 'oauth',
+      sessionId
     });
 
-    res.setHeader('Set-Cookie', `delta_session_token=${token}; Path=/; Max-Age=${SESSION_DURATION_SECONDS}; SameSite=Lax; HttpOnly`);
+    res.setHeader('Set-Cookie', buildSessionCookieHeader(token, SESSION_DURATION_SECONDS, req));
 
     res.json({
       success: true,
       token,
+      sessionId,
       expiresIn: SESSION_DURATION_SECONDS,
+      expiresAt: activeSession.expiresAt,
       user: userRecord,
       message: `Authenticated via Supabase OAuth as ${userRecord.name} (${userRecord.role})`
     });
