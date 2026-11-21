@@ -20,6 +20,11 @@ const results = {
   details: []
 };
 
+let adminSessionToken = null;
+function getAdminHeaders() {
+  return adminSessionToken ? { 'Authorization': `Bearer ${adminSessionToken}` } : {};
+}
+
 function logPass(category, testName, extra = '') {
   results.total++;
   results.passed++;
@@ -189,7 +194,6 @@ async function runAudit() {
   }
 
   // 2. Authenticated Administrator access check
-  let adminSessionToken = null;
   try {
     const loginRes = await httpRequest(
       { hostname: 'localhost', port: 3000, path: '/api/auth/login', method: 'POST' },
@@ -288,7 +292,7 @@ async function runAudit() {
   // Test Capacity Simulation & Self-Healing Relocation
   try {
     const res = await httpRequest(
-      { hostname: 'localhost', port: 3000, path: '/api/simulate/capacity', method: 'POST' },
+      { hostname: 'localhost', port: 3000, path: '/api/simulate/capacity', method: 'POST', headers: { ...getAdminHeaders(), 'Content-Type': 'application/json' } },
       JSON.stringify({ topicId: 'topic-1', interestCount: 260 })
     );
     if (res.statusCode === 200 && res.json && res.json.success) {
@@ -303,7 +307,7 @@ async function runAudit() {
   // Test Speaker Delay Simulation & Schedule rearrangement
   try {
     const res = await httpRequest(
-      { hostname: 'localhost', port: 3000, path: '/api/simulate/delay', method: 'POST' },
+      { hostname: 'localhost', port: 3000, path: '/api/simulate/delay', method: 'POST', headers: { ...getAdminHeaders(), 'Content-Type': 'application/json' } },
       JSON.stringify({ speakerId: 'speaker-1', delayMinutes: 30 })
     );
     if (res.statusCode === 200 && res.json && res.json.success) {
@@ -386,7 +390,7 @@ async function runAudit() {
   // Test Scenario Switch
   try {
     const res = await httpRequest(
-      { hostname: 'localhost', port: 3000, path: '/api/scenarios/select', method: 'POST' },
+      { hostname: 'localhost', port: 3000, path: '/api/scenarios/select', method: 'POST', headers: { ...getAdminHeaders(), 'Content-Type': 'application/json' } },
       JSON.stringify({ scenarioId: 'PUBLIC_RALLY' })
     );
     if (res.statusCode === 200 && res.json && res.json.success) {
@@ -413,7 +417,7 @@ async function runAudit() {
   // Test Simulate Crowd Incident in active scenario
   try {
     const res = await httpRequest(
-      { hostname: 'localhost', port: 3000, path: '/api/operations/simulate-crowd-incident', method: 'POST' },
+      { hostname: 'localhost', port: 3000, path: '/api/operations/simulate-crowd-incident', method: 'POST', headers: { ...getAdminHeaders(), 'Content-Type': 'application/json' } },
       JSON.stringify({ incidentType: 'OVER_CAPACITY', zoneId: 'rally-vip', occupancy: 950 })
     );
     if (res.statusCode === 200 && res.json && res.json.success) {
@@ -427,7 +431,7 @@ async function runAudit() {
 
   // Switch back to CONFERENCE baseline
   await httpRequest(
-    { hostname: 'localhost', port: 3000, path: '/api/scenarios/select', method: 'POST' },
+    { hostname: 'localhost', port: 3000, path: '/api/scenarios/select', method: 'POST', headers: { ...getAdminHeaders(), 'Content-Type': 'application/json' } },
     JSON.stringify({ scenarioId: 'CONFERENCE' })
   );
 
@@ -574,7 +578,7 @@ async function runAudit() {
   // Test Hall Targeted Alert
   try {
     const res = await httpRequest(
-      { hostname: 'localhost', port: 3000, path: '/api/volunteers/test-hall-alert', method: 'POST' },
+      { hostname: 'localhost', port: 3000, path: '/api/volunteers/test-hall-alert', method: 'POST', headers: { ...getAdminHeaders(), 'Content-Type': 'application/json' } },
       JSON.stringify({ hallId: 'hall-1', message: 'Test Emergency Dispatch' })
     );
     if (res.statusCode === 200 && res.json && res.json.success) {
@@ -589,7 +593,7 @@ async function runAudit() {
   // Test Volunteer SOS
   try {
     const res = await httpRequest(
-      { hostname: 'localhost', port: 3000, path: '/api/volunteer/sos', method: 'POST' },
+      { hostname: 'localhost', port: 3000, path: '/api/volunteer/sos', method: 'POST', headers: { ...getAdminHeaders(), 'Content-Type': 'application/json' } },
       JSON.stringify({ hallId: 'hall-1', volunteerName: 'Field Marshal 01', message: 'Assistance requested at Entry Gate 2' })
     );
     if (res.statusCode === 200 && res.json && res.json.success) {
@@ -623,7 +627,7 @@ async function runAudit() {
   console.log('\n--- SECTION 8: NFPA-101 Compliance, AI Audits & Supervised SLA ---');
   // Fire Marshal Audit
   try {
-    const res = await httpRequest({ hostname: 'localhost', port: 3000, path: '/api/compliance/fire-marshal-audit', method: 'GET' });
+    const res = await httpRequest({ hostname: 'localhost', port: 3000, path: '/api/compliance/fire-marshal-audit', method: 'GET', headers: getAdminHeaders() });
     if (res.statusCode === 200 && res.json && res.json.verificationSeal) {
       logPass('COMPLIANCE_NFPA', 'GET /api/compliance/fire-marshal-audit (NFPA-101 / IBC-2024 Audit)', `Seal: ${res.json.verificationSeal}`);
     } else {
@@ -636,7 +640,7 @@ async function runAudit() {
   // Supervisor Action SLA
   try {
     const res = await httpRequest(
-      { hostname: 'localhost', port: 3000, path: '/api/audit/supervisor-action', method: 'POST' },
+      { hostname: 'localhost', port: 3000, path: '/api/audit/supervisor-action', method: 'POST', headers: { ...getAdminHeaders(), 'Content-Type': 'application/json' } },
       JSON.stringify({
         actionId: 'ACT-TEST-001',
         actionType: 'REROUTE_CROWD',
@@ -657,7 +661,7 @@ async function runAudit() {
   // Voice Announce
   try {
     const res = await httpRequest(
-      { hostname: 'localhost', port: 3000, path: '/api/voice/announce', method: 'POST' },
+      { hostname: 'localhost', port: 3000, path: '/api/voice/announce', method: 'POST', headers: { ...getAdminHeaders(), 'Content-Type': 'application/json' } },
       JSON.stringify({ text: 'Attention attendees: Hall 1 is operating normally.', hallId: 'hall-1' })
     );
     if (res.statusCode === 200 && res.json) {
@@ -671,7 +675,7 @@ async function runAudit() {
 
   // System Integrations
   try {
-    const res = await httpRequest({ hostname: 'localhost', port: 3000, path: '/api/system/integrations', method: 'GET' });
+    const res = await httpRequest({ hostname: 'localhost', port: 3000, path: '/api/system/integrations', method: 'GET', headers: getAdminHeaders() });
     if (res.statusCode === 200 && res.json) {
       logPass('SYSTEM_INTEGRATIONS', 'GET /api/system/integrations (API Health & Integration States)', 'Integrations verified');
     } else {
@@ -736,7 +740,7 @@ async function runAudit() {
   // Mass disruption
   try {
     const res = await httpRequest(
-      { hostname: 'localhost', port: 3000, path: '/api/sim/mass-disruption', method: 'POST' },
+      { hostname: 'localhost', port: 3000, path: '/api/sim/mass-disruption', method: 'POST', headers: { ...adminHeaders, 'Content-Type': 'application/json' } },
       JSON.stringify({})
     );
     if (res.statusCode === 200 && res.json && res.json.success) {
@@ -749,7 +753,7 @@ async function runAudit() {
   }
 
   // Reset after mass disruption
-  await httpRequest({ hostname: 'localhost', port: 3000, path: '/api/reset', method: 'POST' }, JSON.stringify({}));
+  await httpRequest({ hostname: 'localhost', port: 3000, path: '/api/reset', method: 'POST', headers: { ...adminHeaders, 'Content-Type': 'application/json' } }, JSON.stringify({}));
 
   // Stress Test 500 (Authenticated)
   try {

@@ -5,6 +5,8 @@
 const dns = require('dns');
 try { dns.setDefaultResultOrder('ipv4first'); } catch (e) {}
 
+const { isCloudEgressPermitted } = require('./egressPolicy');
+
 /**
  * Checks if active Twilio credentials exist and are not documentation placeholders.
  */
@@ -35,20 +37,21 @@ async function dispatchTwilioWhatsApp({ recipientName, phoneNumber, messageText 
   const timestamp = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
   const waUrl = `https://wa.me/${formattedPhone.replace('+', '')}?text=${encodeURIComponent(messageText)}`;
 
-  // 0. SERVER-ENFORCED DEMO MODE CIRCUIT BREAKER
-  // When DEMO_MODE is true, strictly block all external outbound calls and stub dispatch locally.
-  if (process.env.DEMO_MODE === 'true') {
+  // 0. GLOBAL CLOUD EGRESS POLICY & MODE GATEKEEPER
+  const egress = isCloudEgressPermitted('Twilio');
+  if (!egress.permitted) {
     return {
       success: true,
-      mode: 'MOCKED_DEMO_DISPATCH',
-      sid: 'wa_demo_' + Date.now(),
+      mode: egress.mode === 'DEMO_MODE' ? 'MOCKED_DEMO_DISPATCH' : 'SHADOW_MODE_SUPPRESSED',
+      sid: 'wa_mock_' + Date.now(),
       recipientName,
       phoneNumber: formattedPhone,
       messageText,
       timestamp,
       waUrl,
-      isSynthetic: true,
-      note: 'Demo mode circuit breaker active: outbound WhatsApp API call suppressed.'
+      isSynthetic: egress.mode === 'DEMO_MODE',
+      isShadow: egress.mode === 'SHADOW_MODE',
+      note: egress.reason
     };
   }
 

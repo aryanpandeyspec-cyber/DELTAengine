@@ -15,16 +15,35 @@ const path = require('path');
 const http = require('http');
 
 const BASE_URL = 'http://localhost:3000';
+let adminToken = null;
+
+async function getAdminToken() {
+  if (adminToken) return adminToken;
+  try {
+    const res = await makeRequest('POST', '/api/auth/login', { 'Content-Type': 'application/json' }, {
+      email: 'admin@delta-engine.in',
+      password: 'DeltaAdmin2026!'
+    });
+    if (res.body && res.body.token) {
+      adminToken = res.body.token;
+    }
+  } catch (e) {}
+  return adminToken;
+}
 
 function makeRequest(method, urlPath, headers = {}, body = null) {
   return new Promise((resolve, reject) => {
     const url = new URL(urlPath, BASE_URL);
+    const reqHeaders = { ...headers };
+    if (adminToken && !reqHeaders['Authorization']) {
+      reqHeaders['Authorization'] = `Bearer ${adminToken}`;
+    }
     const options = {
       method,
       hostname: url.hostname,
       port: url.port,
       path: url.pathname + url.search,
-      headers
+      headers: reqHeaders
     };
 
     const req = http.request(options, (res) => {
@@ -63,6 +82,7 @@ async function runCadBlueprintTestSuite() {
 
   let passed = 0;
   let total = 0;
+  await getAdminToken();
 
   function test(desc, fn) {
     total++;

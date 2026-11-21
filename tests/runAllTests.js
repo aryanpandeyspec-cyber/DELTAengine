@@ -34,6 +34,25 @@ const RESET = '\x1b[0m';
 
 let passedTests = 0;
 let totalTests = 0;
+let adminToken = null;
+
+async function ensureAdminAuth() {
+  if (adminToken) return adminToken;
+  try {
+    const res = await fetch(`${BASE_URL}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'admin@delta-engine.in', password: 'DeltaAdmin2026!' })
+    });
+    const data = await res.json();
+    if (data.token) {
+      adminToken = data.token;
+    }
+  } catch (e) {
+    console.warn('[runAllTests] Auth login warning:', e.message);
+  }
+  return adminToken;
+}
 
 function assert(condition, message) {
   totalTests++;
@@ -50,6 +69,9 @@ function assert(condition, message) {
 async function fetchJson(endpoint, options = {}, retries = 2) {
   const url = `${BASE_URL}${endpoint}`;
   const defaultHeaders = { 'Content-Type': 'application/json', 'Connection': 'close' };
+  if (adminToken && !options.noAuth && !options.headers?.Authorization) {
+    defaultHeaders['Authorization'] = `Bearer ${adminToken}`;
+  }
   
   try {
     const res = await fetch(url, {
@@ -598,6 +620,7 @@ async function main() {
   console.log(`${BOLD}${CYAN}====================================================${RESET}`);
 
   try {
+    await ensureAdminAuth();
     await runTest1_ConferenceBaseline();
     await runTest2_OverflowDetection();
     await runTest3_SpeakerDelayHealing();

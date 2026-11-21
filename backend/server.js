@@ -50,6 +50,7 @@ try { sqliteStore.initSqliteStore(); } catch (e) { console.warn('[SQLite] Init n
 const cloudSyncWorker = require('./components/cloudSyncWorker');
 try { cloudSyncWorker.startCloudSyncWorker(6000); } catch (e) { console.warn('[CloudSync] Init notice:', e.message); }
 const redisBroker = require('./components/redisBroker');
+const { getOperationalMode, isCloudEgressPermitted, resolveDataProvenance } = require('./components/egressPolicy');
 
 
 
@@ -464,7 +465,7 @@ app.post('/api/admin/sessions/revoke', authenticateToken, requireRole(['ADMIN'])
 });
 
 // Dynamic Operator & Volunteer Roster Endpoint (Non-Hardcoded Universal Personnel)
-app.get('/api/operators', (req, res) => {
+app.get('/api/operators', authenticateToken, requireRole(['ADMIN', 'COORDINATOR', 'SAFETY']), (req, res) => {
   const activeList = getActiveSessions();
   const dynamicPersonnel = (db.volunteers || []).map(v => {
     const isOnline = activeList.some(s => s.status === 'ACTIVE' && (
@@ -870,37 +871,83 @@ wss.on('connection', (ws, req) => {
   if (process.env.DEBUG_WS) console.log('[WS] Client connected');
   db.tokensUsed = db.tokensUsed || 28450;
 
-  // Inspect authentication from WebSocket upgrade request
+  // Helper to compile state payload based on verified identity
+  function getSocketStatePayload(userRecord) {
+    const isStaff = userRecord && ['ADMIN', 'COORDINATOR', 'SAFETY'].includes(String(userRecord.role).toUpperCase());
+    const isVolunteer = userRecord && String(userRecord.role).toUpperCase() === 'VOLUNTEER';
+    const isPrivileged = isStaff || isVolunteer;
+
+    return {
+      graph: db.graph,
+      schedule: db.schedule,
+      activeDate: db.activeDate,
+      contacts: isStaff ? db.contacts : [],
+      volunteers: isStaff 
+        ? db.volunteers 
+        : (db.volunteers || []).map(v => ({ id: v.id, name: v.name, role: v.role, assignedHallId: v.assignedHallId, location: v.location, status: v.status })),
+      whatsappLogs: isStaff ? db.whatsappLogs : [],
+      emailLogs: isStaff ? (db.emailLogs || []) : [],
+      limiters: db.limiters,
+      cctvState: db.cctvState,
+      autopilotEnabled: db.autopilotEnabled === true,
+      operatingMode: getOperationalMode(),
+      uptimeSeconds: Math.floor(process.uptime()),
+      tokensUsed: db.tokensUsed,
+      activeScenario: getActiveScenario().id,
+      scenarios: getScenarios(),
+      rooms: db.roomsState,
+      tasks: isPrivileged ? db.incidentTasks : [],
+      messages: isPrivileged ? (db.meshMessages || []) : [],
+      checkinsCount: db.attendeeCheckins ? db.attendeeCheckins.length : 0
+    };
+  }
+
+  // Inspect authentication from WebSocket upgrade request (Cookie, Authorization Header, or query param)
   const token = extractToken(req);
   const user = token ? verifyJwt(token) : null;
   ws.user = user;
-  const isStaff = user && ['ADMIN', 'COORDINATOR', 'SAFETY'].includes(String(user.role).toUpperCase());
+  ws.isAuthenticated = !!user;
 
   try {
     ws.send(JSON.stringify({
       type: 'INIT_STATE',
-      data: {
-        graph: db.graph,
-        schedule: db.schedule,
-        activeDate: db.activeDate,
-        contacts: isStaff ? db.contacts : [],
-        volunteers: isStaff ? db.volunteers : (db.volunteers || []).map(v => ({ id: v.id, name: v.name, role: v.role, assignedHallId: v.assignedHallId, location: v.location, status: v.status })),
-        whatsappLogs: isStaff ? db.whatsappLogs : [],
-        emailLogs: isStaff ? (db.emailLogs || []) : [],
-        limiters: db.limiters,
-        cctvState: db.cctvState,
-        autopilotEnabled: db.autopilotEnabled !== false,
-        uptimeSeconds: Math.floor(process.uptime()),
-        tokensUsed: db.tokensUsed,
-        activeScenario: getActiveScenario().id,
-        scenarios: getScenarios(),
-        rooms: db.roomsState,
-        tasks: isStaff ? db.incidentTasks : [],
-        messages: isStaff ? (db.meshMessages || []) : [],
-        checkinsCount: db.attendeeCheckins ? db.attendeeCheckins.length : 0
-      }
+      data: getSocketStatePayload(ws.user)
     }));
   } catch (e) {}
+
+  // Helper to authorize message-level commands
+  function authorizeWsAction(allowedRoles, actionName) {
+    if (!ws.user) {
+      try {
+        ws.send(JSON.stringify({
+          type: 'UNAUTHORIZED_ACTION',
+          action: actionName,
+          error: `Authentication required for ${actionName}. Send { type: "AUTH", token: "<jwt>" } or login via HTTP.`
+        }));
+      } catch (e) {}
+      if (typeof appendForensicAuditLog === 'function') {
+        appendForensicAuditLog('UNAUTHORIZED_WS_ACTION', 'ANONYMOUS', 'BLOCKED', `Unauthenticated socket action: ${actionName}`, { socketIp: ws._socket?.remoteAddress });
+      }
+      return false;
+    }
+
+    const role = String(ws.user.role || '').toUpperCase();
+    if (role === 'ADMIN' || role === 'SUPER_ADMIN' || allowedRoles.map(r => r.toUpperCase()).includes(role)) {
+      return true;
+    }
+
+    try {
+      ws.send(JSON.stringify({
+        type: 'FORBIDDEN_ACTION',
+        action: actionName,
+        error: `Role "${ws.user.role}" does not have clearance for ${actionName}. Required: ${allowedRoles.join(', ')}`
+      }));
+    } catch (e) {}
+    if (typeof appendForensicAuditLog === 'function') {
+      appendForensicAuditLog('UNAUTHORIZED_WS_ACTION', ws.user.name || ws.user.role, 'BLOCKED', `Forbidden socket action: ${actionName}`, { userRole: ws.user.role });
+    }
+    return false;
+  }
 
   ws.on('message', (raw) => {
     try {
@@ -919,40 +966,52 @@ wss.on('connection', (ws, req) => {
         return;
       }
 
+      // Explicit in-band WebSocket authentication mechanism
+      if (msg.type === 'AUTH') {
+        const candidateToken = msg.token || msg.data?.token;
+        const verified = candidateToken ? verifyJwt(candidateToken) : null;
+        if (verified && !verified.isRevoked) {
+          ws.user = verified;
+          ws.isAuthenticated = true;
+          try {
+            ws.send(JSON.stringify({
+              type: 'AUTH_SUCCESS',
+              user: { name: verified.name || verified.username, role: verified.role }
+            }));
+            ws.send(JSON.stringify({
+              type: 'INIT_STATE',
+              data: getSocketStatePayload(ws.user)
+            }));
+          } catch (e) {}
+        } else {
+          try {
+            ws.send(JSON.stringify({
+              type: 'AUTH_FAILED',
+              error: 'Invalid or expired cryptographic authentication token'
+            }));
+          } catch (e) {}
+        }
+        return;
+      }
+
+      // Safe state refresh: unauthenticated clients receive sanitized baseline; staff receive full operations
       if (msg.type === 'GET_STATE' || msg.type === 'REQUEST_STATE') {
         try {
           ws.send(JSON.stringify({
             type: 'INIT_STATE',
-            data: {
-              graph: db.graph,
-              schedule: db.schedule,
-              activeDate: db.activeDate,
-              contacts: db.contacts,
-              volunteers: db.volunteers,
-              whatsappLogs: db.whatsappLogs,
-              emailLogs: db.emailLogs || [],
-              limiters: db.limiters,
-              cctvState: db.cctvState,
-              autopilotEnabled: db.autopilotEnabled !== false,
-              uptimeSeconds: Math.floor(process.uptime()),
-              tokensUsed: db.tokensUsed,
-              activeScenario: getActiveScenario().id,
-              scenarios: getScenarios(),
-              rooms: db.roomsState,
-              tasks: db.incidentTasks,
-              messages: db.meshMessages || [],
-              checkinsCount: db.attendeeCheckins ? db.attendeeCheckins.length : 0
-            }
+            data: getSocketStatePayload(ws.user)
           }));
         } catch (e) {}
         return;
       }
 
+      // Walkie-Talkie & Mesh Chat (Requires Staff or Volunteer authentication)
       if (msg.type === 'CHAT_MESSAGE' || msg.type === 'MESH_MESSAGE') {
+        if (!authorizeWsAction(['ADMIN', 'COORDINATOR', 'SAFETY', 'VOLUNTEER'], 'CHAT_MESSAGE')) return;
         if (msg.data && msg.data.text) {
           const chatItem = {
             id: msg.data.id || `msg_${Date.now()}_${Math.floor(Math.random() * 1000)}`,
-            sender: msg.data.sender || 'Coordinator',
+            sender: ws.user.name || ws.user.username || ws.user.role || 'Staff',
             recipient: msg.data.recipient || 'All Channels',
             recipientPhone: msg.data.recipientPhone || 'Broadcast',
             text: String(msg.data.text).trim(),
@@ -968,18 +1027,26 @@ wss.on('connection', (ws, req) => {
         return;
       }
 
+      // Voice Broadcast (Requires ADMIN, COORDINATOR, or SAFETY)
       if (msg.type === 'VOICE_BROADCAST') {
+        if (!authorizeWsAction(['ADMIN', 'COORDINATOR', 'SAFETY'], 'VOICE_BROADCAST')) return;
+        if (getOperationalMode() === 'SHADOW_MODE') {
+          ws.send(JSON.stringify({ type: 'SHADOW_MODE_SUPPRESSED', action: 'VOICE_BROADCAST', reason: 'Actions disabled in shadow mode' }));
+          return;
+        }
         if (msg.data) {
           broadcast({ type: 'VOICE_BROADCAST', data: msg.data });
         }
         return;
       }
 
+      // Field Volunteer SOS (Requires Authenticated Staff or Volunteer)
       if (msg.type === 'VOLUNTEER_SOS') {
+        if (!authorizeWsAction(['ADMIN', 'COORDINATOR', 'SAFETY', 'VOLUNTEER'], 'VOLUNTEER_SOS')) return;
         if (msg.data) {
           const sosRecord = {
             id: 'sos_' + Date.now(),
-            volunteerName: msg.data.volunteerName || 'Volunteer',
+            volunteerName: ws.user.name || ws.user.username || 'Volunteer',
             hallId: msg.data.hallId || 'hall-1',
             hallName: msg.data.hallName || 'Turing Hall',
             note: msg.data.note || 'Emergency assistance requested via WebSocket',
@@ -993,13 +1060,20 @@ wss.on('connection', (ws, req) => {
       }
 
       if (msg.type === 'VOLUNTEER_ALERT_ACK') {
+        if (!authorizeWsAction(['ADMIN', 'COORDINATOR', 'SAFETY', 'VOLUNTEER'], 'VOLUNTEER_ALERT_ACK')) return;
         if (msg.data) {
           broadcast({ type: 'VOLUNTEER_ALERT_ACK', data: msg.data });
         }
         return;
       }
 
+      // Gate Release Pulse (Strictly Advisory, Requires ADMIN or SAFETY)
       if (msg.type === 'GATE_RELEASE_PULSE') {
+        if (!authorizeWsAction(['ADMIN', 'SAFETY'], 'GATE_RELEASE_PULSE')) return;
+        if (getOperationalMode() === 'SHADOW_MODE') {
+          ws.send(JSON.stringify({ type: 'SHADOW_MODE_SUPPRESSED', action: 'GATE_RELEASE_PULSE' }));
+          return;
+        }
         if (msg.data) {
           const advisoryEvent = {
             ...msg.data,
@@ -1013,14 +1087,26 @@ wss.on('connection', (ws, req) => {
         return;
       }
 
+      // Quick Action Dispatch (Requires ADMIN, COORDINATOR, or SAFETY)
       if (msg.type === 'QUICK_ACTION_DISPATCH') {
+        if (!authorizeWsAction(['ADMIN', 'COORDINATOR', 'SAFETY'], 'QUICK_ACTION_DISPATCH')) return;
+        if (getOperationalMode() === 'SHADOW_MODE') {
+          ws.send(JSON.stringify({ type: 'SHADOW_MODE_SUPPRESSED', action: 'QUICK_ACTION_DISPATCH' }));
+          return;
+        }
         if (msg.data) {
           broadcast({ type: 'QUICK_ACTION_DISPATCH', data: msg.data });
         }
         return;
       }
 
+      // Overflow Park Activation (Requires ADMIN, COORDINATOR, or SAFETY)
       if (msg.type === 'VOLUNTEER_OVERFLOW_OPEN') {
+        if (!authorizeWsAction(['ADMIN', 'COORDINATOR', 'SAFETY'], 'VOLUNTEER_OVERFLOW_OPEN')) return;
+        if (getOperationalMode() === 'SHADOW_MODE') {
+          ws.send(JSON.stringify({ type: 'SHADOW_MODE_SUPPRESSED', action: 'VOLUNTEER_OVERFLOW_OPEN' }));
+          return;
+        }
         if (msg.data) {
           broadcast({ type: 'VOLUNTEER_OVERFLOW_OPEN', data: msg.data });
         }
@@ -1143,7 +1229,7 @@ app.get('/api/rooms', (req, res) => {
   res.json({ success: true, rooms: db.roomsState });
 });
 
-app.post('/api/rooms/update', (req, res) => {
+app.post('/api/rooms/update', authenticateToken, requireRole(['ADMIN', 'COORDINATOR', 'SAFETY']), (req, res) => {
   const { roomId, note, percent, status, label, seats, sender } = req.body || {};
   if (!roomId || !db.roomsState[roomId]) {
     return res.status(400).json({ error: 'Valid roomId required' });
@@ -1158,7 +1244,7 @@ app.post('/api/rooms/update', (req, res) => {
     roomId,
     room: db.roomsState[roomId],
     rooms: db.roomsState,
-    sender: sender || 'Coordinator',
+    sender: sender || req.user.name || 'Coordinator',
     timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
   };
 
@@ -1170,11 +1256,15 @@ app.post('/api/rooms/update', (req, res) => {
   res.json({ success: true, room: db.roomsState[roomId], rooms: db.roomsState });
 });
 
-app.post('/api/voice/broadcast', (req, res) => {
+app.post('/api/voice/broadcast', authenticateToken, requireRole(['ADMIN', 'COORDINATOR', 'SAFETY']), (req, res) => {
+  if (getOperationalMode() === 'SHADOW_MODE') {
+    return res.json({ success: true, mode: 'SHADOW_MODE_SUPPRESSED', message: 'Voice broadcast suppressed in shadow mode' });
+  }
+
   const { sender, channel, target, text, audioData } = req.body || {};
   const broadcastData = {
     id: 'voice_' + Date.now(),
-    sender: escapeHtml(String(sender || 'Coordinator')).slice(0, 80),
+    sender: escapeHtml(String(sender || req.user.name || 'Coordinator')).slice(0, 80),
     channel: String(channel || '1').slice(0, 10),
     target: escapeHtml(String(target || 'All Mesh Channels')).slice(0, 100),
     text: escapeHtml(String(text || 'Voice dispatch')).slice(0, 500),
@@ -1190,13 +1280,17 @@ app.post('/api/voice/broadcast', (req, res) => {
   res.json({ success: true, voice: broadcastData });
 });
 
-app.post('/api/action/dispatch', (req, res) => {
+app.post('/api/action/dispatch', authenticateToken, requireRole(['ADMIN', 'COORDINATOR', 'SAFETY']), (req, res) => {
+  if (getOperationalMode() === 'SHADOW_MODE') {
+    return res.json({ success: true, mode: 'SHADOW_MODE_SUPPRESSED', message: 'Action dispatch suppressed in shadow mode' });
+  }
+
   const { action, label, sender } = req.body || {};
   const dispatchData = {
     id: 'act_' + Date.now(),
     action: action || 'general',
     label: label || 'Field Dispatch',
-    sender: sender || 'Volunteer',
+    sender: sender || req.user.name || 'Staff',
     timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
   };
 
@@ -1209,14 +1303,14 @@ app.post('/api/action/dispatch', (req, res) => {
 });
 
 // Real-Time Mesh Walkie-Talkie & Chat Messaging Endpoint
-app.post('/api/messages/send', (req, res) => {
-  const { id, sender, recipient, recipientPhone, text, timestamp } = req.body || {};
+app.post('/api/messages/send', authenticateToken, requireRole(['ADMIN', 'COORDINATOR', 'SAFETY', 'VOLUNTEER']), (req, res) => {
+  const { id, recipient, recipientPhone, text, timestamp } = req.body || {};
   if (!text || !text.trim()) {
     return res.status(400).json({ error: 'Message text is required' });
   }
   const msg = {
     id: id || `msg_${Date.now()}_${Math.floor(Math.random() * 1000)}`,
-    sender: sender || 'Coordinator',
+    sender: req.user.name || req.user.username || req.user.role || 'Staff',
     recipient: recipient || 'All Coordinators',
     recipientPhone: recipientPhone || '',
     text: text.trim(),
@@ -1227,7 +1321,6 @@ app.post('/api/messages/send', (req, res) => {
   db.meshMessages.push(msg);
   if (db.meshMessages.length > 200) db.meshMessages.shift();
 
-  // Broadcast to all WebSocket clients (supporting both CHAT_MESSAGE and MESH_MESSAGE handlers)
   broadcast({
     type: 'CHAT_MESSAGE',
     data: msg
@@ -1240,7 +1333,7 @@ app.post('/api/messages/send', (req, res) => {
   res.json({ success: true, message: msg, delivered: true });
 });
 
-app.get('/api/messages', (req, res) => {
+app.get('/api/messages', authenticateToken, requireRole(['ADMIN', 'COORDINATOR', 'SAFETY', 'VOLUNTEER']), (req, res) => {
   res.json({ success: true, messages: db.meshMessages || [] });
 });
 
@@ -1269,12 +1362,12 @@ if (!db.incidentTasks) {
   ];
 }
 
-app.get('/api/tasks', (req, res) => {
+app.get('/api/tasks', authenticateToken, requireRole(['ADMIN', 'COORDINATOR', 'SAFETY', 'VOLUNTEER']), (req, res) => {
   res.json({ success: true, tasks: db.incidentTasks || [] });
 });
 
-app.post('/api/tasks/create', (req, res) => {
-  const { title, location, priority, creator } = req.body || {};
+app.post('/api/tasks/create', authenticateToken, requireRole(['ADMIN', 'COORDINATOR', 'SAFETY', 'VOLUNTEER']), (req, res) => {
+  const { title, location, priority } = req.body || {};
   if (!title) return res.status(400).json({ error: 'Task title is required' });
   const newTask = {
     id: 'task_' + Date.now(),
@@ -1283,7 +1376,7 @@ app.post('/api/tasks/create', (req, res) => {
     priority: String(priority || 'normal').slice(0, 20),
     status: 'open',
     claimedBy: null,
-    creator: escapeHtml(String(creator || 'Coordinator')).slice(0, 80),
+    creator: req.user.name || req.user.username || 'Staff',
     timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
   };
   if (!db.incidentTasks) db.incidentTasks = [];
@@ -1298,13 +1391,13 @@ app.post('/api/tasks/create', (req, res) => {
   res.json({ success: true, task: newTask, tasks: db.incidentTasks });
 });
 
-app.post('/api/tasks/claim', (req, res) => {
-  const { taskId, claimedBy } = req.body || {};
+app.post('/api/tasks/claim', authenticateToken, requireRole(['ADMIN', 'COORDINATOR', 'SAFETY', 'VOLUNTEER']), (req, res) => {
+  const { taskId } = req.body || {};
   if (!db.incidentTasks) return res.status(404).json({ error: 'No tasks found' });
   const task = db.incidentTasks.find(t => t.id === taskId);
   if (!task) return res.status(404).json({ error: 'Task not found' });
   task.status = 'claimed';
-  task.claimedBy = claimedBy || 'Volunteer';
+  task.claimedBy = req.user.name || req.user.username || 'Volunteer';
   try { sqliteStore.recordTask(task); } catch (e) {}
 
   broadcast({
@@ -1315,13 +1408,13 @@ app.post('/api/tasks/claim', (req, res) => {
   res.json({ success: true, task, tasks: db.incidentTasks });
 });
 
-app.post('/api/tasks/resolve', (req, res) => {
-  const { taskId, resolvedBy } = req.body || {};
+app.post('/api/tasks/resolve', authenticateToken, requireRole(['ADMIN', 'COORDINATOR', 'SAFETY', 'VOLUNTEER']), (req, res) => {
+  const { taskId } = req.body || {};
   if (!db.incidentTasks) return res.status(404).json({ error: 'No tasks found' });
   const task = db.incidentTasks.find(t => t.id === taskId);
   if (!task) return res.status(404).json({ error: 'Task not found' });
   task.status = 'resolved';
-  task.resolvedBy = resolvedBy || 'Volunteer';
+  task.resolvedBy = req.user.name || req.user.username || 'Volunteer';
   try { sqliteStore.recordTask(task); } catch (e) {}
 
   broadcast({
@@ -1384,7 +1477,7 @@ app.post('/api/attendees/verify-badge', (req, res) => {
   res.json({ success: true, ...broadcastData });
 });
 
-app.get('/api/notify/logs', (req, res) => {
+app.get('/api/notify/logs', authenticateToken, requireRole(['ADMIN', 'COORDINATOR', 'SAFETY']), (req, res) => {
   res.json({
     success: true,
     whatsappLogs: db.whatsappLogs || [],
@@ -1392,14 +1485,14 @@ app.get('/api/notify/logs', (req, res) => {
   });
 });
 
-app.get('/api/notify/whatsapp-logs', (req, res) => {
+app.get('/api/notify/whatsapp-logs', authenticateToken, requireRole(['ADMIN', 'COORDINATOR', 'SAFETY']), (req, res) => {
   res.json({
     success: true,
     logs: db.whatsappLogs || []
   });
 });
 
-app.get('/api/notify/email-logs', (req, res) => {
+app.get('/api/notify/email-logs', authenticateToken, requireRole(['ADMIN', 'COORDINATOR', 'SAFETY']), (req, res) => {
   res.json({
     success: true,
     logs: db.emailLogs || []
@@ -1408,7 +1501,7 @@ app.get('/api/notify/email-logs', (req, res) => {
 
 const { autoDispatchSelfHealingEmail, autoDispatchSpeakerEmail } = require('./components/supabaseEmailIntegrator');
 
-app.post('/api/notify/whatsapp', async (req, res) => {
+app.post('/api/notify/whatsapp', authenticateToken, requireRole(['ADMIN', 'COORDINATOR']), async (req, res) => {
   const { recipientName, phoneNumber, messageText } = req.body;
   if (!recipientName || !messageText) {
     return res.status(400).json({ error: 'Missing recipientName or messageText' });
@@ -1422,7 +1515,7 @@ app.post('/api/notify/whatsapp', async (req, res) => {
 });
 
 // Broadcast WhatsApp notification to all 3 core coordinators: Aryan, Suryansh, and Shahid
-app.post('/api/notify/whatsapp-all', async (req, res) => {
+app.post('/api/notify/whatsapp-all', authenticateToken, requireRole(['ADMIN', 'COORDINATOR']), async (req, res) => {
   const { messageText } = req.body;
   if (!messageText) {
     return res.status(400).json({ error: 'Missing messageText' });
@@ -1846,7 +1939,7 @@ app.post('/api/volunteers/bulk', authenticateToken, requireRole(['ADMIN', 'COORD
 });
 
 // 7. Test Targeted Hall Emergency Dispatch Endpoint (Pings ONLY assigned hall crew)
-app.post('/api/volunteers/test-hall-alert', async (req, res) => {
+app.post('/api/volunteers/test-hall-alert', authenticateToken, requireRole(['ADMIN', 'COORDINATOR', 'SAFETY']), async (req, res) => {
   const { hallId, eventType, count, capacity } = req.body;
   const targetHall = normalizeHallId(hallId || 'hall-1');
   const cap = capacity || (db.graph.halls[targetHall]?.capacity || 250);
@@ -1874,10 +1967,12 @@ app.post('/api/volunteers/test-hall-alert', async (req, res) => {
   });
 });
 
-
-
 // Autonomous ElevenLabs Venue PA Voice Announcement Route
-app.post('/api/voice/announce', async (req, res) => {
+app.post('/api/voice/announce', authenticateToken, requireRole(['ADMIN', 'COORDINATOR', 'SAFETY']), async (req, res) => {
+  if (getOperationalMode() === 'SHADOW_MODE') {
+    return res.json({ success: true, mode: 'SHADOW_MODE_SUPPRESSED', message: 'Voice announcement suppressed in shadow mode' });
+  }
+
   const { text, voiceId } = req.body || {};
   const result = await generateVenueVoiceAnnouncement(text, voiceId || 'EXAVITQu4vr4xnSDxMaL');
   if (result.success) {
@@ -1890,12 +1985,13 @@ app.post('/api/voice/announce', async (req, res) => {
 });
 
 // Enterprise Supervised Autonomy: Record Human-in-the-Loop Actions & Liability Signatures
-app.post('/api/audit/supervisor-action', (req, res) => {
+app.post('/api/audit/supervisor-action', authenticateToken, requireRole(['ADMIN', 'COORDINATOR', 'SAFETY']), (req, res) => {
   const crypto = require('crypto');
   const { actionId, decision, rationale, overriddenBy, targetZone, telemetry } = req.body || {};
   
   const timestamp = new Date().toISOString();
-  const rawPayload = `${actionId || 'ACT_HEAL'}_${decision || 'AUTO_DISPATCH'}_${timestamp}_${overriddenBy || 'Facility_Director'}`;
+  const signatory = overriddenBy || req.user.name || req.user.role;
+  const rawPayload = `${actionId || 'ACT_HEAL'}_${decision || 'AUTO_DISPATCH'}_${timestamp}_${signatory}`;
   const cryptoSignature = crypto.createHash('sha256').update(rawPayload).digest('hex').substring(0, 16);
 
   const auditRecord = {
@@ -1903,7 +1999,7 @@ app.post('/api/audit/supervisor-action', (req, res) => {
     actionId: actionId || `ACT_${Date.now()}`,
     decision: decision || 'AUTO_DISPATCHED', // 'APPROVED', 'HELD_FOR_REVIEW', 'ABORTED_BY_DIRECTOR', 'AUTO_DISPATCHED'
     rationale: rationale || 'Autonomous capacity and flow healing protocol',
-    overriddenBy: overriddenBy || 'Facility Safety Director',
+    overriddenBy: signatory,
     targetZone: targetZone || 'All Active Zones',
     telemetry: telemetry || {},
     cryptoSignature: `SIG-SHA256-${cryptoSignature.toUpperCase()}`,
@@ -1920,7 +2016,6 @@ app.post('/api/audit/supervisor-action', (req, res) => {
   if (db.supervisorAuditLogs.length > 50) {
     db.supervisorAuditLogs.pop();
   }
-
 
   broadcast({
     type: 'SUPERVISOR_ACTION_LOGGED',
@@ -1943,7 +2038,7 @@ app.post('/api/audit/supervisor-action', (req, res) => {
 });
 
 // Field Volunteer SOS & Real-Time Incident Reporting
-app.post('/api/volunteer/sos', (req, res) => {
+app.post('/api/volunteer/sos', authenticateToken, requireRole(['ADMIN', 'COORDINATOR', 'SAFETY', 'VOLUNTEER']), (req, res) => {
   const { volunteerName, hallId, note, crowdSeverity } = req.body || {};
   const timestamp = new Date().toLocaleTimeString();
   const canonicalHallId = normalizeHallId(hallId) || 'hall-1';
@@ -2003,7 +2098,7 @@ app.post('/api/volunteer/sos', (req, res) => {
 });
 
 // Regulatory Fire Marshal & Life-Safety Compliance Audit Endpoint
-app.get('/api/compliance/fire-marshal-audit', (req, res) => {
+app.get('/api/compliance/fire-marshal-audit', authenticateToken, requireRole(['ADMIN', 'COORDINATOR', 'SAFETY']), (req, res) => {
   const crypto = require('crypto');
   const timestamp = new Date().toISOString();
   const auditId = `FM_AUDIT_${Date.now()}`;
@@ -2077,7 +2172,7 @@ app.get('/api/compliance/fire-marshal-audit', (req, res) => {
 });
 
 // Real-Time Google Gemini 3.8/3.5 Flash Safety & Capacity Perception Audit
-app.post('/api/gemini/audit', async (req, res) => {
+app.post('/api/gemini/audit', authenticateToken, requireRole(['ADMIN', 'COORDINATOR', 'SAFETY']), async (req, res) => {
   const { hallTelemetry, conflicts } = req.body || {};
   const turingOcc = (db.cctvState && db.cctvState['hall-1'] ? db.cctvState['hall-1'].peopleDetected : (db.cctvState?.turingHallOccupancy || 285));
   const lovelaceOcc = (db.cctvState && db.cctvState['hall-2'] ? db.cctvState['hall-2'].peopleDetected : 82);
@@ -2096,7 +2191,7 @@ app.post('/api/gemini/audit', async (req, res) => {
 });
 
 // Autonomous Deep Visual Scene & Occlusion Perception via Google Gemini Flash (Tesla-style zero-click)
-app.post('/api/cctv/gemini-scene-audit', async (req, res) => {
+app.post('/api/cctv/gemini-scene-audit', authenticateToken, requireRole(['ADMIN', 'COORDINATOR', 'SAFETY']), async (req, res) => {
   const { imageBase64, hallName, capacity, currentCount, stampedeRisk, stampedeStatus, averageVelocity, isMegaCrowd } = req.body || {};
   if (!imageBase64) {
     return res.status(400).json({ error: 'Missing imageBase64 camera frame data' });
@@ -2156,7 +2251,7 @@ app.post('/api/cctv/gemini-scene-audit', async (req, res) => {
 });
 
 // Cloud Integrations Diagnostic & Connection Status
-app.get('/api/system/integrations', (req, res) => {
+app.get('/api/system/integrations', authenticateToken, requireRole(['ADMIN', 'COORDINATOR']), (req, res) => {
   res.json({
     supabase: {
       connected: !!(process.env.SUPABASE_URL && (process.env.SUPABASE_SECRET_KEY || process.env.SUPABASE_KEY || process.env.SUPABASE_ANON_KEY)),
@@ -2268,8 +2363,8 @@ const telemetryHandler = (req, res) => {
   });
 };
 
-app.get('/api/admin/telemetry', telemetryHandler);
-app.get('/api/audit/system-status', telemetryHandler);
+app.get('/api/admin/telemetry', authenticateToken, requireRole(['ADMIN', 'COORDINATOR', 'SAFETY']), telemetryHandler);
+app.get('/api/audit/system-status', authenticateToken, requireRole(['ADMIN', 'COORDINATOR', 'SAFETY']), telemetryHandler);
 
 // =========================================================================
 // CCTV WEBRTC & RTSP EDGE IP CAMERA GATEWAY
@@ -2322,7 +2417,7 @@ if (!db.cctvEdgeStreams) {
 }
 
 // 1. List all active edge camera streams
-app.get('/api/cctv/streams', (req, res) => {
+app.get('/api/cctv/streams', authenticateToken, requireRole(['ADMIN', 'COORDINATOR', 'SAFETY']), (req, res) => {
   res.json({
     success: true,
     count: db.cctvEdgeStreams.length,
@@ -2336,7 +2431,7 @@ app.get('/api/cctv/streams', (req, res) => {
 });
 
 // 2. Register a new IP camera (RTSP, WebRTC or HLS)
-app.post('/api/cctv/streams', (req, res) => {
+app.post('/api/cctv/streams', authenticateToken, requireRole(['ADMIN', 'COORDINATOR', 'SAFETY']), (req, res) => {
   const { name, hallId, url, protocol, resolution } = req.body || {};
   if (!url) {
     return res.status(400).json({ success: false, error: 'Camera stream URL is required' });
@@ -2364,7 +2459,7 @@ app.post('/api/cctv/streams', (req, res) => {
 });
 
 // 3. WebRTC Peer Signaling Endpoint (SDP Offer / Answer & ICE Exchange)
-app.post('/api/cctv/webrtc/signal', (req, res) => {
+app.post('/api/cctv/webrtc/signal', authenticateToken, requireRole(['ADMIN', 'COORDINATOR', 'SAFETY']), (req, res) => {
   const { streamId, sdpOffer, candidate } = req.body || {};
   if (sdpOffer) {
     const mockAnswerSdp = `v=0\r\no=- ${Date.now()} 2 IN IP4 127.0.0.1\r\ns=DELTA-WebRTC-Edge\r\nt=0 0\r\nm=video 9 UDP/TLS/RTP/SAVPF 96\r\nc=IN IP4 0.0.0.0\r\na=rtcp:9 IN IP4 0.0.0.0\r\na=sendrecv\r\na=rtpmap:96 H264/90000\r\n`;
@@ -2385,7 +2480,7 @@ app.post('/api/cctv/webrtc/signal', (req, res) => {
 });
 
 // 4. Edge Camera Stream Proxy
-app.get('/api/cctv/rtsp-proxy/:streamId', (req, res) => {
+app.get('/api/cctv/rtsp-proxy/:streamId', authenticateToken, requireRole(['ADMIN', 'COORDINATOR', 'SAFETY']), (req, res) => {
   const { streamId } = req.params;
   const stream = db.cctvEdgeStreams.find(s => s.id === streamId) || db.cctvEdgeStreams[0];
 
@@ -2409,7 +2504,7 @@ app.get('/api/cctv/rtsp-proxy/:streamId', (req, res) => {
 });
 
 // Dedicated Anti-Spam Guest Speaker Email Dispatcher
-app.post('/api/notify/speaker-email', async (req, res) => {
+app.post('/api/notify/speaker-email', authenticateToken, requireRole(['ADMIN', 'COORDINATOR']), async (req, res) => {
   const { speakerName, speakerEmail, topicTitle, venueName, timeSlot, customNote } = req.body;
   if (!speakerEmail) {
     return res.status(400).json({ error: 'Missing speakerEmail' });
@@ -2429,7 +2524,7 @@ app.post('/api/notify/speaker-email', async (req, res) => {
   res.json({ success: true, email: result });
 });
 
-app.post('/api/notify/email', async (req, res) => {
+app.post('/api/notify/email', authenticateToken, requireRole(['ADMIN', 'COORDINATOR']), async (req, res) => {
   const { topicTitle, speakerName, oldVenue, newVenue, timeSlot, reason } = req.body;
   const result = await autoDispatchSelfHealingEmail({
     topicTitle: topicTitle || 'WebGPU Deep Dive: Raytracing in the Browser',
@@ -2514,7 +2609,7 @@ app.get('/api/system/offline-mode', (req, res) => {
   });
 });
 
-app.get('/api/system/morning-briefing-qrs', async (req, res) => {
+app.get('/api/system/morning-briefing-qrs', authenticateToken, requireRole(['ADMIN', 'COORDINATOR']), async (req, res) => {
   const lanIp = getLocalIpAddress();
   const currentPort = process.env.PORT || 3000;
   const baseUrl = `http://${lanIp}:${currentPort}`;
@@ -2738,7 +2833,7 @@ app.post('/api/admin/stress-test-500', authenticateToken, requireRole(['ADMIN'])
   });
 });
 
-app.post('/api/schedule/set-date', (req, res) => {
+app.post('/api/schedule/set-date', authenticateToken, requireRole(['ADMIN', 'COORDINATOR']), (req, res) => {
   const { date } = req.body;
   if (date) {
     db.setDate(date);
@@ -3112,7 +3207,7 @@ app.post('/api/reset', authenticateToken, requireRole(['ADMIN']), (req, res) => 
   res.json({ success: true, graph: db.graph, schedule: db.schedule, activeDate: db.activeDate });
 });
 
-app.post('/api/simulate/delay', async (req, res) => {
+app.post('/api/simulate/delay', authenticateToken, requireRole(['ADMIN', 'COORDINATOR']), async (req, res) => {
   try {
     const { speakerId, delayMinutes } = req.body || {};
     if (!speakerId || !db.graph.speakers[speakerId]) {
@@ -3136,7 +3231,7 @@ app.post('/api/simulate/delay', async (req, res) => {
   }
 });
 
-app.post('/api/simulate/capacity', async (req, res) => {
+app.post('/api/simulate/capacity', authenticateToken, requireRole(['ADMIN', 'COORDINATOR']), async (req, res) => {
   try {
     const { topicId, interestCount } = req.body || {};
     if (!topicId || !db.graph.topics[topicId]) {
@@ -3190,6 +3285,7 @@ app.post('/api/sensors/door', async (req, res) => {
     const targetHallId = hallId || 'hall-1';
     const hall = db.graph.halls[targetHallId] || { name: 'Turing Hall', capacity: 250 };
     const timeStr = new Date().toLocaleTimeString();
+    const provenance = resolveDataProvenance('iot-door-sensor', req.user?.role);
 
     // Multi-Gate Mesh Tracking
     const targetGateId = gateId || 'gate-a';
@@ -3199,14 +3295,14 @@ app.post('/api/sensors/door', async (req, res) => {
     }
     const currentGate = db.gatesMesh[targetGateId];
 
-    // Emergency Barricade Pressure Release Pulse (Automated stampede prevention)
+    // Emergency Barricade Pressure Surge (Decoupled Advisory Only - Human in the loop)
     if (event === 'EMERGENCY_RELEASE' || req.body.action === 'EMERGENCY_RELEASE') {
       const pressurePsi = parseFloat(req.body.pressurePsi) || 8.5;
-      currentGate.status = 'AUTOMATED_RELEASE_ACTIVE';
+      currentGate.status = 'PRESSURE_SURGE_ADVISORY';
       currentGate.pressurePsi = pressurePsi;
       currentGate.lastUpdated = timeStr;
 
-      console.log(`[IoT Door Sensor] 🚨 AUTOMATED GATE RELEASE TRIGGERED at ${targetGateName} (${pressurePsi} PSI). Barricade latch released!`);
+      console.log(`[IoT Door Sensor] ⚠️ HIGH PRESSURE ADVISORY at ${targetGateName} (${pressurePsi} PSI). Actuation disabled (Simulated/Advisory only). Human verification required.`);
 
       broadcast({
         type: 'GATE_RELEASE_PULSE',
@@ -3216,7 +3312,13 @@ app.post('/api/sensors/door', async (req, res) => {
           gateId: targetGateId,
           gateName: targetGateName,
           pressurePsi,
-          reason: req.body.reason || 'Critical Barricade Pressure Overload (>8.5 PSI)',
+          reason: req.body.reason || 'Barricade Pressure Threshold Exceeded (>8.5 PSI)',
+          actuationDisabled: true,
+          isSimulated: true,
+          advisoryOnly: true,
+          isSynthetic: provenance.isSynthetic,
+          isShadow: provenance.isShadow,
+          provenance: provenance.provenance,
           timestamp: timeStr
         }
       });
@@ -3225,7 +3327,12 @@ app.post('/api/sensors/door', async (req, res) => {
         success: true,
         gateId: targetGateId,
         status: 'EMERGENCY_RELEASE_ACTIVATED',
+        advisoryStatus: 'PRESSURE_ADVISORY_LOGGED',
+        actuationDisabled: true,
+        isSimulated: true,
+        advisoryOnly: true,
         pressurePsi,
+        provenance,
         gatesMesh: db.gatesMesh
       });
     }
@@ -3265,6 +3372,9 @@ app.post('/api/sensors/door', async (req, res) => {
           dist2: dist2 || 0,
           entries: doorSensorTotalEntries,
           occupancy: doorSensorNetOccupancy,
+          isSynthetic: provenance.isSynthetic,
+          isShadow: provenance.isShadow,
+          provenance: provenance.provenance,
           timestamp: timeStr
         }
       });
@@ -3277,6 +3387,9 @@ app.post('/api/sensors/door', async (req, res) => {
           gateName: targetGateName,
           gates: db.gatesMesh,
           netOccupancy: doorSensorNetOccupancy,
+          isSynthetic: provenance.isSynthetic,
+          isShadow: provenance.isShadow,
+          provenance: provenance.provenance,
           timestamp: timeStr
         }
       });
@@ -3291,11 +3404,14 @@ app.post('/api/sensors/door', async (req, res) => {
           entries: doorSensorTotalEntries,
           exits: doorSensorTotalExits,
           event: 'ENTRY',
+          isSynthetic: provenance.isSynthetic,
+          isShadow: provenance.isShadow,
+          provenance: provenance.provenance,
           timestamp: timeStr
         }
       });
 
-      return res.json({ success: true, gateId: targetGateId, entries: doorSensorTotalEntries, occupancy: doorSensorNetOccupancy, gatesMesh: db.gatesMesh });
+      return res.json({ success: true, gateId: targetGateId, entries: doorSensorTotalEntries, occupancy: doorSensorNetOccupancy, provenance, gatesMesh: db.gatesMesh });
     }
 
     if (event === 'ENTRY') {
@@ -3343,6 +3459,9 @@ app.post('/api/sensors/door', async (req, res) => {
         entries: entries || doorSensorTotalEntries,
         exits: exits || doorSensorTotalExits,
         event: event || 'ENTRY',
+        isSynthetic: provenance.isSynthetic,
+        isShadow: provenance.isShadow,
+        provenance: provenance.provenance,
         timestamp: timeStr
       }
     });
@@ -3355,6 +3474,9 @@ app.post('/api/sensors/door', async (req, res) => {
         gateName: targetGateName,
         gates: db.gatesMesh,
         netOccupancy: occupancy,
+        isSynthetic: provenance.isSynthetic,
+        isShadow: provenance.isShadow,
+        provenance: provenance.provenance,
         timestamp: timeStr
       }
     });
@@ -3389,6 +3511,7 @@ app.post('/api/sensors/door', async (req, res) => {
       capacity: hall.capacity,
       surgeTriggered,
       healingReport,
+      provenance,
       gatesMesh: db.gatesMesh
     });
   } catch (err) {
@@ -3404,6 +3527,7 @@ app.post('/api/sensors/face-passage', async (req, res) => {
   const hall = db.graph.halls[targetHallId] || { name: 'Turing Hall', capacity: 250 };
   const occupancy = parseInt(netOccupancy, 10) >= 0 ? parseInt(netOccupancy, 10) : 0;
   const timeStr = new Date().toLocaleTimeString();
+  const provenance = resolveDataProvenance('face-passage-sensor', req.user?.role);
 
   const occupiedPct = Math.min(100, Math.round((occupancy / hall.capacity) * 100));
   const emptyPct = Math.max(0, 100 - occupiedPct);
@@ -3430,6 +3554,9 @@ app.post('/api/sensors/face-passage', async (req, res) => {
     hallId: targetHallId,
     hallName: hall.name,
     status,
+    isSynthetic: provenance.isSynthetic,
+    isShadow: provenance.isShadow,
+    provenance: provenance.provenance,
     timestamp: timeStr
   };
 
@@ -3491,7 +3618,7 @@ setInterval(() => {
 // --- DEDICATED 3D VENUE SPATIAL RECONSTRUCTION API (Google Gemini Multimodal Vision) ---
 // Cross-references multiple physical hall photos (entrance, stage, seating rows, ceiling)
 // to triangulate room dimensions, entrance/exit gates, and safe capacity.
-app.post('/api/spatial/reconstruct-3d', upload.array('images', 12), async (req, res) => {
+app.post('/api/spatial/reconstruct-3d', authenticateToken, requireRole(['ADMIN', 'COORDINATOR']), upload.array('images', 12), async (req, res) => {
   try {
     const hallId = req.body.hallId || 'hall-1';
     const hallName = req.body.hallName || (db.graph.halls[hallId] ? db.graph.halls[hallId].name : 'Turing Hall');
@@ -3547,7 +3674,7 @@ app.get('/api/spatial/model/:hallId', (req, res) => {
 });
 
 // --- 📐 2D CAD BLUEPRINT & GEOMETRIC RECONSTRUCTION REST APIS ---
-app.post('/api/spatial/cad-parse', upload.single('blueprint'), async (req, res) => {
+app.post('/api/spatial/cad-parse', authenticateToken, requireRole(['ADMIN', 'COORDINATOR']), upload.single('blueprint'), async (req, res) => {
   try {
     let fileBuffer = null;
     let fileName = 'venue_room_plan_blueprint.pdf';
@@ -3616,7 +3743,7 @@ app.post('/api/spatial/cad-parse', upload.single('blueprint'), async (req, res) 
   }
 });
 
-app.post('/api/spatial/cad-calibrate', (req, res) => {
+app.post('/api/spatial/cad-calibrate', authenticateToken, requireRole(['ADMIN', 'COORDINATOR']), (req, res) => {
   try {
     const { cadModel, p1, p2, realDistanceM } = req.body || {};
     if (!cadModel) {
@@ -3633,7 +3760,7 @@ app.post('/api/spatial/cad-calibrate', (req, res) => {
   }
 });
 
-app.post('/api/spatial/cad-save', async (req, res) => {
+app.post('/api/spatial/cad-save', authenticateToken, requireRole(['ADMIN', 'COORDINATOR']), async (req, res) => {
   try {
     const { cadModel } = req.body || {};
     if (!cadModel || !cadModel.hallId) {
@@ -3690,7 +3817,7 @@ app.get('/api/spatial/cad/:hallId', (req, res) => {
   res.json({ success: true, hallId, cadModel: defaultCad });
 });
 
-app.post('/api/upload-slides', upload.single('slides'), async (req, res) => {
+app.post('/api/upload-slides', authenticateToken, requireRole(['ADMIN', 'COORDINATOR']), upload.single('slides'), async (req, res) => {
   try {
     const isRoomPlanRequest = req.body.documentType === 'ROOM_PLAN' || Boolean(req.body.width && req.body.length);
     const fileCheck = validateSlideFile(req.file, isRoomPlanRequest);
@@ -3964,7 +4091,7 @@ app.post('/api/upload-slides', upload.single('slides'), async (req, res) => {
 });
 
 // Dedicated alias endpoint for Room Plan blueprints
-app.post('/api/upload-room-plan', upload.single('slides'), async (req, res, next) => {
+app.post('/api/upload-room-plan', authenticateToken, requireRole(['ADMIN', 'COORDINATOR']), upload.single('slides'), async (req, res, next) => {
   req.body.documentType = 'ROOM_PLAN';
   return app._router.handle(req, res, next);
 });
@@ -4002,7 +4129,7 @@ app.get('/api/spatial/plan-preview/:planId', (req, res) => {
   res.json({ success: true, plan });
 });
 
-app.post('/api/schedule/move', async (req, res) => {
+app.post('/api/schedule/move', authenticateToken, requireRole(['ADMIN', 'COORDINATOR']), async (req, res) => {
   const { topicId, targetSlotId, targetHallId } = req.body || {};
 
   let sourceSlotId = null;
@@ -4049,7 +4176,7 @@ app.post('/api/schedule/move', async (req, res) => {
   });
 });
 
-app.get('/api/groq/status', (req, res) => {
+app.get('/api/groq/status', authenticateToken, requireRole(['ADMIN', 'COORDINATOR']), (req, res) => {
   const currentKey = getGroqApiKey();
   const isConfigured = !!(currentKey && currentKey.trim().length > 0);
   res.json({
@@ -4099,7 +4226,7 @@ app.get('/api/scenarios/active', (req, res) => {
 });
 
 // Select active scenario (e.g. 'CONFERENCE', 'PUBLIC_RALLY', 'LARGE_GATHERING', 'MOVIE_PROMO', 'RELIGIOUS_GATHERING')
-app.post('/api/scenarios/select', (req, res) => {
+app.post('/api/scenarios/select', authenticateToken, requireRole(['ADMIN', 'COORDINATOR']), (req, res) => {
   const { scenarioId } = req.body || {};
   const updated = setActiveScenario(scenarioId);
   db.currentScenario = updated.id;
@@ -4176,7 +4303,7 @@ app.get('/api/operations/requirements', (req, res) => {
 });
 
 // Ingests and processes an operational incident
-app.post('/api/operations/incident', async (req, res) => {
+app.post('/api/operations/incident', authenticateToken, requireRole(['ADMIN', 'COORDINATOR', 'SAFETY', 'VOLUNTEER']), async (req, res) => {
   const body = req.body || {};
   const telemetryData = Object.assign({}, body, body.telemetry || {});
   if (body.location && typeof body.location === 'string' && !telemetryData.zoneId) {
@@ -4191,7 +4318,7 @@ app.post('/api/operations/incident', async (req, res) => {
 });
 
 // Get list of active and historical operational incidents
-app.get('/api/operations/incidents', (req, res) => {
+app.get('/api/operations/incidents', authenticateToken, requireRole(['ADMIN', 'COORDINATOR', 'SAFETY', 'VOLUNTEER']), (req, res) => {
   const { eventType, severity, resolutionState } = req.query;
   const incidents = db.getIncidents({ eventType, severity, resolutionState });
   res.json({
@@ -4202,7 +4329,7 @@ app.get('/api/operations/incidents', (req, res) => {
 });
 
 // Simulate domain-specific crowd incidents (Rally, Fair, Movie Promo, Religious Gathering)
-app.post('/api/operations/simulate-crowd-incident', async (req, res) => {
+app.post('/api/operations/simulate-crowd-incident', authenticateToken, requireRole(['ADMIN', 'COORDINATOR']), async (req, res) => {
   try {
     const { scenarioId, incidentType, customZoneId, zoneId, occupancyCount, occupancy, severity } = req.body || {};
     const targetScenario = getScenario(scenarioId || 'PUBLIC_RALLY');
@@ -4295,7 +4422,7 @@ app.get('/api/calendar/feed.ics', (req, res) => {
   res.send(ics.join('\r\n'));
 });
 
-app.post('/api/simulate/sentiment', (req, res) => {
+app.post('/api/simulate/sentiment', authenticateToken, requireRole(['ADMIN', 'COORDINATOR']), (req, res) => {
   const { sentimentType, text } = req.body || {};
 
   let logs = [];
@@ -4357,7 +4484,7 @@ app.post('/api/simulate/sentiment', (req, res) => {
 });
 
 
-app.post('/api/sim/mass-disruption', async (req, res) => {
+app.post('/api/sim/mass-disruption', authenticateToken, requireRole(['ADMIN', 'COORDINATOR']), async (req, res) => {
   try {
     const currentSched = db.schedule || {};
 
@@ -4534,6 +4661,7 @@ app.post('/api/sensors/camera', async (req, res) => {
       else currentStatus = 'OPTIMAL';
     }
 
+    const provenance = resolveDataProvenance(source || 'cctv-camera', req.user?.role);
     const cameraPayload = {
       hallId: targetHallId,
       hallName: hall.name,
@@ -4543,7 +4671,9 @@ app.post('/api/sensors/camera', async (req, res) => {
       emptyPercent,
       status: currentStatus,
       source: source || 'Zebronics ZEB-CRYSTAL PRO 480p CCTV',
-      isSynthetic: req.body.isSynthetic || process.env.DEMO_MODE === 'true' || false,
+      isSynthetic: provenance.isSynthetic,
+      isShadow: provenance.isShadow,
+      provenance: provenance.provenance,
       timestamp: new Date().toLocaleTimeString()
     };
 
@@ -4662,7 +4792,7 @@ app.get('/api/sensors/camera/latest', (req, res) => {
 });
 
 // GET endpoint to inspect embedded SQLite WAL storage health & record counts
-app.get('/api/system/storage', (req, res) => {
+app.get('/api/system/storage', authenticateToken, requireRole(['ADMIN']), (req, res) => {
   res.json({
     success: true,
     storage: sqliteStore.getStorageMetrics(),
@@ -4671,7 +4801,7 @@ app.get('/api/system/storage', (req, res) => {
 });
 
 // GET endpoint to query recent SQLite WAL records by stream type (telemetry, passages, shifts, audits)
-app.get('/api/system/storage/records', (req, res) => {
+app.get('/api/system/storage/records', authenticateToken, requireRole(['ADMIN']), (req, res) => {
   const type = req.query.type || 'audits';
   const limit = Math.min(parseInt(req.query.limit, 10) || 50, 200);
   let records = [];
@@ -4683,42 +4813,14 @@ app.get('/api/system/storage/records', (req, res) => {
 });
 
 if (require.main === module) {
-  let hasRetried = false;
   server.on('error', (err) => {
     if (err.code === 'EADDRINUSE') {
-      if (!hasRetried) {
-        hasRetried = true;
-        console.warn(`⚠️ [PORT OCCUPIED] Port ${PORT} is in use. Attempting auto-clear of stale process...`);
-        try {
-          const { execSync } = require('child_process');
-          if (process.platform === 'win32') {
-            const out = execSync('netstat -ano').toString();
-            const lines = out.split('\n').filter(l => l.includes(`:${PORT}`) && l.includes('LISTENING'));
-            for (const l of lines) {
-              const pid = l.trim().split(/\s+/).pop();
-              if (pid && parseInt(pid, 10) > 0 && pid !== String(process.pid)) {
-                try {
-                  execSync(`taskkill /F /PID ${pid}`);
-                  console.log(`✅ [Auto-Recovery] Terminated stale PID ${pid} on port ${PORT}. Retrying listen...`);
-                } catch (e) {}
-              }
-            }
-          } else {
-            try { execSync(`fuser -k ${PORT}/tcp 2>/dev/null || true`); } catch (e) {}
-          }
-          setTimeout(() => {
-            server.listen(PORT);
-          }, 600);
-          return;
-        } catch (recoverErr) {
-          console.warn(`[Auto-Recovery] Could not auto-clear port ${PORT}:`, recoverErr.message);
-        }
-      }
-      console.error(`\n❌ [PORT CONFLICT] Port ${PORT} is already occupied by another running instance of DELTA Engine.`);
-      console.error(`👉 Stop the existing process or run: npx kill-port ${PORT}\n`);
+      console.error(`\n❌ [PORT CONFLICT] Port ${PORT} is already occupied on host interface ${HOST}.`);
+      console.error(`👉 DELTA Engine will not terminate foreign processes.`);
+      console.error(`👉 Please free port ${PORT} or configure a different port: set PORT=3001 && node backend/server.js\n`);
       process.exit(1);
     } else {
-      console.warn('⚠️ [Server Network Notice]:', err.message);
+      console.warn('⚠️ [Server Network Error]:', err.message);
     }
   });
 

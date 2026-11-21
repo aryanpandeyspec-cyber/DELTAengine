@@ -3,6 +3,7 @@
 // non-spam, DKIM/SPF-compliant event reallocation emails when Self-Healing occurs.
 
 const { createClient } = require('@supabase/supabase-js');
+const { isCloudEgressPermitted } = require('./egressPolicy');
 
 const SUPABASE_URL = process.env.SUPABASE_URL || 'https://frlrazzskbzmtlqrswjl.supabase.co';
 const SUPABASE_KEY = process.env.SUPABASE_SECRET_KEY || process.env.SUPABASE_KEY || process.env.SUPABASE_ANON_KEY || '';
@@ -72,15 +73,16 @@ function composeAntiSpamEmailHTML(eventDetails) {
  * Uses official onboarding sender in sandbox mode and delivers to verified coordinator Aryan.
  */
 async function sendRealEmailWithResend({ to, subject, html }) {
-  // 0. SERVER-ENFORCED DEMO MODE CIRCUIT BREAKER
-  // When DEMO_MODE is true, strictly block all outbound external email delivery.
-  if (process.env.DEMO_MODE === 'true') {
+  // 0. GLOBAL CLOUD EGRESS POLICY & MODE GATEKEEPER
+  const egress = isCloudEgressPermitted('Resend');
+  if (!egress.permitted) {
     return {
       success: true,
-      mode: 'MOCKED_DEMO_DISPATCH',
-      isSynthetic: true,
-      id: 'demo_email_' + Date.now(),
-      reason: 'DEMO_MODE_ACTIVE: External email dispatch blocked'
+      mode: egress.mode === 'DEMO_MODE' ? 'MOCKED_DEMO_DISPATCH' : 'SHADOW_MODE_SUPPRESSED',
+      isSynthetic: egress.mode === 'DEMO_MODE',
+      isShadow: egress.mode === 'SHADOW_MODE',
+      id: 'mock_email_' + Date.now(),
+      reason: egress.reason
     };
   }
 

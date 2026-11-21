@@ -5,6 +5,7 @@
 // Phase 3: 📢 Marketing Agent (llama-3.1-8b-instant) -> Final Broadcast Synthesis
 
 const GROQ_API_URL = 'https://api.groq.com/openai/v1/chat/completions';
+const { isCloudEgressPermitted } = require('./egressPolicy');
 let customGroqApiKey = process.env.GROQ_API_KEY || '';
 
 function setGroqApiKey(key) {
@@ -24,7 +25,8 @@ const CANDIDATE_MODELS = [
 ];
 
 async function callSpecializedAgent(agentKey, systemPrompt, userPrompt, apiKey) {
-  if (!apiKey) return null;
+  const egress = isCloudEgressPermitted('Groq');
+  if (!egress.permitted || !apiKey) return null;
 
   for (const model of CANDIDATE_MODELS) {
     try {
