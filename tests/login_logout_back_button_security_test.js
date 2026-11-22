@@ -16,6 +16,8 @@ const path = require('path');
 const assert = require('assert');
 
 const BASE_URL = 'http://127.0.0.1:3000';
+process.env.ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || 'test-admin-secret-2026!';
+const TEST_ADMIN_PASSWORD = process.env.ADMIN_PASSWORD;
 
 let passed = 0;
 let total = 0;
@@ -78,7 +80,7 @@ async function runSecurityAudit() {
   // 1.1 Authenticate as Admin
   const loginRes = await sendHttp('POST', '/api/auth/login', {}, {
     username: 'admin_marcus',
-    password: process.env.ADMIN_PASSWORD || 'deltaAdmin2026!'
+    password: TEST_ADMIN_PASSWORD
   });
   logTest('Admin login generates valid JWT token and session', loginRes.status === 200 && !!loginRes.body?.token);
   const adminToken = loginRes.body?.token;
@@ -125,7 +127,7 @@ async function runSecurityAudit() {
   // 1.8 CSRF Protection Verification on State-Changing Cookie Requests
   const validLoginForCsrf = await sendHttp('POST', '/api/auth/login', {}, {
     username: 'admin_marcus',
-    password: process.env.ADMIN_PASSWORD || 'deltaAdmin2026!'
+    password: TEST_ADMIN_PASSWORD
   });
   const csrfToken = validLoginForCsrf.body?.token;
   const csrfAttackRes = await sendHttp('POST', '/api/schedule/proposals/prop_123/approve', {

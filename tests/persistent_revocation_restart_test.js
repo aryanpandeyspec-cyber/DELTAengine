@@ -15,6 +15,9 @@ const path = require('path');
 const sqliteStore = require('../backend/components/sqliteStore');
 const { generateJwt, verifyJwt, authenticateToken } = require('../backend/components/security');
 
+process.env.ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || 'test-admin-secret-2026!';
+const TEST_ADMIN_PASSWORD = process.env.ADMIN_PASSWORD;
+
 function makeRequest(options, postData = null) {
   return new Promise((resolve, reject) => {
     const req = http.request(options, (res) => {
@@ -166,7 +169,7 @@ async function runTests() {
   // 1. Spawn Process A
   console.log(`Starting Server Process A on port ${PORT_A}...`);
   const procA = spawn('node', ['backend/server.js'], {
-    env: { ...process.env, PORT: PORT_A },
+    env: { ...process.env, PORT: PORT_A, ADMIN_PASSWORD: TEST_ADMIN_PASSWORD },
     stdio: 'ignore'
   });
 
@@ -186,7 +189,7 @@ async function runTests() {
       headers: { 'Content-Type': 'application/json' }
     }, {
       username: 'admin',
-      password: process.env.ADMIN_PASSWORD || 'deltaAdmin2026!'
+      password: TEST_ADMIN_PASSWORD
     });
 
     assert.strictEqual(loginRes.status, 200, 'Login on Process A must succeed');
@@ -248,7 +251,7 @@ async function runTests() {
   // 7. Spawn a genuinely FRESH Server Process B on Port B against the SAME SQLite file
   console.log(`Starting genuinely fresh Server Process B on port ${PORT_B}...`);
   const procB = spawn('node', ['backend/server.js'], {
-    env: { ...process.env, PORT: PORT_B },
+    env: { ...process.env, PORT: PORT_B, ADMIN_PASSWORD: TEST_ADMIN_PASSWORD },
     stdio: 'ignore'
   });
 

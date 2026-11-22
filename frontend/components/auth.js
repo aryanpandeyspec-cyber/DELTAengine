@@ -184,22 +184,6 @@
       });
     }
 
-    // Quick access hooks (safe handlers if legacy elements exist)
-    const btnQuickCoord = document.getElementById('btn-quick-login-coord');
-    const btnQuickAdmin = document.getElementById('btn-quick-login-admin');
-
-    if (btnQuickCoord) {
-      btnQuickCoord.addEventListener('click', () => {
-        loginUser('coordinator', 'coordinator@delta-engine.in', 'DeltaCoord2026!');
-      });
-    }
-
-    if (btnQuickAdmin) {
-      btnQuickAdmin.addEventListener('click', () => {
-        loginUser('admin', 'admin@delta-engine.in', 'DeltaAdmin2026!');
-      });
-    }
-
     // Form Submit Listener (Live Supabase Verification)
     const form = document.getElementById('auth-login-form');
     const btnSubmitLogin = document.getElementById('btn-submit-auth-login');

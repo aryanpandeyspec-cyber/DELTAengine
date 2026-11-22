@@ -623,16 +623,45 @@ setInterval(() => {
 }, 30 * 60 * 1000);
 
 // Pre-seeded authorized operator accounts for live enterprise access
+// Passwords MUST be provided via environment variables (ADMIN_PASSWORD / OPERATOR_PASSWORD).
+// If unset, passwords return null, which disables local emergency fallback login for that account.
 const OPERATOR_CREDENTIALS = {
-  'admin_marcus': { id: 'usr_admin', name: 'Super Administrator', role: 'ADMIN', title: 'Super Admin & Systems Commander', password: process.env.ADMIN_PASSWORD || 'deltaAdmin2026!' },
-  'admin': { id: 'usr_admin', name: 'Super Administrator', role: 'ADMIN', title: 'Super Admin & Systems Commander', password: process.env.ADMIN_PASSWORD || 'deltaAdmin2026!' },
-  'aryan': { id: 'usr_aryan', name: 'Aryan Pandey', role: 'ADMIN', title: 'Super Admin & Systems Commander', password: process.env.ADMIN_PASSWORD || 'deltaAdmin2026!' },
-  'aryan.pandey777hyd@gmail.com': { id: 'usr_aryan_email', name: 'Aryan Pandey', role: 'ADMIN', title: 'Super Admin & Systems Commander', password: process.env.ADMIN_PASSWORD || 'deltaAdmin2026!' },
-  'aryan.pandey.spec@gmail.com': { id: 'usr_aryan_spec', name: 'Aryan Pandey', role: 'ADMIN', title: 'Super Admin & Systems Commander', password: process.env.ADMIN_PASSWORD || 'deltaAdmin2026!' },
-  'Suryansh': { id: 'usr_coord', name: 'Operations Coordinator', role: 'COORDINATOR', title: 'Lead Operations Coordinator', password: process.env.OPERATOR_PASSWORD || 'delta2026' },
-  'Aryan': { id: 'usr_safety', name: 'Aryan Pandey', role: 'ADMIN', title: 'Super Admin & Systems Commander', password: process.env.OPERATOR_PASSWORD || 'delta2026' },
-  'Shahid': { id: 'usr_ops', name: 'Operations Lead', role: 'COORDINATOR', title: 'Stage & Operations Coordinator', password: process.env.OPERATOR_PASSWORD || 'delta2026' },
-  'Volunteer': { id: 'usr_field', name: 'Field Marshal', role: 'VOLUNTEER', title: 'On-Ground Crowd Marshal', password: process.env.OPERATOR_PASSWORD || 'delta2026' }
+  'admin_marcus': {
+    id: 'usr_admin', name: 'Super Administrator', role: 'ADMIN', title: 'Super Admin & Systems Commander',
+    get password() { return process.env.ADMIN_PASSWORD || null; }
+  },
+  'admin': {
+    id: 'usr_admin', name: 'Super Administrator', role: 'ADMIN', title: 'Super Admin & Systems Commander',
+    get password() { return process.env.ADMIN_PASSWORD || null; }
+  },
+  'aryan': {
+    id: 'usr_aryan', name: 'Aryan Pandey', role: 'ADMIN', title: 'Super Admin & Systems Commander',
+    get password() { return process.env.ADMIN_PASSWORD || null; }
+  },
+  'aryan.pandey777hyd@gmail.com': {
+    id: 'usr_aryan_email', name: 'Aryan Pandey', role: 'ADMIN', title: 'Super Admin & Systems Commander',
+    get password() { return process.env.ADMIN_PASSWORD || null; }
+  },
+  'aryan.pandey.spec@gmail.com': {
+    id: 'usr_aryan_spec', name: 'Aryan Pandey', role: 'ADMIN', title: 'Super Admin & Systems Commander',
+    get password() { return process.env.ADMIN_PASSWORD || null; }
+  },
+  'Suryansh': {
+    id: 'usr_coord', name: 'Operations Coordinator', role: 'COORDINATOR', title: 'Lead Operations Coordinator',
+    get password() { return process.env.OPERATOR_PASSWORD || null; }
+  },
+  'Aryan': {
+    id: 'usr_safety', name: 'Aryan Pandey', role: 'ADMIN', title: 'Super Admin & Systems Commander',
+    get password() { return process.env.OPERATOR_PASSWORD || null; }
+  },
+  'Shahid': {
+    id: 'usr_ops', name: 'Operations Lead', role: 'COORDINATOR', title: 'Stage & Operations Coordinator',
+    get password() { return process.env.OPERATOR_PASSWORD || null; }
+  },
+  'Volunteer': {
+    id: 'usr_field', name: 'Field Marshal', role: 'VOLUNTEER', title: 'On-Ground Crowd Marshal',
+    get password() { return process.env.OPERATOR_PASSWORD || null; }
+  }
 };
 
 /**

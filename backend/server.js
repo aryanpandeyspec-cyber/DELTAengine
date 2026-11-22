@@ -74,6 +74,18 @@ process.on('unhandledRejection', (reason, promise) => {
 const HOST = process.env.HOST || '127.0.0.1';
 const PORT = process.env.PORT || 3000;
 
+// --- PRODUCTION ENVIRONMENT SECURITY INTEGRITY CHECKS ---
+if (process.env.NODE_ENV === 'production') {
+  if (!process.env.JWT_SECRET) {
+    console.error('FATAL CONFIGURATION ERROR: JWT_SECRET environment variable is missing in production. Halting startup.');
+    process.exit(1);
+  }
+  if (!process.env.ADMIN_PASSWORD && !process.env.SUPABASE_SECRET_KEY) {
+    console.error('FATAL CONFIGURATION ERROR: Missing required admin authentication secrets in production. Halting startup.');
+    process.exit(1);
+  }
+}
+
 const app = express();
 app.set('trust proxy', 1);
 const server = http.createServer(app);
@@ -247,7 +259,8 @@ app.post('/api/auth/login', async (req, res) => {
   }
 
   // 1. Live Enterprise Authentication via Supabase Auth
-  if (supabase && providedPass) {
+  const supabaseEgress = isCloudEgressPermitted('Supabase');
+  if (supabase && supabaseEgress.permitted && providedPass) {
     let targetEmail = rawInput;
     // Auto-fix common email domain typos (e.g. @gmai -> @gmail.com)
     if (targetEmail.endsWith('@gmai')) targetEmail += 'l.com';
@@ -279,25 +292,6 @@ app.post('/api/auth/login', async (req, res) => {
       });
       sbData = authRes.data;
       sbError = authRes.error;
-
-      // Check known casing variants if initial attempt failed (e.g. deltaAdmin2026! vs DeltaAdmin2026!)
-      if (sbError) {
-        let altPasses = [];
-        if (providedPass === 'deltaAdmin2026!') altPasses.push('DeltaAdmin2026!');
-        else if (providedPass === 'DeltaAdmin2026!') altPasses.push('deltaAdmin2026!');
-        else if (providedPass === 'delta2026') {
-          altPasses.push('DeltaAdmin2026!', 'DeltaCoord2026!', 'DeltaSafety2026!');
-        }
-
-        for (const altPass of altPasses) {
-          const altRes = await supabase.auth.signInWithPassword({ email: targetEmail, password: altPass });
-          if (altRes.data?.user && !altRes.error) {
-            sbData = altRes.data;
-            sbError = null;
-            break;
-          }
-        }
-      }
 
       if (sbData?.user && !sbError) {
         clearLoginFailures(req.ip, rawInput);
@@ -379,7 +373,19 @@ app.post('/api/auth/login', async (req, res) => {
 
   // Password verification: authenticate strictly against authorized user record password
   const expectedPassword = userRecord.password;
-  if (!expectedPassword || providedPass !== expectedPassword) {
+  if (!expectedPassword) {
+    recordLoginFailure(req.ip, rawInput);
+    appendForensicAuditLog('LOGIN_FAILED', targetUsername, userRecord.role, 'AUTH_PORTAL', {
+      ip: req.ip,
+      reason: 'LOCAL_FALLBACK_AUTH_DISABLED_MISSING_SECRET'
+    });
+    return res.status(401).json({
+      success: false,
+      error: 'Invalid credentials. Local fallback login is disabled because no administrator password has been configured in the environment.'
+    });
+  }
+
+  if (providedPass !== expectedPassword) {
     recordLoginFailure(req.ip, rawInput);
     appendForensicAuditLog('LOGIN_FAILED', targetUsername, userRecord.role, 'AUTH_PORTAL', {
       ip: req.ip,
@@ -614,6 +620,14 @@ app.post('/api/auth/register', async (req, res) => {
     if (cleanEmail.endsWith('@gmai')) cleanEmail += 'l.com';
     else if (cleanEmail.endsWith('@gmail')) cleanEmail += '.com';
 
+    const supabaseEgress = isCloudEgressPermitted('Supabase');
+    if (!supabase || !supabaseEgress.permitted) {
+      return res.status(503).json({
+        success: false,
+        error: 'Registration unavailable: Supabase cloud connection is not configured or disabled in current operating mode.'
+      });
+    }
+
     const { data, error } = await supabase.auth.admin.createUser({
       email: cleanEmail,
       password: String(password).trim(),
@@ -828,10 +842,11 @@ app.post('/api/auth/oauth-session', async (req, res) => {
       error: 'Access token or authorization code is required to establish OAuth session.'
     });
   }
-  if (!supabase) {
+  const supabaseEgress = isCloudEgressPermitted('Supabase');
+  if (!supabase || !supabaseEgress.permitted) {
     return res.status(503).json({
       success: false,
-      error: 'Supabase Auth service is currently unavailable.'
+      error: 'Supabase Auth service is currently unavailable or disabled in current operating mode.'
     });
   }
 
@@ -952,12 +967,133 @@ function terminateWebSocketsForSession(sessionId, tokenSignature = null) {
   return closedCount;
 }
 
+// --- AUTHORITATIVE WEBSOCKET OPERATIONAL ACCESS CONTROL ---
+function isOperationalRole(role) {
+  if (!role) return false;
+  const r = String(role).toUpperCase();
+  return ['ADMIN', 'SUPER_ADMIN', 'COORDINATOR', 'SAFETY', 'SAFETY_DIRECTOR', 'VOLUNTEER'].includes(r);
+}
+
+// Explicit minimal public payload for unauthenticated public displays (e.g. hallway signage) & unassigned accounts
+function getPublicViewerStatePayload() {
+  return {
+    schedule: db.schedule,
+    activeDate: db.activeDate,
+    activeScenario: getActiveScenario().id,
+    halls: Object.values(db.graph?.halls || {}).map(h => ({
+      id: h.id,
+      name: h.name,
+      capacity: h.capacity
+    })),
+    topics: Object.values(db.graph?.topics || {}).map(t => ({
+      id: t.id,
+      title: t.title,
+      duration: t.duration,
+      tags: t.tags
+    })),
+    operatingMode: getOperationalMode(),
+    dataProvenance: resolveDataProvenance('PUBLIC_SIGNAGE', null).provenance,
+    isPublicView: true
+  };
+}
+
+// Helper to compile state payload based on verified authoritative identity
+function getSocketStatePayload(userRecord) {
+  const roleUpper = String(userRecord?.role || '').toUpperCase();
+  if (!isOperationalRole(roleUpper)) {
+    return getPublicViewerStatePayload();
+  }
+  const isStaff = ['ADMIN', 'SUPER_ADMIN', 'COORDINATOR', 'SAFETY', 'SAFETY_DIRECTOR'].includes(roleUpper);
+  const isVolunteer = roleUpper === 'VOLUNTEER';
+
+  return {
+    graph: isStaff ? db.graph : null,
+    schedule: db.schedule,
+    activeDate: db.activeDate,
+    contacts: isStaff ? db.contacts : [],
+    volunteers: isStaff 
+      ? db.volunteers 
+      : (db.volunteers || []).map(v => ({ id: v.id, name: v.name, role: v.role, assignedHallId: v.assignedHallId, location: v.location, status: v.status })),
+    whatsappLogs: isStaff ? db.whatsappLogs : [],
+    emailLogs: isStaff ? (db.emailLogs || []) : [],
+    limiters: isStaff ? db.limiters : {},
+    cctvState: isStaff ? db.cctvState : null,
+    autopilotEnabled: isStaff ? (db.autopilotEnabled === true) : false,
+    operatingMode: getOperationalMode(),
+    dataProvenance: resolveDataProvenance('OPERATOR_SOCKET', userRecord?.role).provenance,
+    uptimeSeconds: Math.floor(process.uptime()),
+    tokensUsed: isStaff ? db.tokensUsed : 0,
+    activeScenario: getActiveScenario().id,
+    scenarios: isStaff ? getScenarios() : [],
+    rooms: db.roomsState,
+    tasks: (isStaff || isVolunteer) ? db.incidentTasks : [],
+    messages: (isStaff || isVolunteer) ? (db.meshMessages || []) : [],
+    checkinsCount: isStaff ? (db.attendeeCheckins ? db.attendeeCheckins.length : 0) : 0,
+    isPublicView: false
+  };
+}
+
+function isOperationalBroadcast(type) {
+  const OPERATIONAL_TYPES = [
+    'ROOMS_UPDATE', 'ROOM_OCCUPANCY_UPDATE',
+    'CCTV_STREAM_REGISTERED', 'CCTV_OCCUPANCY_UPDATE', 'GEMINI_OCCLUSION_ALERT',
+    'TASK_CREATED', 'TASK_UPDATED',
+    'CHAT_MESSAGE', 'MESH_MESSAGE',
+    'VOLUNTEER_SOS_ALERT', 'VOLUNTEER_ALERT_ACK',
+    'VOLUNTEERS_UPDATED',
+    'WHATSAPP_DISPATCH',
+    'QUICK_ACTION_DISPATCH',
+    'GATE_RELEASE_PULSE', 'GATE_MESH_UPDATE',
+    'VOLUNTEER_OVERFLOW_OPEN',
+    'AUTOPILOT_STATUS_UPDATE', 'AUTOPILOT_TOGGLED',
+    'ADMIN_AUDIT', 'SUPERVISOR_ACTION_LOGGED', 'SYSTEM_LOG',
+    'GRAPH_UPDATED', 'ATTENDEE_PASSAGE_EVENT', 'CAD_BLUEPRINT_UPDATE',
+    'VENUE_SPATIAL_MODEL_UPDATE', 'SCHEDULE_HEALED', 'SCHEDULE_PROPOSAL_RESOLVED'
+  ];
+  return OPERATIONAL_TYPES.includes(type);
+}
+
 function broadcast(message, skipClusterPublish = false) {
   try {
+    const isOperational = message && isOperationalBroadcast(message.type);
     const jsonStr = JSON.stringify(message);
+
     wss.clients.forEach(client => {
       try {
         if (client.readyState === WebSocket.OPEN) {
+          // Check for continuous session revocation
+          if (
+            (client.tokenSignature && sqliteStore.isTokenOrSessionRevoked(client.tokenSignature)) ||
+            (client.sessionId && sqliteStore.isTokenOrSessionRevoked(client.sessionId)) ||
+            (client.user?.sessionId && sqliteStore.isTokenOrSessionRevoked(client.user.sessionId))
+          ) {
+            client.user = null;
+            client.isAuthenticated = false;
+            try {
+              client.send(JSON.stringify({ type: 'SESSION_REVOKED', error: 'Session has been revoked or logged out.' }));
+              client.close(1008, 'Session Revoked');
+            } catch (_) {}
+            return;
+          }
+
+          // Operational message suppression for unauthenticated or unassigned clients
+          if (isOperational) {
+            if (!client.user || !isOperationalRole(client.user.role)) {
+              return;
+            }
+          }
+
+          // For broadcasted INIT_STATE, non-operational clients receive only public viewer payload
+          if (message.type === 'INIT_STATE') {
+            if (!client.user || !isOperationalRole(client.user.role)) {
+              client.send(JSON.stringify({
+                type: 'INIT_STATE',
+                data: getPublicViewerStatePayload()
+              }));
+              return;
+            }
+          }
+
           client.send(jsonStr);
         }
       } catch (err) {
@@ -1058,74 +1194,31 @@ wss.on('connection', (ws, req) => {
     }
   }
 
-  // Explicit minimal public payload for unauthenticated public displays (e.g. hallway signage)
-  function getPublicViewerStatePayload() {
-    return {
-      schedule: db.schedule,
-      activeDate: db.activeDate,
-      activeScenario: getActiveScenario().id,
-      halls: Object.values(db.graph?.halls || {}).map(h => ({
-        id: h.id,
-        name: h.name,
-        capacity: h.capacity
-      })),
-      topics: Object.values(db.graph?.topics || {}).map(t => ({
-        id: t.id,
-        title: t.title,
-        duration: t.duration,
-        tags: t.tags
-      })),
-      operatingMode: getOperationalMode(),
-      dataProvenance: resolveDataProvenance('PUBLIC_SIGNAGE', null).provenance,
-      isPublicView: true
-    };
-  }
-
-  // Helper to compile state payload based on verified identity
-  function getSocketStatePayload(userRecord) {
-    const isStaff = userRecord && ['ADMIN', 'COORDINATOR', 'SAFETY'].includes(String(userRecord.role).toUpperCase());
-    const isVolunteer = userRecord && String(userRecord.role).toUpperCase() === 'VOLUNTEER';
-    const isPrivileged = isStaff || isVolunteer;
-
-    return {
-      graph: db.graph,
-      schedule: db.schedule,
-      activeDate: db.activeDate,
-      contacts: isStaff ? db.contacts : [],
-      volunteers: isStaff 
-        ? db.volunteers 
-        : (db.volunteers || []).map(v => ({ id: v.id, name: v.name, role: v.role, assignedHallId: v.assignedHallId, location: v.location, status: v.status })),
-      whatsappLogs: isStaff ? db.whatsappLogs : [],
-      emailLogs: isStaff ? (db.emailLogs || []) : [],
-      limiters: db.limiters,
-      cctvState: db.cctvState,
-      autopilotEnabled: db.autopilotEnabled === true,
-      operatingMode: getOperationalMode(),
-      dataProvenance: resolveDataProvenance('OPERATOR_SOCKET', userRecord?.role).provenance,
-      uptimeSeconds: Math.floor(process.uptime()),
-      tokensUsed: db.tokensUsed,
-      activeScenario: getActiveScenario().id,
-      scenarios: getScenarios(),
-      rooms: db.roomsState,
-      tasks: isPrivileged ? db.incidentTasks : [],
-      messages: isPrivileged ? (db.meshMessages || []) : [],
-      checkinsCount: db.attendeeCheckins ? db.attendeeCheckins.length : 0
-    };
-  }
-
   // Inspect authentication from WebSocket upgrade request (Cookie, Authorization Header, or query param)
   const token = extractToken(req);
   const user = token ? verifyJwt(token) : null;
-  ws.user = user;
+  const isRevoked = !user || user.isRevoked || (user.sessionId && sqliteStore.isTokenOrSessionRevoked(user.sessionId));
+  const userRole = (user && !isRevoked) ? String(user.role || '').toUpperCase() : '';
+  const isOperational = user && !isRevoked && isOperationalRole(userRole);
+
+  ws.user = isOperational ? user : null;
+  ws.unassignedUser = (user && !isRevoked && !isOperational) ? user : null;
   ws.sessionId = user?.sessionId || null;
   ws.tokenSignature = (token && token.split('.').length === 3) ? token.split('.')[2] : null;
-  ws.isAuthenticated = !!(user && !user.isRevoked);
+  ws.isAuthenticated = isOperational;
 
   try {
     ws.send(JSON.stringify({
       type: 'INIT_STATE',
-      data: ws.user ? getSocketStatePayload(ws.user) : getPublicViewerStatePayload()
+      data: isOperational ? getSocketStatePayload(ws.user) : getPublicViewerStatePayload()
     }));
+    if (ws.unassignedUser) {
+      ws.send(JSON.stringify({
+        type: 'UNASSIGNED_NOTICE',
+        error: 'ACCESS_DENIED_UNASSIGNED_ROLE',
+        message: 'Account is authenticated, but role is UNASSIGNED. Operational state and actions are restricted.'
+      }));
+    }
   } catch (e) {
     if (process.env.DEBUG_WS) console.error('[WS Init State Error]', e.message);
   }
@@ -1137,7 +1230,7 @@ wss.on('connection', (ws, req) => {
         ws.send(JSON.stringify({
           type: 'UNAUTHORIZED_ACTION',
           action: actionName,
-          error: `Authentication required for ${actionName}. Send { type: "AUTH", token: "<jwt>" } or login via HTTP.`
+          error: `Authentication with an assigned operational role is required for ${actionName}. Send { type: "AUTH", token: "<jwt>" } or login via HTTP.`
         }));
       } catch (e) {}
       if (typeof appendForensicAuditLog === 'function') {
@@ -1168,6 +1261,20 @@ wss.on('connection', (ws, req) => {
     }
 
     const role = String(ws.user.role || '').toUpperCase();
+    if (!isOperationalRole(role) || role === 'UNASSIGNED') {
+      try {
+        ws.send(JSON.stringify({
+          type: 'FORBIDDEN_ACTION',
+          action: actionName,
+          error: `Account role is UNASSIGNED. Operational action ${actionName} is forbidden.`
+        }));
+      } catch (e) {}
+      if (typeof appendForensicAuditLog === 'function') {
+        appendForensicAuditLog('UNAUTHORIZED_WS_ACTION', ws.user.name || ws.user.role, 'BLOCKED', `Unassigned socket action: ${actionName}`, { userRole: role });
+      }
+      return false;
+    }
+
     if (role === 'ADMIN' || role === 'SUPER_ADMIN' || allowedRoles.map(r => r.toUpperCase()).includes(role)) {
       return true;
     }
@@ -1206,38 +1313,87 @@ wss.on('connection', (ws, req) => {
       if (msg.type === 'AUTH') {
         const candidateToken = msg.token || msg.data?.token;
         const verified = candidateToken ? verifyJwt(candidateToken) : null;
-        if (verified && !verified.isRevoked) {
-          ws.user = verified;
-          ws.sessionId = verified.sessionId || null;
-          ws.tokenSignature = (candidateToken && candidateToken.split('.').length === 3) ? candidateToken.split('.')[2] : null;
-          ws.isAuthenticated = true;
+        const sig = (candidateToken && candidateToken.split('.').length === 3) ? candidateToken.split('.')[2] : null;
+        const isRevoked = !verified || verified.isRevoked ||
+          (sig && sqliteStore.isTokenOrSessionRevoked(sig)) ||
+          (verified?.sessionId && sqliteStore.isTokenOrSessionRevoked(verified.sessionId));
+
+        if (!verified || isRevoked) {
+          ws.user = null;
+          ws.unassignedUser = null;
+          ws.isAuthenticated = false;
           try {
             ws.send(JSON.stringify({
-              type: 'AUTH_SUCCESS',
-              user: { name: verified.name || verified.username, role: verified.role }
+              type: isRevoked ? 'SESSION_REVOKED' : 'AUTH_FAILED',
+              error: isRevoked ? 'Session has been revoked or logged out.' : 'Invalid or expired cryptographic authentication token'
+            }));
+          } catch (e) {}
+          return;
+        }
+
+        const userRole = String(verified.role || '').toUpperCase();
+        if (!isOperationalRole(userRole) || userRole === 'UNASSIGNED') {
+          ws.user = null;
+          ws.unassignedUser = verified;
+          ws.sessionId = verified.sessionId || null;
+          ws.tokenSignature = sig;
+          ws.isAuthenticated = false;
+          try {
+            ws.send(JSON.stringify({
+              type: 'AUTH_RESTRICTED',
+              error: 'ACCESS_DENIED_UNASSIGNED_ROLE',
+              message: 'Account authenticated, but role is UNASSIGNED. Access to operational telemetry and controls is denied.',
+              user: { name: verified.name || verified.username, role: 'UNASSIGNED' }
             }));
             ws.send(JSON.stringify({
               type: 'INIT_STATE',
-              data: getSocketStatePayload(ws.user)
+              data: getPublicViewerStatePayload()
             }));
           } catch (e) {}
-        } else {
-          try {
-            ws.send(JSON.stringify({
-              type: 'AUTH_FAILED',
-              error: 'Invalid or expired cryptographic authentication token'
-            }));
-          } catch (e) {}
+          return;
         }
+
+        ws.user = verified;
+        ws.unassignedUser = null;
+        ws.sessionId = verified.sessionId || null;
+        ws.tokenSignature = sig;
+        ws.isAuthenticated = true;
+        try {
+          ws.send(JSON.stringify({
+            type: 'AUTH_SUCCESS',
+            user: { name: verified.name || verified.username, role: verified.role }
+          }));
+          ws.send(JSON.stringify({
+            type: 'INIT_STATE',
+            data: getSocketStatePayload(ws.user)
+          }));
+        } catch (e) {}
         return;
       }
 
-      // Safe state refresh: unauthenticated clients receive public viewer baseline; staff receive full operations
+      // Safe state refresh: unauthenticated or unassigned clients receive public viewer baseline; staff receive full operations
       if (msg.type === 'GET_STATE' || msg.type === 'REQUEST_STATE') {
+        // Continuous revocation check
+        if (ws.user && (
+          (ws.tokenSignature && sqliteStore.isTokenOrSessionRevoked(ws.tokenSignature)) ||
+          (ws.sessionId && sqliteStore.isTokenOrSessionRevoked(ws.sessionId)) ||
+          (ws.user.sessionId && sqliteStore.isTokenOrSessionRevoked(ws.user.sessionId))
+        )) {
+          ws.user = null;
+          ws.isAuthenticated = false;
+          try {
+            ws.send(JSON.stringify({ type: 'SESSION_REVOKED', error: 'Session has been revoked or logged out.' }));
+            ws.close(1008, 'Session Revoked');
+          } catch (e) {}
+          return;
+        }
+
+        const role = ws.user ? String(ws.user.role || '').toUpperCase() : '';
+        const isOperational = ws.user && isOperationalRole(role);
         try {
           ws.send(JSON.stringify({
             type: 'INIT_STATE',
-            data: ws.user ? getSocketStatePayload(ws.user) : getPublicViewerStatePayload()
+            data: isOperational ? getSocketStatePayload(ws.user) : getPublicViewerStatePayload()
           }));
         } catch (e) {}
         return;
@@ -1359,12 +1515,12 @@ wss.on('connection', (ws, req) => {
         return;
       }
 
-      // Any other action requires authentication
-      if (!ws.user) {
+      // Any other action requires operational authentication
+      if (!ws.user || !isOperationalRole(ws.user.role)) {
         ws.send(JSON.stringify({
           type: 'UNAUTHORIZED_ACTION',
           action: msg.type,
-          error: `Authentication required for action: ${msg.type}. Send { type: "AUTH", token: "<jwt>" } or login via HTTP.`
+          error: `Authentication with an assigned operational role is required for action: ${msg.type}.`
         }));
         return;
       }

@@ -27,6 +27,8 @@ const WebSocket = require('ws');
 const CHROME_PATH = 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe';
 const CDP_PORT = 9222;
 const BASE_URL = 'http://127.0.0.1:3000';
+process.env.ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || 'test-admin-secret-2026!';
+const TEST_ADMIN_PASSWORD = process.env.ADMIN_PASSWORD;
 
 let chromeProcess = null;
 let userDataDir = null;
@@ -221,7 +223,7 @@ async function runBrowserE2eSuite() {
           usernameEl.dispatchEvent(new Event('input', { bubbles: true }));
         }
         if (passEl) {
-          passEl.value = 'deltaAdmin2026!';
+          passEl.value = '${TEST_ADMIN_PASSWORD}';
           passEl.dispatchEvent(new Event('input', { bubbles: true }));
         }
         const form = document.getElementById('standalone-login-form');
@@ -297,7 +299,7 @@ async function runBrowserE2eSuite() {
           usernameEl.dispatchEvent(new Event('input', { bubbles: true }));
         }
         if (passEl) {
-          passEl.value = 'deltaAdmin2026!';
+          passEl.value = '${TEST_ADMIN_PASSWORD}';
           passEl.dispatchEvent(new Event('input', { bubbles: true }));
         }
         const form = document.getElementById('standalone-login-form');
@@ -349,7 +351,7 @@ async function runBrowserE2eSuite() {
           usernameEl.dispatchEvent(new Event('input', { bubbles: true }));
         }
         if (passEl) {
-          passEl.value = 'deltaAdmin2026!';
+          passEl.value = '${TEST_ADMIN_PASSWORD}';
           passEl.dispatchEvent(new Event('input', { bubbles: true }));
         }
         const form = document.getElementById('standalone-login-form');
@@ -400,7 +402,7 @@ async function runBrowserE2eSuite() {
         res.on('data', c => d += c);
         res.on('end', () => resolve(JSON.parse(d)));
       });
-      r.write(JSON.stringify({ username: 'admin_marcus', password: 'deltaAdmin2026!' }));
+      r.write(JSON.stringify({ username: 'admin_marcus', password: TEST_ADMIN_PASSWORD }));
       r.end();
     });
 

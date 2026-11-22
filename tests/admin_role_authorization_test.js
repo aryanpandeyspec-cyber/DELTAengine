@@ -17,6 +17,9 @@ const { spawn } = require('child_process');
 const sqliteStore = require('../backend/components/sqliteStore');
 const { resolveAuthoritativeRole, requireRole, generateJwt, getForensicAuditLogs } = require('../backend/components/security');
 
+process.env.ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || 'test-admin-secret-2026!';
+const TEST_ADMIN_PASSWORD = process.env.ADMIN_PASSWORD;
+
 function makeRequest(options, postData = null) {
   return new Promise((resolve, reject) => {
     const req = http.request(options, (res) => {
@@ -221,7 +224,7 @@ async function runTests() {
   console.log('\n--- Test 7: HTTP Integration Test: Unassigned Denied & Admin Assignment ---');
   const TEST_PORT = 3091;
   const proc = spawn('node', ['backend/server.js'], {
-    env: { ...process.env, PORT: TEST_PORT },
+    env: { ...process.env, PORT: TEST_PORT, ADMIN_PASSWORD: TEST_ADMIN_PASSWORD },
     stdio: 'ignore'
   });
 
@@ -237,7 +240,7 @@ async function runTests() {
       headers: { 'Content-Type': 'application/json' }
     }, {
       username: 'admin',
-      password: process.env.ADMIN_PASSWORD || 'deltaAdmin2026!'
+      password: TEST_ADMIN_PASSWORD
     });
     assert.strictEqual(adminLoginRes.status, 200);
     const adminToken = adminLoginRes.body.token;

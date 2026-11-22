@@ -23,6 +23,8 @@ const { execSync } = require('child_process');
 
 const BASE_URL = 'http://localhost:3000';
 const WS_URL = 'ws://localhost:3000';
+process.env.ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || 'test-admin-secret-2026!';
+const TEST_ADMIN_PASSWORD = process.env.ADMIN_PASSWORD;
 
 // Colors for terminal output
 const BOLD = '\x1b[1m';
@@ -42,7 +44,7 @@ async function ensureAdminAuth() {
     const res = await fetch(`${BASE_URL}/api/auth/login`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email: 'admin@delta-engine.in', password: 'DeltaAdmin2026!' })
+      body: JSON.stringify({ email: 'admin@delta-engine.in', password: TEST_ADMIN_PASSWORD })
     });
     const data = await res.json();
     if (data.token) {
@@ -363,7 +365,7 @@ async function runTest11_StressTest500() {
     method: 'POST',
     body: JSON.stringify({
       username: 'admin_marcus',
-      password: process.env.ADMIN_PASSWORD || 'deltaAdmin2026!'
+      password: TEST_ADMIN_PASSWORD
     })
   });
   assert(loginRes && loginRes.success && loginRes.user?.role === 'ADMIN', 'Super Admin Marcus Aurelius authenticated successfully');
@@ -489,7 +491,7 @@ async function runTest14_DynamicScheduleImporterAndTour() {
     method: 'POST',
     body: JSON.stringify({
       username: 'admin_marcus',
-      password: process.env.ADMIN_PASSWORD || 'deltaAdmin2026!'
+      password: TEST_ADMIN_PASSWORD
     })
   });
   const adminHeaders = {

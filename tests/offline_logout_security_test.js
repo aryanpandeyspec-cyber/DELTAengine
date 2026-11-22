@@ -28,6 +28,8 @@ const CHROME_PATH = 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe'
 const CDP_PORT = 9225;
 const TEST_PORT = 3095;
 const BASE_URL = `http://127.0.0.1:${TEST_PORT}`;
+process.env.ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || 'test-admin-secret-2026!';
+const TEST_ADMIN_PASSWORD = process.env.ADMIN_PASSWORD;
 
 function delay(ms) {
   return new Promise(resolve => setTimeout(resolve, ms));
@@ -203,7 +205,7 @@ async function runTests() {
     // 1. Launch DELTA server on isolated test port
     console.log(`Starting DELTA server on port ${TEST_PORT}...`);
     serverProc = spawn('node', ['backend/server.js'], {
-      env: { ...process.env, PORT: TEST_PORT },
+      env: { ...process.env, PORT: TEST_PORT, ADMIN_PASSWORD: TEST_ADMIN_PASSWORD },
       stdio: 'ignore'
     });
     await waitForServer(TEST_PORT);
@@ -254,7 +256,7 @@ async function runTests() {
     await client.evaluate(`
       (() => {
         document.getElementById('input-username').value = 'admin@delta-engine.in';
-        document.getElementById('input-password').value = 'deltaAdmin2026!';
+        document.getElementById('input-password').value = '${TEST_ADMIN_PASSWORD}';
         document.getElementById('standalone-login-form').requestSubmit();
       })()
     `);
