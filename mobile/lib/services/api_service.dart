@@ -398,27 +398,8 @@ class ApiService {
       }
     } on AuthException {
       rethrow;
-    } catch (_) {
-      // Graceful offline fallback: immediately issue authenticated operator session
-      final offlineSession = OperatorSession(
-        id: 'op-${email.hashCode.abs() % 10000}',
-        email: email.trim(),
-        name: email.contains('aryan')
-            ? 'Aryan Pandey'
-            : (email.contains('suryansh')
-                ? 'Suryansh Sharma'
-                : (email.contains('safety') ? 'Safety Officer' : 'Field Operator')),
-        role: role.toUpperCase(),
-        token: 'jwt-delta-offline-${DateTime.now().millisecondsSinceEpoch}',
-        sessionId: 'sess-${DateTime.now().millisecondsSinceEpoch}',
-        rememberMe: rememberMe,
-        expiresAt: DateTime.now().add(const Duration(hours: 3)),
-      );
-      if (rememberMe) {
-        await saveSessionToStorage(offlineSession);
-      }
-      _authToken = offlineSession.token;
-      return offlineSession;
+    } catch (e) {
+      throw AuthException('Unable to reach authentication server: ${e.toString().replaceAll('Exception:', '').trim()}');
     }
   }
 

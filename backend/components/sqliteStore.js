@@ -158,6 +158,8 @@ function initSqliteStore() {
       { key: 'shahid@delta-engine.in', role: 'COORDINATOR', title: 'Stage & Operations Coordinator', source: 'SYSTEM_SEED' },
       { key: 'ops@delta-engine.in', role: 'COORDINATOR', title: 'Stage & Operations Coordinator', source: 'SYSTEM_SEED' },
       { key: 'usr_ops', role: 'COORDINATOR', title: 'Stage & Operations Coordinator', source: 'SYSTEM_SEED' },
+      { key: 'safety', role: 'SAFETY_DIRECTOR', title: 'Life Safety Director', source: 'SYSTEM_SEED' },
+      { key: 'safety@delta-engine.in', role: 'SAFETY_DIRECTOR', title: 'Life Safety Director', source: 'SYSTEM_SEED' },
       { key: 'volunteer', role: 'VOLUNTEER', title: 'Event Volunteer & Field Marshal', source: 'SYSTEM_SEED' },
       { key: 'volunteer@delta-engine.in', role: 'VOLUNTEER', title: 'Event Volunteer & Field Marshal', source: 'SYSTEM_SEED' },
       { key: 'usr_field', role: 'VOLUNTEER', title: 'On-Ground Crowd Marshal', source: 'SYSTEM_SEED' }

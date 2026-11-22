@@ -1033,29 +1033,39 @@ function getSocketStatePayload(userRecord) {
   };
 }
 
-function isOperationalBroadcast(type) {
-  const OPERATIONAL_TYPES = [
-    'ROOMS_UPDATE', 'ROOM_OCCUPANCY_UPDATE',
-    'CCTV_STREAM_REGISTERED', 'CCTV_OCCUPANCY_UPDATE', 'GEMINI_OCCLUSION_ALERT',
-    'TASK_CREATED', 'TASK_UPDATED',
-    'CHAT_MESSAGE', 'MESH_MESSAGE',
-    'VOLUNTEER_SOS_ALERT', 'VOLUNTEER_ALERT_ACK',
-    'VOLUNTEERS_UPDATED',
-    'WHATSAPP_DISPATCH',
-    'QUICK_ACTION_DISPATCH',
-    'GATE_RELEASE_PULSE', 'GATE_MESH_UPDATE',
-    'VOLUNTEER_OVERFLOW_OPEN',
-    'AUTOPILOT_STATUS_UPDATE', 'AUTOPILOT_TOGGLED',
-    'ADMIN_AUDIT', 'SUPERVISOR_ACTION_LOGGED', 'SYSTEM_LOG',
-    'GRAPH_UPDATED', 'ATTENDEE_PASSAGE_EVENT', 'CAD_BLUEPRINT_UPDATE',
-    'VENUE_SPATIAL_MODEL_UPDATE', 'SCHEDULE_HEALED', 'SCHEDULE_PROPOSAL_RESOLVED'
-  ];
-  return OPERATIONAL_TYPES.includes(type);
+// Explicit Public Broadcast Allowlist:
+// ONLY message types in this allowlist can EVER be received by unauthenticated or unassigned clients.
+// All other WebSocket messages are strictly operational / staff restricted.
+const PUBLIC_BROADCAST_ALLOWLIST = new Set([
+  'INIT_STATE', // Handled specially: public viewers receive getPublicViewerStatePayload()
+  'PUBLIC_ANNOUNCEMENT',
+  'PUBLIC_SCHEDULE_UPDATE'
+]);
+
+function isPublicBroadcast(type) {
+  return PUBLIC_BROADCAST_ALLOWLIST.has(type);
 }
+
+// Staff-only message types (excluded from VOLUNTEER field role):
+const STAFF_ONLY_BROADCAST_TYPES = new Set([
+  'LIMITER_UPDATED',
+  'ADMIN_AUDIT',
+  'SUPERVISOR_ACTION_LOGGED',
+  'STATE_RESET',
+  'CAD_BLUEPRINT_UPDATE',
+  'VENUE_SPATIAL_MODEL_UPDATE',
+  'GRAPH_UPDATED',
+  'AUTOPILOT_TOGGLED',
+  'AUTOPILOT_STATUS_UPDATE',
+  'SENTIMENT_ALERT',
+  'SWARM_CHAT'
+]);
 
 function broadcast(message, skipClusterPublish = false) {
   try {
-    const isOperational = message && isOperationalBroadcast(message.type);
+    if (!message || !message.type) return;
+
+    const isPublic = isPublicBroadcast(message.type);
     const jsonStr = JSON.stringify(message);
 
     wss.clients.forEach(client => {
@@ -1076,22 +1086,30 @@ function broadcast(message, skipClusterPublish = false) {
             return;
           }
 
-          // Operational message suppression for unauthenticated or unassigned clients
-          if (isOperational) {
-            if (!client.user || !isOperationalRole(client.user.role)) {
-              return;
-            }
+          const userRole = String(client.user?.role || '').toUpperCase();
+          const isOperational = client.user && isOperationalRole(userRole) && userRole !== 'UNASSIGNED';
+
+          // DENY BY DEFAULT FOR WEBSOCKET BROADCASTS:
+          // Unassigned and unauthenticated connections are strictly forbidden from receiving
+          // any broadcast message unless the type is explicitly allowlisted as public.
+          if (!isOperational && !isPublic) {
+            return;
           }
 
           // For broadcasted INIT_STATE, non-operational clients receive only public viewer payload
           if (message.type === 'INIT_STATE') {
-            if (!client.user || !isOperationalRole(client.user.role)) {
+            if (!isOperational) {
               client.send(JSON.stringify({
                 type: 'INIT_STATE',
                 data: getPublicViewerStatePayload()
               }));
               return;
             }
+          }
+
+          // Staff-only broadcasts: exclude VOLUNTEER role
+          if (userRole === 'VOLUNTEER' && STAFF_ONLY_BROADCAST_TYPES.has(message.type)) {
+            return;
           }
 
           client.send(jsonStr);
@@ -1846,14 +1864,30 @@ if (!db.attendeeCheckins) {
 }
 
 app.get('/api/attendees/checkin-stats', (req, res) => {
-  res.json({
+  const token = extractToken(req);
+  const user = token ? verifyJwt(token) : null;
+  const isRevoked = !user || (user.sessionId && sqliteStore.isTokenOrSessionRevoked(user.sessionId));
+  const isOperational = user && !isRevoked && isOperationalRole(user.role);
+
+  const totalCheckedIn = db.attendeeCheckins ? db.attendeeCheckins.length : 0;
+
+  if (isOperational) {
+    return res.json({
+      success: true,
+      totalCheckedIn,
+      recent: (db.attendeeCheckins || []).slice(-6).reverse()
+    });
+  }
+
+  // Public/unassigned callers receive strictly approved aggregate count with zero individual attendee records
+  return res.json({
     success: true,
-    totalCheckedIn: db.attendeeCheckins ? db.attendeeCheckins.length : 0,
-    recent: (db.attendeeCheckins || []).slice(-6).reverse()
+    totalCheckedIn,
+    isPublicAggregate: true
   });
 });
 
-app.post('/api/attendees/verify-badge', (req, res) => {
+app.post('/api/attendees/verify-badge', authenticateDeviceOrOperator, (req, res) => {
   const { code, scannedBy } = req.body || {};
   if (!code) return res.status(400).json({ error: 'Badge code is required' });
 

@@ -10,11 +10,20 @@
  * 3. GET_STATE / REQUEST_STATE from an UNASSIGNED account returns only public viewer payload.
  * 4. UNASSIGNED accounts attempting operational actions (CHAT_MESSAGE, VOICE_BROADCAST, VOLUNTEER_SOS,
  *    GATE_RELEASE_PULSE, QUICK_ACTION_DISPATCH, SET_AUTOPILOT) are rejected with FORBIDDEN_ACTION / UNAUTHORIZED_ACTION.
- * 5. Operational broadcasts (ROOMS_UPDATE, TASK_CREATED, MESH_MESSAGE, etc.) are suppressed for UNASSIGNED clients.
+ * 5. DENY-BY-DEFAULT BROADCAST FILTERING: unassigned and anonymous clients CANNOT receive sensitive events
+ *    such as BADGE_SCANNED, STATE_RESET, LIMITER_UPDATED, SENTIMENT_ALERT, SWARM_CHAT, CHAT_MESSAGE, ROOMS_UPDATE, or TASK_CREATED.
  * 6. Authorized COORDINATOR / ADMIN accounts receive full operational data.
  * 7. Authorized VOLUNTEER accounts receive room/task data, but sensitive graph, CCTV, contacts,
  *    and limiter data are strictly masked/null.
  * 8. Session revocation terminates active WebSockets immediately with SESSION_REVOKED.
+ * 9. ATTENDEE ENDPOINTS SECURITY:
+ *    - Unauthenticated GET /api/attendees/checkin-stats returns only approved aggregate count (zero recent records / PII).
+ *    - Authenticated staff GET /api/attendees/checkin-stats returns recent attendee records.
+ *    - Unauthenticated POST /api/attendees/verify-badge is strictly rejected with HTTP 401.
+ *    - Authorized staff/volunteer POST /api/attendees/verify-badge succeeds.
+ * 10. QUERY STRING TOKEN EXTRACTION DISALLOWED:
+ *    - Passing JWT in URL query string (?token=...) is rejected on HTTP protected endpoints (HTTP 401).
+ *    - WebSocket handshake with ?token=... without cookie/auth header is treated as unauthenticated public viewer.
  */
 
 const TEST_JWT_SECRET = 'test-jwt-secret-delta-shared-key-2026!';
@@ -189,44 +198,47 @@ async function runTests() {
     await waitForServer(TEST_PORT);
     console.log(`DELTA server ready at ${BASE_URL}.`);
 
-    // 2. Generate tokens for each role
+    // 2. Generate tokens for each role with unique session IDs per test run
+    const testRunId = Date.now();
     const unassignedToken = generateJwt({
-      uid: 'user_unassigned_ws',
+      uid: `user_unassigned_ws_${testRunId}`,
       email: 'unassigned@delta-engine.in',
       name: 'Unassigned User',
       role: 'UNASSIGNED',
-      sessionId: 'sess_unassigned_ws_01'
+      sessionId: `sess_unassigned_ws_${testRunId}`
     });
 
     const coordinatorToken = generateJwt({
-      uid: 'usr_coord',
+      uid: `usr_coord_${testRunId}`,
       email: 'coordinator@delta-engine.in',
       name: 'Operations Coordinator',
       role: 'COORDINATOR',
-      sessionId: 'sess_coord_ws_01'
+      sessionId: `sess_coord_ws_${testRunId}`
     });
 
     const volunteerToken = generateJwt({
-      uid: 'usr_field',
+      uid: `usr_field_${testRunId}`,
       email: 'volunteer@delta-engine.in',
       name: 'Field Marshal',
       role: 'VOLUNTEER',
-      sessionId: 'sess_vol_ws_01'
+      sessionId: `sess_vol_ws_${testRunId}`
     });
 
     const adminToken = generateJwt({
-      uid: 'usr_admin',
+      uid: `usr_admin_${testRunId}`,
       email: 'admin@delta-engine.in',
       name: 'Super Administrator',
       role: 'ADMIN',
-      sessionId: 'sess_admin_ws_01'
+      sessionId: `sess_admin_ws_${testRunId}`
     });
 
     // =========================================================================
-    // TEST 1: UNASSIGNED Token Initial Connection Data Sanitization
+    // TEST 1: UNASSIGNED Token Initial Connection Data Sanitization (Cookie Handshake)
     // =========================================================================
     console.log('\n--- Test 1: UNASSIGNED Connection Telemetry Suppression ---');
-    const unassignedWs = await connectWs(`${WS_URL}?token=${unassignedToken}`);
+    const unassignedWs = await connectWs(WS_URL, {
+      headers: { Cookie: `delta_session_token=${unassignedToken}` }
+    });
     const unassignedInitMsg = await waitForWsMessage(unassignedWs, m => m.type === 'INIT_STATE');
 
     assert.strictEqual(unassignedInitMsg.type, 'INIT_STATE');
@@ -289,7 +301,6 @@ async function runTests() {
     assert.strictEqual(postAuthInit.data.graph, undefined);
     assert.strictEqual(postAuthInit.data.cctvState, undefined);
     console.log('✅ PASS: In-band AUTH with UNASSIGNED token receives AUTH_RESTRICTED and zero operational state.');
-    anonWs.close();
 
     // =========================================================================
     // TEST 4: UNASSIGNED Client Action Invocation Forbidden
@@ -317,44 +328,114 @@ async function runTests() {
     console.log('✅ PASS: All operational actions strictly forbidden for UNASSIGNED client.');
 
     // =========================================================================
-    // TEST 5: Operational Broadcast Suppression for UNASSIGNED Client
+    // TEST 5: Deny-By-Default Operational Broadcast Filtering
     // =========================================================================
-    console.log('\n--- Test 5: Operational Broadcast Filtering ---');
-    // Connect Coordinator client
-    const coordWs = await connectWs(`${WS_URL}?token=${coordinatorToken}`);
+    console.log('\n--- Test 5: Deny-By-Default Broadcast Filtering (BADGE_SCANNED, STATE_RESET, LIMITER_UPDATED, SENTIMENT_ALERT, SWARM_CHAT) ---');
+    // Connect Coordinator and Admin clients
+    const coordWs = await connectWs(WS_URL, {
+      headers: { Cookie: `delta_session_token=${coordinatorToken}` }
+    });
     const coordInit = await waitForWsMessage(coordWs, m => m.type === 'INIT_STATE');
     assert.strictEqual(coordInit.data.isPublicView, false);
 
-    let unassignedReceivedOperationalEvent = false;
+    const adminWs = await connectWs(WS_URL, {
+      headers: { Cookie: `delta_session_token=${adminToken}` }
+    });
+    const adminInit = await waitForWsMessage(adminWs, m => m.type === 'INIT_STATE');
+    assert.strictEqual(adminInit.data.isPublicView, false);
+
+    // Track forbidden broadcast types received by unassignedWs or anonWs
+    const forbiddenTypesReceived = [];
+    const sensitiveTypes = ['BADGE_SCANNED', 'STATE_RESET', 'LIMITER_UPDATED', 'SENTIMENT_ALERT', 'SWARM_CHAT', 'CHAT_MESSAGE', 'ROOMS_UPDATE'];
+    
     const unassignedListener = (raw) => {
       try {
         const m = JSON.parse(raw);
-        if (m.type === 'CHAT_MESSAGE' || m.type === 'ROOMS_UPDATE' || m.type === 'TASK_CREATED') {
-          unassignedReceivedOperationalEvent = true;
+        if (sensitiveTypes.includes(m.type)) {
+          forbiddenTypesReceived.push({ recipient: 'UNASSIGNED', type: m.type });
         }
       } catch (_) {}
     };
+    const anonListener = (raw) => {
+      try {
+        const m = JSON.parse(raw);
+        if (sensitiveTypes.includes(m.type)) {
+          forbiddenTypesReceived.push({ recipient: 'ANON', type: m.type });
+        }
+      } catch (_) {}
+    };
+
     unassignedWs.ws.on('message', unassignedListener);
+    anonWs.ws.on('message', anonListener);
 
-    // Coordinator sends a chat message
-    coordWs.send({
-      type: 'CHAT_MESSAGE',
-      data: { text: 'Secret Coordinator Field Update' }
-    });
+    // 5.1 Trigger CHAT_MESSAGE broadcast from coordinator
+    coordWs.send({ type: 'CHAT_MESSAGE', data: { text: 'Coordinator Field Notice' } });
+    const coordChat = await waitForWsMessage(coordWs, m => m.type === 'CHAT_MESSAGE');
+    assert.strictEqual(coordChat.data.text, 'Coordinator Field Notice');
 
-    // Wait for coordinator to receive the broadcast
-    const coordReceivedChat = await waitForWsMessage(coordWs, m => m.type === 'CHAT_MESSAGE');
-    assert.strictEqual(coordReceivedChat.data.text, 'Secret Coordinator Field Update');
+    // 5.2 Trigger BADGE_SCANNED broadcast via authorized badge scan
+    const scanRes = await makeRequest({
+      hostname: '127.0.0.1',
+      port: TEST_PORT,
+      path: '/api/attendees/verify-badge',
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': `Bearer ${coordinatorToken}`
+      }
+    }, { code: 'DELTA-TEST-9999', scannedBy: 'Field Coordinator' });
+    assert.strictEqual(scanRes.status, 200);
 
-    // Give 500ms to confirm UNASSIGNED client did not receive it
+    // Coordinator must receive BADGE_SCANNED broadcast
+    const coordBadge = await waitForWsMessage(coordWs, m => m.type === 'BADGE_SCANNED');
+    assert.strictEqual(coordBadge.data.attendee.code, 'DELTA-TEST-9999');
+
+    // 5.3 Trigger LIMITER_UPDATED broadcast via admin action
+    const limiterRes = await makeRequest({
+      hostname: '127.0.0.1',
+      port: TEST_PORT,
+      path: '/api/admin/toggle-limiter',
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': `Bearer ${adminToken}`
+      }
+    }, { type: 'cctvOcclusionLimiter', enabled: true });
+    assert.strictEqual(limiterRes.status, 200);
+
+    const adminLimiter = await waitForWsMessage(adminWs, m => m.type === 'LIMITER_UPDATED');
+    assert.ok(adminLimiter);
+
+    // 5.4 Trigger STATE_RESET broadcast via reset API
+    const resetRes = await makeRequest({
+      hostname: '127.0.0.1',
+      port: TEST_PORT,
+      path: '/api/reset',
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': `Bearer ${adminToken}`
+      }
+    }, {});
+    assert.strictEqual(resetRes.status, 200);
+
+    const adminReset = await waitForWsMessage(adminWs, m => m.type === 'STATE_RESET');
+    assert.ok(adminReset.data.graph);
+
+    // Wait 500ms to allow any misrouted socket traffic to land
     await delay(500);
-    assert.strictEqual(
-      unassignedReceivedOperationalEvent, 
-      false, 
-      'CRITICAL: UNASSIGNED client MUST NOT receive operational CHAT_MESSAGE broadcast'
-    );
+
+    // Clean up listeners
     unassignedWs.ws.off('message', unassignedListener);
-    console.log('✅ PASS: Operational broadcasts strictly filtered; UNASSIGNED client received zero internal events.');
+    anonWs.ws.off('message', anonListener);
+
+    // ASSERT: Neither UNASSIGNED nor ANON client received ANY sensitive broadcast!
+    assert.strictEqual(
+      forbiddenTypesReceived.length,
+      0,
+      `CRITICAL LEAK: Unassigned/Anon client received forbidden broadcast(s): ${JSON.stringify(forbiddenTypesReceived)}`
+    );
+    console.log('✅ PASS: Deny-by-default broadcast strictly suppressed all operational events (BADGE_SCANNED, STATE_RESET, LIMITER_UPDATED, CHAT_MESSAGE) from non-operational clients.');
 
     // =========================================================================
     // TEST 6: Authorized COORDINATOR Full Operational Telemetry
@@ -374,7 +455,9 @@ async function runTests() {
     // TEST 7: Authorized VOLUNTEER Role-Bounded Telemetry Masking
     // =========================================================================
     console.log('\n--- Test 7: Authorized VOLUNTEER Role-Bounded Masking ---');
-    const volWs = await connectWs(`${WS_URL}?token=${volunteerToken}`);
+    const volWs = await connectWs(WS_URL, {
+      headers: { Cookie: `delta_session_token=${volunteerToken}` }
+    });
     const volInit = await waitForWsMessage(volWs, m => m.type === 'INIT_STATE');
     const volData = volInit.data;
 
@@ -412,7 +495,7 @@ async function runTests() {
         'Authorization': `Bearer ${adminToken}`
       }
     }, {
-      sessionId: 'sess_coord_ws_01',
+      sessionId: `sess_coord_ws_${testRunId}`,
       username: 'Operations Coordinator'
     });
     assert.strictEqual(revokeRes.status, 200, 'Admin session revocation must succeed');
@@ -432,8 +515,87 @@ async function runTests() {
     });
     console.log('✅ PASS: Revoked session WebSocket closed with code 1008 and SESSION_REVOKED notice.');
 
+    // =========================================================================
+    // TEST 9: Attendee Endpoints Protection (Stats & Badge Verification)
+    // =========================================================================
+    console.log('\n--- Test 9: Attendee Endpoints Protection ---');
+    // 9.1 Unauthenticated call to checkin-stats returns only public aggregate count
+    const anonStatsRes = await makeRequest({
+      hostname: '127.0.0.1',
+      port: TEST_PORT,
+      path: '/api/attendees/checkin-stats',
+      method: 'GET'
+    });
+    assert.strictEqual(anonStatsRes.status, 200);
+    assert.strictEqual(typeof anonStatsRes.body.totalCheckedIn, 'number');
+    assert.strictEqual(anonStatsRes.body.isPublicAggregate, true);
+    assert.strictEqual(anonStatsRes.body.recent, undefined, 'CRITICAL: Recent attendee records MUST NOT be returned to unauthenticated caller');
+    console.log('  Confirmed: Unauthenticated GET /api/attendees/checkin-stats returns only aggregate count with zero PII.');
+
+    // 9.2 Authenticated staff call to checkin-stats returns full details
+    const staffStatsRes = await makeRequest({
+      hostname: '127.0.0.1',
+      port: TEST_PORT,
+      path: '/api/attendees/checkin-stats',
+      method: 'GET',
+      headers: { 'Authorization': `Bearer ${adminToken}` }
+    });
+    assert.strictEqual(staffStatsRes.status, 200);
+    assert.ok(Array.isArray(staffStatsRes.body.recent), 'Staff caller receives recent attendee records');
+    console.log('  Confirmed: Authenticated staff receives full recent check-ins.');
+
+    // 9.3 Unauthenticated call to verify-badge is strictly rejected (401)
+    const anonBadgeRes = await makeRequest({
+      hostname: '127.0.0.1',
+      port: TEST_PORT,
+      path: '/api/attendees/verify-badge',
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' }
+    }, { code: 'DELTA-ANON-TEST' });
+    assert.strictEqual(anonBadgeRes.status, 401, 'Unauthenticated badge verification MUST be rejected with HTTP 401');
+    console.log('  Confirmed: Unauthenticated POST /api/attendees/verify-badge is blocked with HTTP 401.');
+
+    // 9.4 Authenticated volunteer call to verify-badge succeeds
+    const volBadgeRes = await makeRequest({
+      hostname: '127.0.0.1',
+      port: TEST_PORT,
+      path: '/api/attendees/verify-badge',
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': `Bearer ${volunteerToken}`
+      }
+    }, { code: 'DELTA-VOL-SCAN', scannedBy: 'Field Volunteer' });
+    assert.strictEqual(volBadgeRes.status, 200);
+    assert.strictEqual(volBadgeRes.body.success, true);
+    console.log('  Confirmed: Authenticated volunteer can verify badges.');
+
+    // =========================================================================
+    // TEST 10: Query String JWT Rejection (No Bearer Tokens in URLs)
+    // =========================================================================
+    console.log('\n--- Test 10: Query String JWT Extraction Disallowed ---');
+    // 10.1 HTTP protected endpoint rejects token passed only via query string
+    const qTokenHttp = await makeRequest({
+      hostname: '127.0.0.1',
+      port: TEST_PORT,
+      path: `/api/auth/me?token=${adminToken}`,
+      method: 'GET'
+    });
+    assert.strictEqual(qTokenHttp.status, 401, 'HTTP endpoint must NOT accept bearer token in query string');
+    console.log('  Confirmed: HTTP endpoint rejects token in query string with HTTP 401.');
+
+    // 10.2 WebSocket handshake with token in query string (no Cookie or Auth header) is treated as public viewer
+    const qTokenWs = await connectWs(`${WS_URL}?token=${adminToken}`);
+    const qTokenWsInit = await waitForWsMessage(qTokenWs, m => m.type === 'INIT_STATE');
+    assert.strictEqual(qTokenWsInit.data.isPublicView, true, 'WebSocket connecting with ?token=... without cookie/auth header must default to public viewer');
+    assert.strictEqual(qTokenWsInit.data.graph, undefined, 'CRITICAL: No operational graph sent on query string token connection');
+    qTokenWs.close();
+    console.log('  Confirmed: WebSocket rejects query-string token; defaults safely to public viewer.');
+
     // Cleanup open websockets
     try { unassignedWs.close(); } catch (_) {}
+    try { anonWs.close(); } catch (_) {}
+    try { adminWs.close(); } catch (_) {}
     try { volWs.close(); } catch (_) {}
 
   } finally {
@@ -448,7 +610,7 @@ async function runTests() {
     }
   }
 
-  console.log('\n🎉 ALL WEBSOCKET AUTHORIZATION SECURITY TESTS PASSED!\n');
+  console.log('\n🎉 ALL WEBSOCKET AUTHORIZATION & ATTENDEE SECURITY TESTS PASSED!\n');
   process.exit(0);
 }
 

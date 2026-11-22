@@ -382,13 +382,8 @@ function extractToken(req) {
   if (cookies['delta_session_token']) {
     return cookies['delta_session_token'];
   }
-  if (req?.url && req.url.includes('token=')) {
-    try {
-      const urlObj = new URL(req.url, 'http://localhost');
-      const qToken = urlObj.searchParams.get('token');
-      if (qToken) return qToken.trim();
-    } catch (_) {}
-  }
+  // Query-string token extraction has been removed to prevent exposing bearer tokens
+  // in server access logs, reverse proxy logs, browser history, or monitoring URLs.
   return null;
 }
 
@@ -648,6 +643,14 @@ const OPERATOR_CREDENTIALS = {
   },
   'Suryansh': {
     id: 'usr_coord', name: 'Operations Coordinator', role: 'COORDINATOR', title: 'Lead Operations Coordinator',
+    get password() { return process.env.OPERATOR_PASSWORD || null; }
+  },
+  'coordinator@delta-engine.in': {
+    id: 'usr_coord', name: 'Operations Coordinator', role: 'COORDINATOR', title: 'Lead Operations Coordinator',
+    get password() { return process.env.OPERATOR_PASSWORD || null; }
+  },
+  'safety@delta-engine.in': {
+    id: 'usr_safety', name: 'Safety Officer', role: 'SAFETY_DIRECTOR', title: 'Life Safety Director',
     get password() { return process.env.OPERATOR_PASSWORD || null; }
   },
   'Aryan': {

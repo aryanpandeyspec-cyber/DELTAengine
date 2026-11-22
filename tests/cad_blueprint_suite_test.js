@@ -15,6 +15,7 @@ const path = require('path');
 const http = require('http');
 
 const BASE_URL = 'http://localhost:3000';
+process.env.ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || 'test-admin-secret-2026!';
 let adminToken = null;
 
 async function getAdminToken() {
@@ -22,7 +23,7 @@ async function getAdminToken() {
   try {
     const res = await makeRequest('POST', '/api/auth/login', { 'Content-Type': 'application/json' }, {
       email: 'admin@delta-engine.in',
-      password: 'DeltaAdmin2026!'
+      password: process.env.ADMIN_PASSWORD
     });
     if (res.body && res.body.token) {
       adminToken = res.body.token;
