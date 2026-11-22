@@ -1460,7 +1460,7 @@
             volunteersData = payload.data.volunteers || [];
             renderSignage();
             renderSignageCoordinators();
-          } else if (payload.type === 'SCHEDULE_HEALED' || payload.type === 'SCHEDULE_UPDATED') {
+          } else if (payload.type === 'SCHEDULE_HEALED' || payload.type === 'SCHEDULE_UPDATED' || payload.type === 'SCHEDULE_UPDATE' || payload.type === 'PUBLIC_SCHEDULE_UPDATE') {
             const prev = scheduleData;
             graphData = payload.data.graph || graphData;
             scheduleData = payload.data.schedule || scheduleData;

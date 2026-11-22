@@ -77,10 +77,15 @@ function getJson(endpoint, token = null) {
       hostname: HOST,
       port: PORT,
       path: endpoint,
-      method: 'GET'
+      method: 'GET',
+      headers: {
+        'x-device-token': 'delta-sensor-device-key-2026',
+        'x-timestamp': Date.now().toString(),
+        'x-nonce': 'bench-get-' + Math.random().toString(36).slice(2) + '-' + Date.now()
+      }
     };
     if (token) {
-      options.headers = { 'Authorization': `Bearer ${token}` };
+      options.headers['Authorization'] = `Bearer ${token}`;
     }
 
     const start = process.hrtime.bigint();

@@ -974,6 +974,37 @@ function isOperationalRole(role) {
   return ['ADMIN', 'SUPER_ADMIN', 'COORDINATOR', 'SAFETY', 'SAFETY_DIRECTOR', 'VOLUNTEER'].includes(r);
 }
 
+// Sanitized public graph representation for unauthenticated and unassigned callers
+// Strips spatial blueprint files, CAD models, internal flags, and operational notes
+function getSanitizedPublicGraph() {
+  const publicHalls = {};
+  for (const [id, h] of Object.entries(db.graph?.halls || {})) {
+    publicHalls[id] = { id: h.id, name: h.name, capacity: h.capacity };
+  }
+  const publicTopics = {};
+  for (const [id, t] of Object.entries(db.graph?.topics || {})) {
+    publicTopics[id] = {
+      id: t.id,
+      title: t.title,
+      duration: t.duration,
+      tags: t.tags,
+      speakerId: t.speakerId,
+      summary: t.summary
+    };
+  }
+  const publicSpeakers = {};
+  for (const [id, s] of Object.entries(db.graph?.speakers || {})) {
+    publicSpeakers[id] = { id: s.id, name: s.name, role: s.role, avatar: s.avatar, bio: s.bio };
+  }
+  return {
+    halls: publicHalls,
+    topics: publicTopics,
+    slots: db.graph?.slots || {},
+    speakers: publicSpeakers,
+    edges: (db.graph?.edges || []).map(e => ({ source: e.source, target: e.target, type: e.type }))
+  };
+}
+
 // Explicit minimal public payload for unauthenticated public displays (e.g. hallway signage) & unassigned accounts
 function getPublicViewerStatePayload() {
   return {
@@ -991,6 +1022,24 @@ function getPublicViewerStatePayload() {
       duration: t.duration,
       tags: t.tags
     })),
+    operatingMode: getOperationalMode(),
+    dataProvenance: resolveDataProvenance('PUBLIC_SIGNAGE', null).provenance,
+    isPublicView: true
+  };
+}
+
+// Sanitized HTTP state payload for unauthenticated / unassigned REST callers
+function getPublicStateEndpointPayload() {
+  const publicGraph = getSanitizedPublicGraph();
+  return {
+    success: true,
+    graph: publicGraph,
+    schedule: db.schedule,
+    activeDate: db.activeDate,
+    activeScenario: getActiveScenario().id,
+    scenarios: getScenarios().map(s => ({ id: s.id, name: s.name, category: s.category, venue: s.venue })),
+    halls: Object.values(publicGraph.halls),
+    topics: Object.values(publicGraph.topics),
     operatingMode: getOperationalMode(),
     dataProvenance: resolveDataProvenance('PUBLIC_SIGNAGE', null).provenance,
     isPublicView: true
@@ -1039,7 +1088,10 @@ function getSocketStatePayload(userRecord) {
 const PUBLIC_BROADCAST_ALLOWLIST = new Set([
   'INIT_STATE', // Handled specially: public viewers receive getPublicViewerStatePayload()
   'PUBLIC_ANNOUNCEMENT',
-  'PUBLIC_SCHEDULE_UPDATE'
+  'PUBLIC_SCHEDULE_UPDATE',
+  'SCHEDULE_UPDATE',
+  'SCHEDULE_UPDATED',
+  'SCHEDULE_HEALED'
 ]);
 
 function isPublicBroadcast(type) {
@@ -1625,23 +1677,40 @@ app.get('/api/metrics', (req, res) => {
 });
 
 app.get('/api/state', (req, res) => {
-  db.tokensUsed = db.tokensUsed || 28450;
-  res.json({
-    graph: db.graph,
-    schedule: db.schedule,
-    activeDate: db.activeDate,
-    contacts: db.contacts,
-    volunteers: db.volunteers,
-    whatsappLogs: db.whatsappLogs,
-    emailLogs: db.emailLogs || [],
-    limiters: db.limiters,
-    cctvState: db.cctvState,
-    autopilotEnabled: db.autopilotEnabled === true,
-    uptimeSeconds: Math.floor(process.uptime()),
-    tokensUsed: db.tokensUsed,
-    activeScenario: getActiveScenario().id,
-    scenarios: getScenarios()
-  });
+  const token = extractToken(req);
+  const user = token ? verifyJwt(token) : null;
+  const roleUpper = String(user?.role || '').toUpperCase();
+
+  if (isOperationalRole(roleUpper) && !user.isRevoked) {
+    db.tokensUsed = db.tokensUsed || 28450;
+    const isStaff = ['ADMIN', 'SUPER_ADMIN', 'COORDINATOR', 'SAFETY', 'SAFETY_DIRECTOR'].includes(roleUpper);
+
+    return res.json({
+      graph: db.graph,
+      schedule: db.schedule,
+      activeDate: db.activeDate,
+      contacts: isStaff ? db.contacts : [],
+      volunteers: isStaff 
+        ? db.volunteers 
+        : (db.volunteers || []).map(v => ({ id: v.id, name: v.name, role: v.role, assignedHallId: v.assignedHallId, location: v.location, status: v.status })),
+      whatsappLogs: isStaff ? db.whatsappLogs : [],
+      emailLogs: isStaff ? (db.emailLogs || []) : [],
+      limiters: isStaff ? db.limiters : {},
+      cctvState: isStaff ? db.cctvState : null,
+      autopilotEnabled: isStaff ? (db.autopilotEnabled === true) : false,
+      uptimeSeconds: Math.floor(process.uptime()),
+      tokensUsed: isStaff ? db.tokensUsed : 0,
+      activeScenario: getActiveScenario().id,
+      scenarios: isStaff ? getScenarios() : getScenarios().map(s => ({ id: s.id, name: s.name, category: s.category, venue: s.venue })),
+      operatingMode: getOperationalMode(),
+      dataProvenance: resolveDataProvenance('OPERATOR_API', user.role).provenance,
+      isPublicView: false
+    });
+  }
+
+  // Unauthenticated and UNASSIGNED callers receive strictly sanitized public state
+  // Zero contacts, zero volunteers, zero whatsapp/email logs, zero limiters, zero CCTV telemetry
+  return res.json(getPublicStateEndpointPayload());
 });
 
 // --- MOBILE COORDINATOR APP & FIELD TELEMETRY APIS (SURYANSH UPGRADE) ---
@@ -1656,7 +1725,26 @@ if (!db.roomsState) {
 }
 
 app.get('/api/rooms', (req, res) => {
-  res.json({ success: true, rooms: db.roomsState });
+  const token = extractToken(req);
+  const user = token ? verifyJwt(token) : null;
+  const roleUpper = String(user?.role || '').toUpperCase();
+
+  if (isOperationalRole(roleUpper) && !user.isRevoked) {
+    return res.json({ success: true, rooms: db.roomsState, isPublicView: false });
+  }
+
+  // Public & UNASSIGNED callers receive sanitized room availability with zero internal operational notes
+  const publicRooms = {};
+  for (const [rId, r] of Object.entries(db.roomsState || {})) {
+    publicRooms[rId] = {
+      percent: r.percent,
+      status: r.status,
+      label: r.label,
+      seats: r.seats
+      // note is strictly omitted from public view
+    };
+  }
+  return res.json({ success: true, rooms: publicRooms, isPublicView: true });
 });
 
 app.post('/api/rooms/update', authenticateToken, requireRole(['ADMIN', 'COORDINATOR', 'SAFETY']), (req, res) => {
@@ -2197,7 +2285,19 @@ app.post('/api/whatsapp/incoming', async (req, res) => {
 app.get('/api/volunteers', (req, res) => {
   const token = extractToken(req);
   const verifiedUser = token ? verifyJwt(token) : null;
-  const isStaff = verifiedUser && ['ADMIN', 'COORDINATOR', 'SAFETY'].includes(String(verifiedUser.role).toUpperCase());
+  const roleUpper = String(verifiedUser?.role || '').toUpperCase();
+  const isStaff = verifiedUser && !verifiedUser.isRevoked && ['ADMIN', 'SUPER_ADMIN', 'COORDINATOR', 'SAFETY', 'SAFETY_DIRECTOR'].includes(roleUpper);
+  const isVolunteer = verifiedUser && !verifiedUser.isRevoked && roleUpper === 'VOLUNTEER';
+
+  // Unauthenticated or UNASSIGNED callers receive strictly aggregate counts with zero individual PII or tasks
+  if (!isStaff && !isVolunteer) {
+    return res.json({
+      success: true,
+      count: (db.volunteers || []).length,
+      volunteers: [],
+      isPublicAggregate: true
+    });
+  }
 
   const list = (db.volunteers || []).map(v => {
     if (isStaff) return v;
@@ -2215,7 +2315,8 @@ app.get('/api/volunteers', (req, res) => {
   res.json({
     success: true,
     count: list.length,
-    volunteers: list
+    volunteers: list,
+    isPublicAggregate: false
   });
 });
 
@@ -2223,7 +2324,20 @@ app.get('/api/volunteers', (req, res) => {
 app.get('/api/volunteers/by-hall/:hallId', (req, res) => {
   const token = extractToken(req);
   const verifiedUser = token ? verifyJwt(token) : null;
-  const isStaff = verifiedUser && ['ADMIN', 'COORDINATOR', 'SAFETY'].includes(String(verifiedUser.role).toUpperCase());
+  const roleUpper = String(verifiedUser?.role || '').toUpperCase();
+  const isStaff = verifiedUser && !verifiedUser.isRevoked && ['ADMIN', 'SUPER_ADMIN', 'COORDINATOR', 'SAFETY', 'SAFETY_DIRECTOR'].includes(roleUpper);
+  const isVolunteer = verifiedUser && !verifiedUser.isRevoked && roleUpper === 'VOLUNTEER';
+
+  // Unauthenticated or UNASSIGNED callers receive strictly empty personnel lists
+  if (!isStaff && !isVolunteer) {
+    return res.json({
+      success: true,
+      hallId: req.params.hallId,
+      count: 0,
+      personnel: [],
+      isPublicAggregate: true
+    });
+  }
 
   const result = getAssignedPersonnelForHall(req.params.hallId, db);
   if (!isStaff && result.personnel) {
@@ -2235,7 +2349,8 @@ app.get('/api/volunteers/by-hall/:hallId', (req, res) => {
   }
   res.json({
     success: true,
-    ...result
+    ...result,
+    isPublicAggregate: false
   });
 });
 
@@ -3572,7 +3687,18 @@ app.post('/api/schedule/proposals/:id/approve', authenticateToken, requireRole([
     type: 'SCHEDULE_UPDATE',
     data: {
       schedule: db.schedule,
-      approvedProposal: proposal
+      approvedProposal: proposal,
+      graph: db.graph
+    }
+  });
+
+  // Also broadcast SCHEDULE_UPDATED for signage displays and client compatibility
+  broadcast({
+    type: 'SCHEDULE_UPDATED',
+    data: {
+      schedule: db.schedule,
+      approvedProposal: proposal,
+      graph: db.graph
     }
   });
 
@@ -5295,8 +5421,8 @@ app.post('/api/sensors/camera', authenticateDeviceOrOperator, async (req, res) =
   }
 });
 
-// GET endpoint to fetch latest CCTV metrics
-app.get('/api/sensors/camera/latest', (req, res) => {
+// GET endpoint to fetch latest CCTV metrics (Protected: device token or operational operator)
+app.get('/api/sensors/camera/latest', authenticateDeviceOrOperator, (req, res) => {
   const hallId = req.query.hallId || 'hall-1';
   const data = db.cctvState[hallId] || db.cctvState['hall-1'];
   res.json({ success: true, data });

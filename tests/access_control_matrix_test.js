@@ -27,6 +27,7 @@ const WebSocket = require('ws');
 const crypto = require('crypto');
 const path = require('path');
 const fs = require('fs');
+const { spawn } = require('child_process');
 
 const {
   generateJwt,
@@ -38,6 +39,27 @@ const { getOperationalMode } = require('../backend/components/egressPolicy');
 
 const BASE_URL = 'http://127.0.0.1:3000';
 const WS_URL = 'ws://127.0.0.1:3000';
+
+function waitForServer(port, maxAttempts = 20) {
+  return new Promise((resolve) => {
+    let attempts = 0;
+    const interval = setInterval(async () => {
+      attempts++;
+      try {
+        const res = await sendHttp('GET', '/api/health');
+        if (res.status === 200) {
+          clearInterval(interval);
+          return resolve(true);
+        }
+      } catch (_) {
+        if (attempts >= maxAttempts) {
+          clearInterval(interval);
+          return resolve(false);
+        }
+      }
+    }, 200);
+  });
+}
 
 let totalTests = 0;
 let passedTests = 0;
@@ -90,23 +112,46 @@ function sendHttp(method, endpoint, headers = {}, body = null) {
 
 async function runAccessControlMatrix() {
   console.log('==================================================================');
-  console.log('   DELTA ENGINE — 7-PERSONA ACCESS CONTROL MATRIX AUDIT           ');
+  console.log('   DELTA ENGINE — 8-PERSONA ACCESS CONTROL MATRIX AUDIT           ');
   console.log('==================================================================');
   console.log(`Operating Mode: ${getOperationalMode()}`);
   console.log(`Target:         ${BASE_URL}`);
   console.log(`Timestamp:      ${new Date().toISOString()}`);
   console.log('------------------------------------------------------------------\n');
 
+  let serverProc = null;
+  try {
+    const isAlreadyRunning = await waitForServer(3000, 2);
+    if (!isAlreadyRunning) {
+      console.log('Spawning test server instance on port 3000...');
+      serverProc = spawn('node', ['backend/server.js'], {
+        env: {
+          ...process.env,
+          PORT: 3000,
+          ADMIN_PASSWORD: process.env.ADMIN_PASSWORD || 'test-admin-secret-2026!',
+          OPERATOR_PASSWORD: 'test-operator-secret-2026!'
+        },
+        stdio: 'pipe'
+      });
+      const ready = await waitForServer(3000, 30);
+      if (!ready) {
+        throw new Error('Test server failed to start on port 3000');
+      }
+      console.log('Test server ready on port 3000.\n');
+    }
+
   // 1. Generate cryptographic persona credentials
   const nowSec = Math.floor(Date.now() / 1000);
+  const testMatrixRunId = Date.now();
 
   const tokens = {
     ANONYMOUS: null,
-    VOLUNTEER: generateJwt({ id: 'usr_field', role: 'VOLUNTEER', name: 'Field Marshal', email: 'field@delta.in' }),
-    SAFETY: generateJwt({ id: 'usr_safety_audit', role: 'SAFETY', name: 'Safety Officer', email: 'safety@delta.in' }),
-    COORDINATOR: generateJwt({ id: 'usr_coord', role: 'COORDINATOR', name: 'Lead Coordinator', email: 'coord@delta.in' }),
-    ADMIN: generateJwt({ id: 'usr_admin', role: 'ADMIN', name: 'Super Administrator', email: 'admin@delta.in' }),
-    EXPIRED: generateJwt({ id: 'usr_expired', role: 'ADMIN', name: 'Expired Admin' }, -3600), // Expired 1 hour ago
+    UNASSIGNED: generateJwt({ id: `usr_unassigned_${testMatrixRunId}`, role: 'UNASSIGNED', name: 'Unassigned User', email: 'unassigned@delta.in' }),
+    VOLUNTEER: generateJwt({ id: `usr_field_${testMatrixRunId}`, role: 'VOLUNTEER', name: 'Field Marshal', email: 'field@delta.in' }),
+    SAFETY: generateJwt({ id: `usr_safety_${testMatrixRunId}`, role: 'SAFETY', name: 'Safety Officer', email: 'safety@delta.in' }),
+    COORDINATOR: generateJwt({ id: `usr_coord_${testMatrixRunId}`, role: 'COORDINATOR', name: 'Lead Coordinator', email: 'coord@delta.in' }),
+    ADMIN: generateJwt({ id: `usr_admin_${testMatrixRunId}`, role: 'ADMIN', name: 'Super Administrator', email: 'admin@delta.in' }),
+    EXPIRED: generateJwt({ id: `usr_expired_${testMatrixRunId}`, role: 'ADMIN', name: 'Expired Admin' }, -3600), // Expired 1 hour ago
     REVOKED: null
   };
 
@@ -114,8 +159,8 @@ async function runAccessControlMatrix() {
   let revokedToken = null;
   try {
     const loginRes = await sendHttp('POST', '/api/auth/login', {}, {
-      username: 'Volunteer',
-      password: process.env.OPERATOR_PASSWORD || 'delta2026'
+      email: 'admin@delta-engine.in',
+      password: process.env.ADMIN_PASSWORD || 'test-admin-secret-2026!'
     });
     revokedToken = loginRes.body?.token;
     const sessId = loginRes.body?.sessionId || loginRes.body?.user?.sessionId;
@@ -125,7 +170,7 @@ async function runAccessControlMatrix() {
       }, { sessionId: sessId, reason: 'Revocation harness audit test' });
     }
   } catch (_) {}
-  tokens.REVOKED = revokedToken || generateJwt({ id: 'usr_revoked', role: 'ADMIN', isRevoked: true });
+  tokens.REVOKED = revokedToken || generateJwt({ id: `usr_revoked_${testMatrixRunId}`, role: 'ADMIN', isRevoked: true });
 
   // 2. Define Endpoint Test Suites
   // Category A: Public Unauthenticated Endpoints (Should be 200 for all)
@@ -133,9 +178,12 @@ async function runAccessControlMatrix() {
     { method: 'GET', path: '/api/health' },
     { method: 'GET', path: '/api/state' },
     { method: 'GET', path: '/api/rooms' },
-    { method: 'GET', path: '/api/sensors/health' },
-    { method: 'GET', path: '/api/sensors/doors/mesh' },
-    { method: 'GET', path: '/api/metrics' }
+    { method: 'GET', path: '/api/attendees/checkin-stats' },
+    { method: 'GET', path: '/api/volunteers' },
+    { method: 'GET', path: '/api/metrics' },
+    { method: 'GET', path: '/api/scenarios' },
+    { method: 'GET', path: '/api/schedule/template.csv' },
+    { method: 'GET', path: '/api/system/offline-mode' }
   ];
 
   console.log('--- 1. Testing Public Endpoints Across All Personas ---');
@@ -148,7 +196,100 @@ async function runAccessControlMatrix() {
     }
   }
 
-  // Category B: Volunteer Permitted Endpoints (Volunteer, Coordinator, Safety, Admin -> 200; Anon/Expired/Revoked -> 401)
+  // Deep Data Sanitization Audit on Public HTTP Endpoints
+  console.log('\n--- 1.1 HTTP Data Sanitization Verification for Public & UNASSIGNED ---');
+  // Check GET /api/state sanitization for ANONYMOUS and UNASSIGNED
+  for (const persona of ['ANONYMOUS', 'UNASSIGNED']) {
+    const token = tokens[persona];
+    const headers = token ? { 'Authorization': `Bearer ${token}` } : {};
+    const stateRes = await sendHttp('GET', '/api/state', headers);
+    const b = stateRes.body || {};
+    const isPublic = b.isPublicView === true;
+    const zeroContacts = b.contacts === undefined;
+    const zeroVolunteers = b.volunteers === undefined;
+    const zeroWhatsapp = b.whatsappLogs === undefined;
+    const zeroEmails = b.emailLogs === undefined;
+    const zeroLimiters = b.limiters === undefined;
+    const zeroCctv = b.cctvState === undefined;
+    const zeroAutopilot = b.autopilotEnabled === undefined;
+    const zeroTokensUsed = b.tokensUsed === undefined;
+    const hasSanitizedHalls = b.graph && b.graph.halls && Object.keys(b.graph.halls).length > 0;
+
+    recordTest(persona, 'HTTP_DATA_SANITIZATION', 'GET /api/state isPublicView', true, isPublic, isPublic);
+    recordTest(persona, 'HTTP_DATA_SANITIZATION', 'GET /api/state zero contacts', true, zeroContacts, zeroContacts);
+    recordTest(persona, 'HTTP_DATA_SANITIZATION', 'GET /api/state zero volunteers list', true, zeroVolunteers, zeroVolunteers);
+    recordTest(persona, 'HTTP_DATA_SANITIZATION', 'GET /api/state zero whatsapp logs', true, zeroWhatsapp, zeroWhatsapp);
+    recordTest(persona, 'HTTP_DATA_SANITIZATION', 'GET /api/state zero email logs', true, zeroEmails, zeroEmails);
+    recordTest(persona, 'HTTP_DATA_SANITIZATION', 'GET /api/state zero limiters', true, zeroLimiters, zeroLimiters);
+    recordTest(persona, 'HTTP_DATA_SANITIZATION', 'GET /api/state zero CCTV telemetry', true, zeroCctv, zeroCctv);
+    recordTest(persona, 'HTTP_DATA_SANITIZATION', 'GET /api/state zero autopilot toggle', true, zeroAutopilot, zeroAutopilot);
+    recordTest(persona, 'HTTP_DATA_SANITIZATION', 'GET /api/state zero tokens used', true, zeroTokensUsed, zeroTokensUsed);
+    recordTest(persona, 'HTTP_DATA_SANITIZATION', 'GET /api/state provides public graph halls', true, hasSanitizedHalls, hasSanitizedHalls);
+  }
+
+  // Check GET /api/rooms sanitization for ANONYMOUS and UNASSIGNED
+  for (const persona of ['ANONYMOUS', 'UNASSIGNED']) {
+    const token = tokens[persona];
+    const headers = token ? { 'Authorization': `Bearer ${token}` } : {};
+    const roomsRes = await sendHttp('GET', '/api/rooms', headers);
+    const b = roomsRes.body || {};
+    const isPublic = b.isPublicView === true;
+    let anyNoteExposed = false;
+    for (const r of Object.values(b.rooms || {})) {
+      if (r.note !== undefined) anyNoteExposed = true;
+    }
+    recordTest(persona, 'HTTP_DATA_SANITIZATION', 'GET /api/rooms isPublicView', true, isPublic, isPublic);
+    recordTest(persona, 'HTTP_DATA_SANITIZATION', 'GET /api/rooms strips operational notes', false, anyNoteExposed, !anyNoteExposed);
+  }
+
+  // Check GET /api/attendees/checkin-stats sanitization for ANONYMOUS and UNASSIGNED
+  for (const persona of ['ANONYMOUS', 'UNASSIGNED']) {
+    const token = tokens[persona];
+    const headers = token ? { 'Authorization': `Bearer ${token}` } : {};
+    const statsRes = await sendHttp('GET', '/api/attendees/checkin-stats', headers);
+    const b = statsRes.body || {};
+    const isAgg = b.isPublicAggregate === true;
+    const noRecent = b.recent === undefined;
+    recordTest(persona, 'HTTP_DATA_SANITIZATION', 'GET /api/attendees/checkin-stats isPublicAggregate', true, isAgg, isAgg);
+    recordTest(persona, 'HTTP_DATA_SANITIZATION', 'GET /api/attendees/checkin-stats zero attendee records', true, noRecent, noRecent);
+  }
+
+  // Check GET /api/volunteers sanitization for ANONYMOUS and UNASSIGNED
+  for (const persona of ['ANONYMOUS', 'UNASSIGNED']) {
+    const token = tokens[persona];
+    const headers = token ? { 'Authorization': `Bearer ${token}` } : {};
+    const volRes = await sendHttp('GET', '/api/volunteers', headers);
+    const b = volRes.body || {};
+    const isAgg = b.isPublicAggregate === true;
+    const zeroVolRecords = Array.isArray(b.volunteers) && b.volunteers.length === 0;
+    recordTest(persona, 'HTTP_DATA_SANITIZATION', 'GET /api/volunteers isPublicAggregate', true, isAgg, isAgg);
+    recordTest(persona, 'HTTP_DATA_SANITIZATION', 'GET /api/volunteers zero volunteer records', true, zeroVolRecords, zeroVolRecords);
+  }
+
+  // Check Authorized COORDINATOR & ADMIN receive operational state & notes
+  for (const persona of ['COORDINATOR', 'ADMIN']) {
+    const token = tokens[persona];
+    const headers = { 'Authorization': `Bearer ${token}` };
+    const stateRes = await sendHttp('GET', '/api/state', headers);
+    const roomsRes = await sendHttp('GET', '/api/rooms', headers);
+    const volRes = await sendHttp('GET', '/api/volunteers', headers);
+
+    const hasContacts = Array.isArray(stateRes.body?.contacts);
+    const hasVolunteers = Array.isArray(stateRes.body?.volunteers) && stateRes.body.volunteers.length > 0;
+    const hasLimiters = typeof stateRes.body?.limiters === 'object';
+    const hasCctv = typeof stateRes.body?.cctvState === 'object';
+    const hasNotes = roomsRes.body?.rooms?.room1?.note !== undefined;
+    const hasVolList = Array.isArray(volRes.body?.volunteers) && volRes.body.volunteers.length > 0;
+
+    recordTest(persona, 'OPERATOR_ACCESS', 'GET /api/state receives operational contacts', true, hasContacts, hasContacts);
+    recordTest(persona, 'OPERATOR_ACCESS', 'GET /api/state receives operational volunteers', true, hasVolunteers, hasVolunteers);
+    recordTest(persona, 'OPERATOR_ACCESS', 'GET /api/state receives security limiters', true, hasLimiters, hasLimiters);
+    recordTest(persona, 'OPERATOR_ACCESS', 'GET /api/state receives CCTV telemetry', true, hasCctv, hasCctv);
+    recordTest(persona, 'OPERATOR_ACCESS', 'GET /api/rooms receives operational notes', true, hasNotes, hasNotes);
+    recordTest(persona, 'OPERATOR_ACCESS', 'GET /api/volunteers receives volunteer roster', true, hasVolList, hasVolList);
+  }
+
+  // Category B: Volunteer Permitted Endpoints (Volunteer, Coordinator, Safety, Admin -> 200; Unassigned -> 403; Anon/Expired/Revoked -> 401)
   const volunteerEndpoints = [
     { method: 'GET', path: '/api/tasks' },
     { method: 'GET', path: '/api/messages' },
@@ -165,6 +306,8 @@ async function runAccessControlMatrix() {
       let expectedStatus;
       if (persona === 'ANONYMOUS' || persona === 'EXPIRED' || persona === 'REVOKED') {
         expectedStatus = 401;
+      } else if (persona === 'UNASSIGNED') {
+        expectedStatus = 403;
       } else {
         expectedStatus = 200;
       }
@@ -174,7 +317,7 @@ async function runAccessControlMatrix() {
     }
   }
 
-  // Category C: Safety Restricted Endpoints (Safety, Coordinator, Admin -> 200; Volunteer -> 403; Anon/Expired/Revoked -> 401)
+  // Category C: Safety Restricted Endpoints (Safety, Coordinator, Admin -> 200; Unassigned, Volunteer -> 403; Anon/Expired/Revoked -> 401)
   const safetyEndpoints = [
     { method: 'GET', path: '/api/compliance/fire-marshal-audit' },
     { method: 'GET', path: '/api/admin/telemetry' },
@@ -202,7 +345,7 @@ async function runAccessControlMatrix() {
     }
   }
 
-  // Category D: Coordinator Restricted Endpoints (Coordinator, Admin -> 200; Volunteer, Safety -> 403; Anon/Expired -> 401)
+  // Category D: Coordinator Restricted Endpoints (Coordinator, Admin -> 200; Unassigned, Volunteer, Safety -> 403; Anon/Expired -> 401)
   const coordinatorEndpoints = [
     { method: 'GET', path: '/api/schedule/proposals' },
     { method: 'POST', path: '/api/schedule/set-date', body: { date: '2026-09-23' } },
@@ -302,6 +445,28 @@ async function runAccessControlMatrix() {
   const duplicateSqliteCheck = checkAndRecordNonce(freshNonce, nowMs + 90000);
   recordTest('SYSTEM', 'PERSISTENT_NONCE', 'SQLite persistent duplicate check', false, duplicateSqliteCheck, duplicateSqliteCheck === false, 'Persistent SQLite rejected duplicate nonce');
 
+  // Test 6.7: Protected Camera Telemetry Ingress & Latest State Check
+  console.log('\n--- 6.1 Testing Camera Ingress & Latest State Authentication ---');
+  // Anonymous caller rejected with 401
+  const anonCamLatest = await sendHttp('GET', '/api/sensors/camera/latest');
+  recordTest('ANONYMOUS', 'SENSOR_INGRESS', 'GET /api/sensors/camera/latest (no auth)', 401, anonCamLatest.status, anonCamLatest.status === 401);
+
+  // UNASSIGNED caller rejected with 401
+  const unassignedCamLatest = await sendHttp('GET', '/api/sensors/camera/latest', { 'Authorization': `Bearer ${tokens.UNASSIGNED}` });
+  recordTest('UNASSIGNED', 'SENSOR_INGRESS', 'GET /api/sensors/camera/latest (unassigned token)', 401, unassignedCamLatest.status, unassignedCamLatest.status === 401);
+
+  // Valid Device Token accepted with 200
+  const deviceCamLatest = await sendHttp('GET', '/api/sensors/camera/latest', {
+    'x-device-token': validDeviceKey,
+    'x-timestamp': String(nowMs),
+    'x-nonce': `nonce_cam_${Date.now()}`
+  });
+  recordTest('DEVICE', 'SENSOR_INGRESS', 'GET /api/sensors/camera/latest (valid device token)', 200, deviceCamLatest.status, deviceCamLatest.status === 200);
+
+  // Operator Token accepted with 200
+  const operatorCamLatest = await sendHttp('GET', '/api/sensors/camera/latest', { 'Authorization': `Bearer ${tokens.COORDINATOR}` });
+  recordTest('COORDINATOR', 'SENSOR_INGRESS', 'GET /api/sensors/camera/latest (operator token)', 200, operatorCamLatest.status, operatorCamLatest.status === 200);
+
   // --- SECTION 7: TWILIO WEBHOOK HMAC-SHA1 SIGNATURE VERIFICATION ---
   console.log('\n--- 7. Testing Twilio Webhook Signature Verification ---');
   // 7.1: Missing signature -> 403
@@ -347,6 +512,60 @@ async function runAccessControlMatrix() {
   recordTest('AUDITOR', 'PII_SCRUBBING', 'No phone numbers in public socket payload', false, hasPhonePattern, !hasPhonePattern);
   recordTest('AUDITOR', 'CREDENTIAL_SCRUBBING', 'No passwords in public socket payload', false, hasPasswordPattern, !hasPasswordPattern);
   recordTest('AUDITOR', 'CREDENTIAL_SCRUBBING', 'No API secrets in public socket payload', false, hasSecretKey, !hasSecretKey);
+
+  // --- SECTION 9: PUBLIC WEBSOCKET SCHEDULE UPDATES & ALLOWLIST DELIVERY ---
+  console.log('\n--- 9. Testing Public Schedule Updates Delivery via WebSocket ---');
+  const publicSignageWs = new WebSocket(WS_URL);
+  let publicScheduleReceived = false;
+
+  await new Promise((resolve) => {
+    publicSignageWs.on('open', resolve);
+    setTimeout(resolve, 1000);
+  });
+
+  const scheduleWaitPromise = new Promise((resolve) => {
+    publicSignageWs.on('message', (raw) => {
+      try {
+        const m = JSON.parse(raw);
+        if (m.type === 'SCHEDULE_UPDATE' || m.type === 'SCHEDULE_UPDATED' || m.type === 'PUBLIC_SCHEDULE_UPDATE') {
+          publicScheduleReceived = true;
+          resolve(m);
+        }
+      } catch (_) {}
+    });
+    setTimeout(() => resolve(null), 3000);
+  });
+
+  // Stage a proposal via capacity simulation
+  await sendHttp('POST', '/api/simulate/capacity', {
+    'Authorization': `Bearer ${tokens.COORDINATOR}`
+  }, { topicId: 'topic-1', interestCount: 320 });
+
+  // Retrieve staged proposal ID
+  const propsRes = await sendHttp('GET', '/api/schedule/proposals', {
+    'Authorization': `Bearer ${tokens.COORDINATOR}`
+  });
+  const propId = propsRes.body?.proposals?.[0]?.id;
+
+  if (propId) {
+    // Approve staged proposal to trigger SCHEDULE_UPDATE broadcast
+    await sendHttp('POST', `/api/schedule/proposals/${propId}/approve`, {
+      'Authorization': `Bearer ${tokens.COORDINATOR}`
+    });
+  }
+
+  // Await socket message
+  await scheduleWaitPromise;
+  publicSignageWs.close();
+
+  recordTest('PUBLIC_SIGNAGE', 'SCHEDULE_ALLOWLIST', 'Public display receives schedule updates', true, publicScheduleReceived, publicScheduleReceived, 'SCHEDULE_UPDATE reached public listener');
+
+  } finally {
+    if (serverProc) {
+      console.log('Shutting down spawned test server...');
+      serverProc.kill();
+    }
+  }
 
   // --- SUMMARY & OWASP / NIST COMPLIANCE MATRIX ---
   console.log('\n==================================================================');

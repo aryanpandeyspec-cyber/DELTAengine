@@ -38,21 +38,25 @@ let passedTests = 0;
 let totalTests = 0;
 let adminToken = null;
 
-async function ensureAdminAuth() {
+async function ensureAdminAuth(retries = 10) {
   if (adminToken) return adminToken;
-  try {
-    const res = await fetch(`${BASE_URL}/api/auth/login`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email: 'admin@delta-engine.in', password: TEST_ADMIN_PASSWORD })
-    });
-    const data = await res.json();
-    if (data.token) {
-      adminToken = data.token;
+  for (let i = 0; i < retries; i++) {
+    try {
+      const res = await fetch(`${BASE_URL}/api/auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: 'admin@delta-engine.in', password: TEST_ADMIN_PASSWORD })
+      });
+      const data = await res.json();
+      if (data.token) {
+        adminToken = data.token;
+        return adminToken;
+      }
+    } catch (e) {
+      await new Promise(r => setTimeout(r, 250));
     }
-  } catch (e) {
-    console.warn('[runAllTests] Auth login warning:', e.message);
   }
+  console.warn('[runAllTests] Auth login warning: could not obtain adminToken');
   return adminToken;
 }
 
