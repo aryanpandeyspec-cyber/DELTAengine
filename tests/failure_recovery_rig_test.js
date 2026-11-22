@@ -155,7 +155,7 @@ async function runFailureRecoveryHarness() {
     'x-nonce': `nonce_twoway_out_${Date.now()}`
   }, { hallId: 'hall-1', gateId: 'gate-b', event: 'EXIT' });
 
-  const meshRes = await sendHttp('GET', '/api/sensors/doors/mesh');
+  const meshRes = await sendHttp('GET', '/api/sensors/doors/mesh', { 'x-device-token': DEVICE_KEY });
   const meshData = meshRes.body;
   const gateA = meshData?.gates?.['gate-a'];
   const gateB = meshData?.gates?.['gate-b'];
@@ -195,7 +195,7 @@ async function runFailureRecoveryHarness() {
 
   // --- 5. STALE SENSOR DETECTION (>20s WITHOUT TELEMETRY) ---
   console.log('\n--- 5. Stale Sensor Health Flagging (>20s Staleness Threshold) ---');
-  const healthRes = await sendHttp('GET', '/api/sensors/health');
+  const healthRes = await sendHttp('GET', '/api/sensors/health', { 'x-device-token': DEVICE_KEY });
   const healthData = healthRes.body;
 
   recordTest('SENSOR_HEALTH', 'Sensor health endpoint returns 200', healthRes.status === 200);
@@ -209,7 +209,7 @@ async function runFailureRecoveryHarness() {
   // --- 6. MISSING SENSOR FAILOVER ---
   console.log('\n--- 6. Missing Sensor Failover & Safe State ---');
   // Hall-4 (Keynote Arena) has no active camera ticks
-  const camHealthRes = await sendHttp('GET', '/api/sensors/health');
+  const camHealthRes = await sendHttp('GET', '/api/sensors/health', { 'x-device-token': DEVICE_KEY });
   const hall4Cams = camHealthRes.body?.cameras?.['hall-4'] || {};
   recordTest('MISSING_SENSOR', 'Hall without active sensor maintains safe fallback state', Object.keys(hall4Cams).length === 0);
 

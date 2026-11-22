@@ -526,7 +526,7 @@ async function runAudit() {
 
   // GET /api/sensors/doors/mesh
   try {
-    const res = await httpRequest({ hostname: 'localhost', port: 3000, path: '/api/sensors/doors/mesh', method: 'GET' });
+    const res = await httpRequest({ hostname: 'localhost', port: 3000, path: '/api/sensors/doors/mesh', method: 'GET', headers: { 'x-device-token': 'delta-sensor-device-key-2026' } });
     if (res.statusCode === 200 && res.json && res.json.gates) {
       logPass('DOOR_MESH', 'GET /api/sensors/doors/mesh (Door Telemetry Mesh)', 'Mesh status OK');
     } else {

@@ -974,6 +974,12 @@ function isOperationalRole(role) {
   return ['ADMIN', 'SUPER_ADMIN', 'COORDINATOR', 'SAFETY', 'SAFETY_DIRECTOR', 'VOLUNTEER'].includes(r);
 }
 
+function isSpatialAuthorizedRole(role) {
+  if (!role) return false;
+  const r = String(role).toUpperCase();
+  return ['ADMIN', 'SUPER_ADMIN', 'COORDINATOR', 'SAFETY', 'SAFETY_DIRECTOR'].includes(r);
+}
+
 // Sanitized public graph representation for unauthenticated and unassigned callers
 // Strips spatial blueprint files, CAD models, internal flags, and operational notes
 function getSanitizedPublicGraph() {
@@ -3842,14 +3848,78 @@ if (!db.gatesMesh) {
 }
 
 app.get('/api/sensors/doors/mesh', (req, res) => {
-  res.json({ success: true, gates: db.gatesMesh, netOccupancy: doorSensorNetOccupancy });
+  const deviceToken = req.headers['x-device-token'] || req.headers['x-sensor-key'] || req.headers['x-api-key'];
+  const configuredDeviceKey = process.env.SENSOR_API_KEY || process.env.DEVICE_SECRET || 'delta-sensor-device-key-2026';
+  let isAuthorized = false;
+
+  if (deviceToken && deviceToken === configuredDeviceKey) {
+    isAuthorized = true;
+  } else {
+    const token = extractToken(req);
+    if (token) {
+      const verified = verifyJwt(token);
+      if (verified && !verified.isRevoked && isOperationalRole(verified.role)) {
+        isAuthorized = true;
+        req.user = verified;
+      }
+    }
+  }
+
+  if (isAuthorized) {
+    return res.json({ success: true, gates: db.gatesMesh, netOccupancy: doorSensorNetOccupancy });
+  }
+
+  // Approved Minimal Public Aggregate (no individual gate telemetry, no net occupancy)
+  return res.json({
+    success: true,
+    isPublicAggregate: true,
+    status: 'OPERATIONAL',
+    totalGates: Object.keys(db.gatesMesh || {}).length
+  });
 });
 
 // Comprehensive Sensor Health & Freshness Telemetry Endpoint (20s Stale Detection)
 app.get('/api/sensors/health', (req, res) => {
+  const deviceToken = req.headers['x-device-token'] || req.headers['x-sensor-key'] || req.headers['x-api-key'];
+  const configuredDeviceKey = process.env.SENSOR_API_KEY || process.env.DEVICE_SECRET || 'delta-sensor-device-key-2026';
+  let isAuthorized = false;
+
+  if (deviceToken && deviceToken === configuredDeviceKey) {
+    isAuthorized = true;
+  } else {
+    const token = extractToken(req);
+    if (token) {
+      const verified = verifyJwt(token);
+      if (verified && !verified.isRevoked && isOperationalRole(verified.role)) {
+        isAuthorized = true;
+        req.user = verified;
+      }
+    }
+  }
+
+  const operatingMode = getOperationalMode();
+
+  if (!isAuthorized) {
+    // Approved Minimal Public Aggregate (no individual node telemetry, no occupancy, no camera details)
+    const totalGatesCount = Object.keys(db.gatesMesh || {}).length;
+    let totalCamsCount = 0;
+    if (db.cctvMultiCam) {
+      for (const cams of Object.values(db.cctvMultiCam)) {
+        totalCamsCount += Object.keys(cams || {}).length;
+      }
+    }
+    return res.json({
+      success: true,
+      isPublicAggregate: true,
+      operatingMode,
+      overallStatus: 'NOMINAL',
+      totalSensorsMonitored: totalGatesCount + totalCamsCount,
+      timestamp: new Date().toISOString()
+    });
+  }
+
   const nowMs = Date.now();
   const STALE_THRESHOLD_MS = 20000; // 20s stale threshold per pre-field-test spec
-  const operatingMode = getOperationalMode();
   const provenance = resolveDataProvenance('SENSOR_HEALTH_CHECK', req.user?.role);
 
   const gateHealth = {};
@@ -4303,11 +4373,27 @@ app.post('/api/spatial/reconstruct-3d', authenticateToken, requireRole(['ADMIN',
 app.get('/api/spatial/model/:hallId', (req, res) => {
   const hallId = req.params.hallId || 'hall-1';
   const hall = db.graph.halls[hallId];
-  if (hall && hall.spatialModel) {
-    return res.json({ success: true, hallId, spatialModel: hall.spatialModel });
+  const token = extractToken(req);
+  const user = token ? verifyJwt(token) : null;
+  const roleUpper = String(user?.role || '').toUpperCase();
+  const isAuthorized = user && !user.isRevoked && isSpatialAuthorizedRole(roleUpper);
+
+  if (isAuthorized) {
+    const rawModel = (hall && hall.spatialModel) ? hall.spatialModel : reconstructRoom3DFromImages({ images: [], hallId, hallName: hall ? hall.name : 'Turing Hall', db: null, broadcast: null });
+    const safeModel = { ...rawModel };
+    delete safeModel.planId;
+    return res.json({ success: true, hallId, spatialModel: safeModel });
   }
-  const defaultModel = reconstructRoom3DFromImages({ images: [], hallId, hallName: hall ? hall.name : 'Turing Hall', db: null, broadcast: null });
-  res.json({ success: true, hallId, spatialModel: defaultModel });
+
+  // Approved minimal public response
+  return res.json({
+    success: true,
+    hallId,
+    hallName: hall ? hall.name : 'Turing Hall',
+    capacity: hall ? hall.capacity : 250,
+    isPublicAggregate: true,
+    minimal: true
+  });
 });
 
 // --- 📐 2D CAD BLUEPRINT & GEOMETRIC RECONSTRUCTION REST APIS ---
@@ -4434,27 +4520,47 @@ app.post('/api/spatial/cad-save', authenticateToken, requireRole(['ADMIN', 'COOR
 app.get('/api/spatial/cad/:hallId', (req, res) => {
   const hallId = req.params.hallId || 'hall-1';
   const hall = db.graph.halls[hallId];
-  if (hall && hall.cadBlueprint) {
-    return res.json({ success: true, hallId, cadModel: hall.cadBlueprint });
+  const token = extractToken(req);
+  const user = token ? verifyJwt(token) : null;
+  const roleUpper = String(user?.role || '').toUpperCase();
+  const isAuthorized = user && !user.isRevoked && isSpatialAuthorizedRole(roleUpper);
+
+  if (isAuthorized) {
+    if (hall && hall.cadBlueprint) {
+      return res.json({ success: true, hallId, cadModel: hall.cadBlueprint });
+    }
+
+    const defaultSample = path.join(__dirname, '../frontend/venue_room_plan_blueprint.pdf');
+    let buf = Buffer.from('%PDF-1.4 mock');
+    if (fs.existsSync(defaultSample)) {
+      buf = fs.readFileSync(defaultSample);
+    }
+    const defaultCad = reconstructCadGeometryFromSource({
+      buffer: buf,
+      fileType: 'PDF',
+      fileName: 'venue_room_plan_blueprint.pdf',
+      hallId,
+      hallName: hall ? hall.name : 'Turing Hall'
+    });
+
+    return res.json({ success: true, hallId, cadModel: defaultCad });
   }
 
-  const defaultSample = path.join(__dirname, '../frontend/venue_room_plan_blueprint.pdf');
-  let buf = Buffer.from('%PDF-1.4 mock');
-  if (fs.existsSync(defaultSample)) {
-    buf = fs.readFileSync(defaultSample);
-  }
-  const defaultCad = reconstructCadGeometryFromSource({
-    buffer: buf,
-    fileType: 'PDF',
-    fileName: 'venue_room_plan_blueprint.pdf',
+  // Approved minimal public response: basic bounding dimensions only, no raw architectural layers/polygons
+  return res.json({
+    success: true,
     hallId,
-    hallName: hall ? hall.name : 'Turing Hall'
+    hallName: hall ? hall.name : 'Turing Hall',
+    isPublicAggregate: true,
+    minimal: true,
+    dimensions: {
+      widthM: hall?.cadBlueprint?.dimensions?.widthM || 20,
+      lengthM: hall?.cadBlueprint?.dimensions?.lengthM || 30
+    }
   });
-
-  res.json({ success: true, hallId, cadModel: defaultCad });
 });
 
-app.post('/api/upload-slides', authenticateToken, requireRole(['ADMIN', 'COORDINATOR']), upload.single('slides'), async (req, res) => {
+async function handleSlidesUpload(req, res) {
   try {
     const isRoomPlanRequest = req.body.documentType === 'ROOM_PLAN' || Boolean(req.body.width && req.body.length);
     const fileCheck = validateSlideFile(req.file, isRoomPlanRequest);
@@ -4484,8 +4590,9 @@ app.post('/api/upload-slides', authenticateToken, requireRole(['ADMIN', 'COORDIN
       const standingCap = Math.round(areaM2 / 0.75);
       const capacity = parseInt(req.body.calculatedCapacity, 10) || safeEgressCap || 240;
 
-      const planId = `plan_${hallId}_${Date.now()}`;
+      const planId = `plan_${hallId}_${crypto.randomBytes(16).toString('hex')}`;
       const expiresAt = Date.now() + ephemeralHours * 3600 * 1000;
+      const planOwner = req.user?.id || req.user?.email || 'admin@delta-engine.in';
 
       const spatialModel = {
         planId,
@@ -4548,9 +4655,11 @@ app.post('/api/upload-slides', authenticateToken, requireRole(['ADMIN', 'COORDIN
       });
       db.graph.halls[hallId].cadBlueprint = cadBlueprint;
 
-      // Cache image buffer ephemerally with expiration
+      // Cache image buffer ephemerally with expiration & creator ownership verification
       ephemeralSpatialPlans.set(planId, {
         ...spatialModel,
+        planId,
+        createdBy: planOwner,
         cadBlueprint,
         base64: (req.file && req.file.buffer) ? `data:${req.file.mimetype};base64,${req.file.buffer.toString('base64')}` : null
       });
@@ -4725,44 +4834,98 @@ app.post('/api/upload-slides', authenticateToken, requireRole(['ADMIN', 'COORDIN
       error: `Server processing error: ${outerErr.message}`
     });
   }
-});
+}
+
+app.post('/api/upload-slides', authenticateToken, requireRole(['ADMIN', 'COORDINATOR']), upload.single('slides'), handleSlidesUpload);
 
 // Dedicated alias endpoint for Room Plan blueprints
-app.post('/api/upload-room-plan', authenticateToken, requireRole(['ADMIN', 'COORDINATOR']), upload.single('slides'), async (req, res, next) => {
+app.post('/api/upload-room-plan', authenticateToken, requireRole(['ADMIN', 'COORDINATOR']), upload.single('slides'), async (req, res) => {
+  req.body = req.body || {};
   req.body.documentType = 'ROOM_PLAN';
-  return app._router.handle(req, res, next);
+  return handleSlidesUpload(req, res);
 });
 
 // Spatial Room Model Query Endpoints
 app.get('/api/spatial/room-models', (req, res) => {
-  const models = {};
-  for (const hallId in db.graph.halls) {
-    models[hallId] = db.graph.halls[hallId].spatialModel || {
-      hallId,
-      hallName: db.graph.halls[hallId].name,
-      capacity: db.graph.halls[hallId].capacity,
-      dimensions: { width: 18, length: 24, height: 5.5, areaM2: 432 },
-      doorsCount: 2
-    };
+  const token = extractToken(req);
+  const user = token ? verifyJwt(token) : null;
+  const roleUpper = String(user?.role || '').toUpperCase();
+  const isAuthorized = user && !user.isRevoked && isSpatialAuthorizedRole(roleUpper);
+
+  if (isAuthorized) {
+    const models = {};
+    for (const hallId in db.graph.halls) {
+      const raw = db.graph.halls[hallId].spatialModel || {
+        hallId,
+        hallName: db.graph.halls[hallId].name,
+        capacity: db.graph.halls[hallId].capacity,
+        dimensions: { width: 18, length: 24, height: 5.5, areaM2: 432 },
+        doorsCount: 2
+      };
+      const safe = { ...raw };
+      delete safe.planId;
+      models[hallId] = safe;
+    }
+    return res.json({ success: true, models });
   }
-  res.json({ success: true, models });
+
+  // Approved minimal public response: list of halls and baseline capacities only
+  const hallsList = Object.keys(db.graph.halls || {}).map(id => ({
+    id,
+    name: db.graph.halls[id].name,
+    capacity: db.graph.halls[id].capacity
+  }));
+  return res.json({
+    success: true,
+    isPublicAggregate: true,
+    minimal: true,
+    halls: hallsList
+  });
 });
 
 app.get('/api/spatial/room-model/:hallId', (req, res) => {
   const hall = db.graph.halls[req.params.hallId];
   if (!hall) return res.status(404).json({ error: 'Hall not found' });
-  res.json({
+
+  const token = extractToken(req);
+  const user = token ? verifyJwt(token) : null;
+  const roleUpper = String(user?.role || '').toUpperCase();
+  const isAuthorized = user && !user.isRevoked && isSpatialAuthorizedRole(roleUpper);
+
+  if (isAuthorized) {
+    const safeModel = hall.spatialModel ? { ...hall.spatialModel } : null;
+    if (safeModel) delete safeModel.planId;
+    return res.json({
+      success: true,
+      hallId: hall.id,
+      hallName: hall.name,
+      capacity: hall.capacity,
+      spatialModel: safeModel
+    });
+  }
+
+  // Approved minimal public response
+  return res.json({
     success: true,
     hallId: hall.id,
     hallName: hall.name,
     capacity: hall.capacity,
-    spatialModel: hall.spatialModel || null
+    isPublicAggregate: true,
+    minimal: true
   });
 });
 
-app.get('/api/spatial/plan-preview/:planId', (req, res) => {
-  const plan = ephemeralSpatialPlans.get(req.params.planId);
+app.get('/api/spatial/plan-preview/:planId', authenticateToken, requireRole(['ADMIN', 'COORDINATOR']), (req, res) => {
+  const planId = req.params.planId;
+  const plan = ephemeralSpatialPlans.get(planId);
   if (!plan) return res.status(404).json({ error: 'Plan preview not found or expired' });
+
+  // Verify access to specific plan: Admin can view all plans; Coordinators must match creator
+  const callerId = req.user.id || req.user.email;
+  if (req.user.role !== 'ADMIN' && plan.createdBy && plan.createdBy !== callerId) {
+    return res.status(403).json({ error: 'Forbidden: You do not have permission to view this spatial plan preview.' });
+  }
+
   res.json({ success: true, plan });
 });
 

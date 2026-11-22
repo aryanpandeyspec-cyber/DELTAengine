@@ -179,7 +179,7 @@ async function runTabletopRehearsal() {
   console.log('\n--- SCENARIO 4: Stale, Missing, Malformed, Duplicate & Replay Packet Defenses ---');
 
   // 4.1: Record baseline count
-  const meshInitial = await sendHttp('GET', '/api/sensors/doors/mesh');
+  const meshInitial = await sendHttp('GET', '/api/sensors/doors/mesh', { 'x-device-token': DEVICE_KEY });
   const baselineCount = meshInitial.body?.netOccupancy || 0;
 
   // 4.2: Normal valid packet
@@ -208,12 +208,12 @@ async function runTabletopRehearsal() {
   recordScenario(4, 'Packet Defenses', 'Excessive clock drift packet (>60s) blocked with HTTP 403', driftPacket.status === 403);
 
   // 4.5: Verify no count inflation occurred from rejected packets
-  const meshAfterRejects = await sendHttp('GET', '/api/sensors/doors/mesh');
+  const meshAfterRejects = await sendHttp('GET', '/api/sensors/doors/mesh', { 'x-device-token': DEVICE_KEY });
   const countAfterRejects = meshAfterRejects.body?.netOccupancy || 0;
   recordScenario(4, 'Packet Defenses', 'Zero count inflation: rejected packets did not increment occupancy', countAfterRejects === baselineCount + 1, `Expected: ${baselineCount + 1}, Actual: ${countAfterRejects}`);
 
   // 4.6: Stale sensor detection
-  const healthRes = await sendHttp('GET', '/api/sensors/health');
+  const healthRes = await sendHttp('GET', '/api/sensors/health', { 'x-device-token': DEVICE_KEY });
   recordScenario(4, 'Packet Defenses', 'Sensor health endpoint returns 200', healthRes.status === 200);
   const gates = healthRes.body?.gates || {};
   const hasStaleDetection = Object.values(gates).some(g => g.isStale === true && g.status === 'STALE_UNKNOWN');
@@ -307,7 +307,7 @@ async function runTabletopRehearsal() {
   console.log('\n--- SCENARIO 7: Operator Visibility & Provenance Distinguishability ---');
 
   // Verify health payload carries clear flags
-  const healthAudit = await sendHttp('GET', '/api/sensors/health');
+  const healthAudit = await sendHttp('GET', '/api/sensors/health', { 'x-device-token': DEVICE_KEY });
   const hBody = healthAudit.body;
   recordScenario(7, 'Operator Visibility', 'Sensors payload includes operatingMode', typeof hBody.operatingMode === 'string');
   recordScenario(7, 'Operator Visibility', 'Sensors payload includes explicit provenance', typeof hBody.provenance?.provenance === 'string');

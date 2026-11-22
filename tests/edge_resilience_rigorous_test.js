@@ -40,7 +40,11 @@ function assert(condition, message) {
 async function fetchJson(endpoint, options = {}) {
   const url = `${BASE_URL}${endpoint}`;
   const res = await fetch(url, {
-    headers: { 'Content-Type': 'application/json' },
+    headers: {
+      'Content-Type': 'application/json',
+      'x-device-token': 'delta-sensor-device-key-2026',
+      ...(options.headers || {})
+    },
     ...options
   });
   return await res.json();
