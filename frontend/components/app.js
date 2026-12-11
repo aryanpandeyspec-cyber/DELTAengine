@@ -154,12 +154,11 @@ function initAutopilotController() {
   pills.forEach(pill => {
     pill.addEventListener('click', () => {
       const nextState = !autopilotModeActive;
-      const token = localStorage.getItem('delta_auth_token');
       fetch('/api/admin/toggle-autopilot', {
         method: 'POST',
-        headers: { 
-          'Content-Type': 'application/json',
-          ...(token ? { 'Authorization': 'Bearer ' + token } : {})
+        credentials: 'same-origin',
+        headers: {
+          'Content-Type': 'application/json'
         },
         body: JSON.stringify({ enabled: nextState })
       }).then(res => {
@@ -1935,17 +1934,13 @@ window.handleSessionRevoked = function (data) {
   }
   const diagSessions = document.getElementById('admin-diag-sessions');
   if (diagSessions) {
-    let token = null;
-    try { token = localStorage.getItem('delta_auth_token'); } catch (_) {}
-    if (token) {
-      fetch('/api/admin/sessions', { headers: { 'Authorization': 'Bearer ' + token } })
-        .then(r => r.ok ? r.json() : null)
-        .then(res => {
-          if (res && typeof res.activeCount === 'number') {
-            diagSessions.textContent = `${res.activeCount} Active Session${res.activeCount === 1 ? '' : 's'}`;
-          }
-        }).catch(() => {});
-    }
+    fetch('/api/admin/sessions', { credentials: 'same-origin' })
+      .then(r => r.ok ? r.json() : null)
+      .then(res => {
+        if (res && typeof res.activeCount === 'number') {
+          diagSessions.textContent = `${res.activeCount} Active Session${res.activeCount === 1 ? '' : 's'}`;
+        }
+      }).catch(() => {});
   }
 };
 

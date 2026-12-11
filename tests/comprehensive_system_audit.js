@@ -20,6 +20,11 @@ const results = {
   details: []
 };
 
+let adminSessionToken = null;
+function getAdminHeaders() {
+  return adminSessionToken ? { 'Authorization': `Bearer ${adminSessionToken}` } : {};
+}
+
 function logPass(category, testName, extra = '') {
   results.total++;
   results.passed++;
@@ -189,7 +194,6 @@ async function runAudit() {
   }
 
   // 2. Authenticated Administrator access check
-  let adminSessionToken = null;
   try {
     const loginRes = await httpRequest(
       { hostname: 'localhost', port: 3000, path: '/api/auth/login', method: 'POST' },
@@ -288,7 +292,7 @@ async function runAudit() {
   // Test Capacity Simulation & Self-Healing Relocation
   try {
     const res = await httpRequest(
-      { hostname: 'localhost', port: 3000, path: '/api/simulate/capacity', method: 'POST' },
+      { hostname: 'localhost', port: 3000, path: '/api/simulate/capacity', method: 'POST', headers: { ...getAdminHeaders(), 'Content-Type': 'application/json' } },
       JSON.stringify({ topicId: 'topic-1', interestCount: 260 })
     );
     if (res.statusCode === 200 && res.json && res.json.success) {
@@ -303,7 +307,7 @@ async function runAudit() {
   // Test Speaker Delay Simulation & Schedule rearrangement
   try {
     const res = await httpRequest(
-      { hostname: 'localhost', port: 3000, path: '/api/simulate/delay', method: 'POST' },
+      { hostname: 'localhost', port: 3000, path: '/api/simulate/delay', method: 'POST', headers: { ...getAdminHeaders(), 'Content-Type': 'application/json' } },
       JSON.stringify({ speakerId: 'speaker-1', delayMinutes: 30 })
     );
     if (res.statusCode === 200 && res.json && res.json.success) {
@@ -317,12 +321,23 @@ async function runAudit() {
 
   // Test Reset DB
   try {
+    const unauthReset = await httpRequest({ hostname: 'localhost', port: 3000, path: '/api/reset', method: 'POST' });
+    if (unauthReset.statusCode === 401) {
+      logPass('API_RESET_GUARD', 'Unauthenticated POST /api/reset safely rejected (HTTP 401)');
+    }
+
     const res = await httpRequest(
-      { hostname: 'localhost', port: 3000, path: '/api/reset', method: 'POST' },
+      { 
+        hostname: 'localhost', 
+        port: 3000, 
+        path: '/api/reset', 
+        method: 'POST',
+        headers: adminSessionToken ? { 'Authorization': `Bearer ${adminSessionToken}`, 'Content-Type': 'application/json' } : { 'Content-Type': 'application/json' }
+      },
       JSON.stringify({})
     );
     if (res.statusCode === 200 && res.json && res.json.success) {
-      logPass('API_RESET', 'POST /api/reset (Database & Schedule Restore)', 'Restored');
+      logPass('API_RESET', 'POST /api/reset (Database & Schedule Restore)', 'Restored with Admin Auth');
     } else {
       logFail('API_RESET', 'POST /api/reset', `Status ${res.statusCode}`);
     }
@@ -375,7 +390,7 @@ async function runAudit() {
   // Test Scenario Switch
   try {
     const res = await httpRequest(
-      { hostname: 'localhost', port: 3000, path: '/api/scenarios/select', method: 'POST' },
+      { hostname: 'localhost', port: 3000, path: '/api/scenarios/select', method: 'POST', headers: { ...getAdminHeaders(), 'Content-Type': 'application/json' } },
       JSON.stringify({ scenarioId: 'PUBLIC_RALLY' })
     );
     if (res.statusCode === 200 && res.json && res.json.success) {
@@ -402,7 +417,7 @@ async function runAudit() {
   // Test Simulate Crowd Incident in active scenario
   try {
     const res = await httpRequest(
-      { hostname: 'localhost', port: 3000, path: '/api/operations/simulate-crowd-incident', method: 'POST' },
+      { hostname: 'localhost', port: 3000, path: '/api/operations/simulate-crowd-incident', method: 'POST', headers: { ...getAdminHeaders(), 'Content-Type': 'application/json' } },
       JSON.stringify({ incidentType: 'OVER_CAPACITY', zoneId: 'rally-vip', occupancy: 950 })
     );
     if (res.statusCode === 200 && res.json && res.json.success) {
@@ -416,7 +431,7 @@ async function runAudit() {
 
   // Switch back to CONFERENCE baseline
   await httpRequest(
-    { hostname: 'localhost', port: 3000, path: '/api/scenarios/select', method: 'POST' },
+    { hostname: 'localhost', port: 3000, path: '/api/scenarios/select', method: 'POST', headers: { ...getAdminHeaders(), 'Content-Type': 'application/json' } },
     JSON.stringify({ scenarioId: 'CONFERENCE' })
   );
 
@@ -424,10 +439,36 @@ async function runAudit() {
   // SECTION 6: CAMERA / CCTV VISION / SENSOR ENDPOINTS
   // -------------------------------------------------------------
   console.log('\n--- SECTION 6: Camera, CCTV Vision Perception & Hardware ---');
+  // 1. Guard check: Unauthenticated sensor POST without device key safely rejected
+  try {
+    const unauthSensor = await httpRequest(
+      { hostname: 'localhost', port: 3000, path: '/api/sensors/camera', method: 'POST' },
+      JSON.stringify({ hallId: 'hall-1', peopleDetected: 10 })
+    );
+    if (unauthSensor.statusCode === 401) {
+      logPass('SENSOR_GUARD', 'Unauthenticated POST /api/sensors/camera safely rejected (HTTP 401)');
+    } else {
+      logFail('SENSOR_GUARD', 'Unauthenticated POST /api/sensors/camera', `Expected 401, got ${unauthSensor.statusCode}`);
+    }
+  } catch (err) {
+    logFail('SENSOR_GUARD', 'POST /api/sensors/camera unauth guard', err.message);
+  }
+
   // POST /api/sensors/camera
   try {
     const res = await httpRequest(
-      { hostname: 'localhost', port: 3000, path: '/api/sensors/camera', method: 'POST' },
+      { 
+        hostname: 'localhost', 
+        port: 3000, 
+        path: '/api/sensors/camera', 
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-device-token': 'delta-sensor-device-key-2026',
+          'x-timestamp': Date.now().toString(),
+          'x-nonce': 'audit-cam-' + Math.random().toString(36).slice(2) + '-' + Date.now()
+        }
+      },
       JSON.stringify({
         hallId: 'hall-1',
         headcount: 42,
@@ -460,7 +501,18 @@ async function runAudit() {
   // POST /api/sensors/door (Now fixed and verified!)
   try {
     const res = await httpRequest(
-      { hostname: 'localhost', port: 3000, path: '/api/sensors/door', method: 'POST' },
+      { 
+        hostname: 'localhost', 
+        port: 3000, 
+        path: '/api/sensors/door', 
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-device-token': 'delta-sensor-device-key-2026',
+          'x-timestamp': Date.now().toString(),
+          'x-nonce': 'audit-door-' + Math.random().toString(36).slice(2) + '-' + Date.now()
+        }
+      },
       JSON.stringify({ event: 'ENTRY', hallId: 'hall-1', gateId: 'gate-a' })
     );
     if (res.statusCode === 200 && res.json && res.json.success) {
@@ -474,7 +526,7 @@ async function runAudit() {
 
   // GET /api/sensors/doors/mesh
   try {
-    const res = await httpRequest({ hostname: 'localhost', port: 3000, path: '/api/sensors/doors/mesh', method: 'GET' });
+    const res = await httpRequest({ hostname: 'localhost', port: 3000, path: '/api/sensors/doors/mesh', method: 'GET', headers: { 'x-device-token': 'delta-sensor-device-key-2026' } });
     if (res.statusCode === 200 && res.json && res.json.gates) {
       logPass('DOOR_MESH', 'GET /api/sensors/doors/mesh (Door Telemetry Mesh)', 'Mesh status OK');
     } else {
@@ -487,7 +539,18 @@ async function runAudit() {
   // POST /api/sensors/face-passage
   try {
     const res = await httpRequest(
-      { hostname: 'localhost', port: 3000, path: '/api/sensors/face-passage', method: 'POST' },
+      { 
+        hostname: 'localhost', 
+        port: 3000, 
+        path: '/api/sensors/face-passage', 
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-device-token': 'delta-sensor-device-key-2026',
+          'x-timestamp': Date.now().toString(),
+          'x-nonce': 'audit-face-' + Math.random().toString(36).slice(2) + '-' + Date.now()
+        }
+      },
       JSON.stringify({ event: 'ENTRY', attendeeId: 'user-vip-1', attendeeName: 'Dr. Jane Smith', netOccupancy: 45, hallId: 'hall-1' })
     );
     if (res.statusCode === 200 && res.json && res.json.success) {
@@ -518,7 +581,13 @@ async function runAudit() {
   // Add Volunteer
   try {
     const res = await httpRequest(
-      { hostname: 'localhost', port: 3000, path: '/api/volunteers', method: 'POST' },
+      {
+        hostname: 'localhost',
+        port: 3000,
+        path: '/api/volunteers',
+        method: 'POST',
+        headers: adminSessionToken ? { 'Authorization': `Bearer ${adminSessionToken}`, 'Content-Type': 'application/json' } : { 'Content-Type': 'application/json' }
+      },
       JSON.stringify({ name: 'Test Marshal', hall: 'hall-1', phone: '+1234567890', role: 'Crowd Marshal' })
     );
     if (res.statusCode === 200 && res.json && res.json.volunteer) {
@@ -535,7 +604,13 @@ async function runAudit() {
   if (testVolId) {
     try {
       const res = await httpRequest(
-        { hostname: 'localhost', port: 3000, path: `/api/volunteers/${testVolId}`, method: 'PUT' },
+        {
+          hostname: 'localhost',
+          port: 3000,
+          path: `/api/volunteers/${testVolId}`,
+          method: 'PUT',
+          headers: adminSessionToken ? { 'Authorization': `Bearer ${adminSessionToken}`, 'Content-Type': 'application/json' } : { 'Content-Type': 'application/json' }
+        },
         JSON.stringify({ role: 'Lead Incident Commander' })
       );
       if (res.statusCode === 200 && res.json && res.json.success) {
@@ -551,7 +626,7 @@ async function runAudit() {
   // Test Hall Targeted Alert
   try {
     const res = await httpRequest(
-      { hostname: 'localhost', port: 3000, path: '/api/volunteers/test-hall-alert', method: 'POST' },
+      { hostname: 'localhost', port: 3000, path: '/api/volunteers/test-hall-alert', method: 'POST', headers: { ...getAdminHeaders(), 'Content-Type': 'application/json' } },
       JSON.stringify({ hallId: 'hall-1', message: 'Test Emergency Dispatch' })
     );
     if (res.statusCode === 200 && res.json && res.json.success) {
@@ -566,7 +641,7 @@ async function runAudit() {
   // Test Volunteer SOS
   try {
     const res = await httpRequest(
-      { hostname: 'localhost', port: 3000, path: '/api/volunteer/sos', method: 'POST' },
+      { hostname: 'localhost', port: 3000, path: '/api/volunteer/sos', method: 'POST', headers: { ...getAdminHeaders(), 'Content-Type': 'application/json' } },
       JSON.stringify({ hallId: 'hall-1', volunteerName: 'Field Marshal 01', message: 'Assistance requested at Entry Gate 2' })
     );
     if (res.statusCode === 200 && res.json && res.json.success) {
@@ -581,11 +656,17 @@ async function runAudit() {
   // Delete test volunteer
   if (testVolId) {
     try {
-      const res = await httpRequest({ hostname: 'localhost', port: 3000, path: `/api/volunteers/${testVolId}`, method: 'DELETE' });
+      const res = await httpRequest({
+        hostname: 'localhost',
+        port: 3000,
+        path: `/api/volunteers/${testVolId}`,
+        method: 'DELETE',
+        headers: adminSessionToken ? { 'Authorization': `Bearer ${adminSessionToken}` } : {}
+      });
       if (res.statusCode === 200) {
         logPass('VOLUNTEER_API', `DELETE /api/volunteers/${testVolId}`, 'Cleaned up');
       }
-    } catch (e) {}
+    } catch (e) { }
   }
 
   // -------------------------------------------------------------
@@ -594,7 +675,7 @@ async function runAudit() {
   console.log('\n--- SECTION 8: NFPA-101 Compliance, AI Audits & Supervised SLA ---');
   // Fire Marshal Audit
   try {
-    const res = await httpRequest({ hostname: 'localhost', port: 3000, path: '/api/compliance/fire-marshal-audit', method: 'GET' });
+    const res = await httpRequest({ hostname: 'localhost', port: 3000, path: '/api/compliance/fire-marshal-audit', method: 'GET', headers: getAdminHeaders() });
     if (res.statusCode === 200 && res.json && res.json.verificationSeal) {
       logPass('COMPLIANCE_NFPA', 'GET /api/compliance/fire-marshal-audit (NFPA-101 / IBC-2024 Audit)', `Seal: ${res.json.verificationSeal}`);
     } else {
@@ -607,7 +688,7 @@ async function runAudit() {
   // Supervisor Action SLA
   try {
     const res = await httpRequest(
-      { hostname: 'localhost', port: 3000, path: '/api/audit/supervisor-action', method: 'POST' },
+      { hostname: 'localhost', port: 3000, path: '/api/audit/supervisor-action', method: 'POST', headers: { ...getAdminHeaders(), 'Content-Type': 'application/json' } },
       JSON.stringify({
         actionId: 'ACT-TEST-001',
         actionType: 'REROUTE_CROWD',
@@ -628,7 +709,7 @@ async function runAudit() {
   // Voice Announce
   try {
     const res = await httpRequest(
-      { hostname: 'localhost', port: 3000, path: '/api/voice/announce', method: 'POST' },
+      { hostname: 'localhost', port: 3000, path: '/api/voice/announce', method: 'POST', headers: { ...getAdminHeaders(), 'Content-Type': 'application/json' } },
       JSON.stringify({ text: 'Attention attendees: Hall 1 is operating normally.', hallId: 'hall-1' })
     );
     if (res.statusCode === 200 && res.json) {
@@ -642,7 +723,7 @@ async function runAudit() {
 
   // System Integrations
   try {
-    const res = await httpRequest({ hostname: 'localhost', port: 3000, path: '/api/system/integrations', method: 'GET' });
+    const res = await httpRequest({ hostname: 'localhost', port: 3000, path: '/api/system/integrations', method: 'GET', headers: getAdminHeaders() });
     if (res.statusCode === 200 && res.json) {
       logPass('SYSTEM_INTEGRATIONS', 'GET /api/system/integrations (API Health & Integration States)', 'Integrations verified');
     } else {
@@ -707,7 +788,7 @@ async function runAudit() {
   // Mass disruption
   try {
     const res = await httpRequest(
-      { hostname: 'localhost', port: 3000, path: '/api/sim/mass-disruption', method: 'POST' },
+      { hostname: 'localhost', port: 3000, path: '/api/sim/mass-disruption', method: 'POST', headers: { ...adminHeaders, 'Content-Type': 'application/json' } },
       JSON.stringify({})
     );
     if (res.statusCode === 200 && res.json && res.json.success) {
@@ -720,7 +801,7 @@ async function runAudit() {
   }
 
   // Reset after mass disruption
-  await httpRequest({ hostname: 'localhost', port: 3000, path: '/api/reset', method: 'POST' }, JSON.stringify({}));
+  await httpRequest({ hostname: 'localhost', port: 3000, path: '/api/reset', method: 'POST', headers: { ...adminHeaders, 'Content-Type': 'application/json' } }, JSON.stringify({}));
 
   // Stress Test 500 (Authenticated)
   try {
@@ -764,7 +845,7 @@ async function runAudit() {
             ws.close();
             resolve();
           }
-        } catch (e) {}
+        } catch (e) { }
       });
 
       ws.on('error', (err) => {
@@ -919,14 +1000,20 @@ async function runAudit() {
       port: 3000,
       path: '/api/volunteers',
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' }
+      headers: adminSessionToken ? { 'Authorization': `Bearer ${adminSessionToken}`, 'Content-Type': 'application/json' } : { 'Content-Type': 'application/json' }
     }, volPayload);
     const volData = JSON.parse(volRes.body);
     if (volData.success && volData.volunteer && !volData.volunteer.name.includes('<script>') && volData.volunteer.name.includes('&lt;script&gt;')) {
       logPass('INPUT_SANITIZATION', 'XSS Input Sanitization verified on volunteer entity inputs');
       // Cleanup created test volunteer
       if (volData.volunteer.id) {
-        await httpRequest({ hostname: 'localhost', port: 3000, path: `/api/volunteers/${volData.volunteer.id}`, method: 'DELETE' });
+        await httpRequest({
+          hostname: 'localhost',
+          port: 3000,
+          path: `/api/volunteers/${volData.volunteer.id}`,
+          method: 'DELETE',
+          headers: adminSessionToken ? { 'Authorization': `Bearer ${adminSessionToken}` } : {}
+        });
       }
     } else {
       logFail('INPUT_SANITIZATION', 'Volunteer input was not properly escaped', JSON.stringify(volData));
@@ -935,7 +1022,7 @@ async function runAudit() {
     logFail('INPUT_SANITIZATION', 'Failed to test input sanitization', err.message);
   }
   console.log('\n=============================================================');
-  console.log(`   AUDIT COMPLETE: ${results.passed}/${results.total} PASSED (${((results.passed/results.total)*100).toFixed(1)}%)`);
+  console.log(`   AUDIT COMPLETE: ${results.passed}/${results.total} PASSED (${((results.passed / results.total) * 100).toFixed(1)}%)`);
   if (results.failed > 0) {
     console.log(`   FAILURES DETECTED: ${results.failed}`);
   } else {

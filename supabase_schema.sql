@@ -54,31 +54,44 @@ ALTER TABLE public.halls ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.topics ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.schedule_mappings ENABLE ROW LEVEL SECURITY;
 
--- Allow public read access (for anon client hydration)
+-- 1. Explicit Read-Only Access for Public & Authenticated Clients (Anon hydration)
 DROP POLICY IF EXISTS "Allow public read access on speakers" ON public.speakers;
-CREATE POLICY "Allow public read access on speakers" ON public.speakers FOR SELECT USING (true);
+CREATE POLICY "Allow public read access on speakers" ON public.speakers 
+    FOR SELECT TO anon, authenticated, service_role USING (true);
 
 DROP POLICY IF EXISTS "Allow public read access on halls" ON public.halls;
-CREATE POLICY "Allow public read access on halls" ON public.halls FOR SELECT USING (true);
+CREATE POLICY "Allow public read access on halls" ON public.halls 
+    FOR SELECT TO anon, authenticated, service_role USING (true);
 
 DROP POLICY IF EXISTS "Allow public read access on topics" ON public.topics;
-CREATE POLICY "Allow public read access on topics" ON public.topics FOR SELECT USING (true);
+CREATE POLICY "Allow public read access on topics" ON public.topics 
+    FOR SELECT TO anon, authenticated, service_role USING (true);
 
 DROP POLICY IF EXISTS "Allow public read access on schedule_mappings" ON public.schedule_mappings;
-CREATE POLICY "Allow public read access on schedule_mappings" ON public.schedule_mappings FOR SELECT USING (true);
+CREATE POLICY "Allow public read access on schedule_mappings" ON public.schedule_mappings 
+    FOR SELECT TO anon, authenticated, service_role USING (true);
 
--- Allow all operations for service role & authenticated users
+-- 2. Restrict Mutating Operations Exclusively to backend service_role
 DROP POLICY IF EXISTS "Allow service role on speakers" ON public.speakers;
-CREATE POLICY "Allow service role on speakers" ON public.speakers FOR ALL USING (true) WITH CHECK (true);
+CREATE POLICY "Allow service role on speakers" ON public.speakers 
+    FOR ALL TO service_role USING (true) WITH CHECK (true);
 
 DROP POLICY IF EXISTS "Allow service role on halls" ON public.halls;
-CREATE POLICY "Allow service role on halls" ON public.halls FOR ALL USING (true) WITH CHECK (true);
+CREATE POLICY "Allow service role on halls" ON public.halls 
+    FOR ALL TO service_role USING (true) WITH CHECK (true);
 
 DROP POLICY IF EXISTS "Allow service role on topics" ON public.topics;
-CREATE POLICY "Allow service role on topics" ON public.topics FOR ALL USING (true) WITH CHECK (true);
+CREATE POLICY "Allow service role on topics" ON public.topics 
+    FOR ALL TO service_role USING (true) WITH CHECK (true);
 
 DROP POLICY IF EXISTS "Allow service role on schedule_mappings" ON public.schedule_mappings;
-CREATE POLICY "Allow service role on schedule_mappings" ON public.schedule_mappings FOR ALL USING (true) WITH CHECK (true);
+CREATE POLICY "Allow service role on schedule_mappings" ON public.schedule_mappings 
+    FOR ALL TO service_role USING (true) WITH CHECK (true);
+
+-- 3. Revoke Mutation Table Grants from Untrusted Roles (Defense-in-Depth)
+REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON public.speakers, public.halls, public.topics, public.schedule_mappings FROM anon, authenticated;
+GRANT SELECT ON public.speakers, public.halls, public.topics, public.schedule_mappings TO anon, authenticated;
+GRANT ALL ON public.speakers, public.halls, public.topics, public.schedule_mappings TO service_role;
 
 -- =====================================================================
 -- INITIAL DATA SEEDING (DELTA ENGINE CONFERENCE GRAPH)
@@ -157,9 +170,34 @@ CREATE TABLE IF NOT EXISTS public.edge_door_logs (
 ALTER TABLE public.edge_telemetry_logs ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.edge_door_logs ENABLE ROW LEVEL SECURITY;
 
-CREATE POLICY "Allow public insert and read on edge_telemetry_logs" 
-ON public.edge_telemetry_logs FOR ALL USING (true) WITH CHECK (true);
+-- Telemetry & Door Logs: Restrict management strictly to backend service_role
+DROP POLICY IF EXISTS "Allow public insert and read on edge_telemetry_logs" ON public.edge_telemetry_logs;
+CREATE POLICY "Allow service role on edge_telemetry_logs" 
+ON public.edge_telemetry_logs FOR ALL TO service_role USING (true) WITH CHECK (true);
 
-CREATE POLICY "Allow public insert and read on edge_door_logs" 
-ON public.edge_door_logs FOR ALL USING (true) WITH CHECK (true);
+DROP POLICY IF EXISTS "Allow public insert and read on edge_door_logs" ON public.edge_door_logs;
+CREATE POLICY "Allow service role on edge_door_logs" 
+ON public.edge_door_logs FOR ALL TO service_role USING (true) WITH CHECK (true);
+
+-- Revoke dangerous table grants from anon & authenticated
+REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON public.edge_telemetry_logs, public.edge_door_logs FROM anon, authenticated;
+GRANT ALL ON public.edge_telemetry_logs, public.edge_door_logs TO service_role;
+
+-- =========================================================================
+-- 7. VERIFICATION QUERIES (Safe audit script for DB administrators)
+-- =========================================================================
+-- To verify that effective table permissions match RLS boundaries, execute:
+--
+-- SELECT grantee, table_schema, table_name, privilege_type 
+-- FROM information_schema.role_table_grants 
+-- WHERE table_schema = 'public' AND grantee IN ('anon', 'authenticated')
+-- ORDER BY table_name, privilege_type;
+--
+-- To verify active Row Level Security (RLS) policies:
+--
+-- SELECT schemaname, tablename, policyname, permissive, roles, cmd, qual 
+-- FROM pg_policies 
+-- WHERE schemaname = 'public'
+-- ORDER BY tablename, policyname;
+
 

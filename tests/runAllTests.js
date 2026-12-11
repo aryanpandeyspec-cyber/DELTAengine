@@ -23,6 +23,8 @@ const { execSync } = require('child_process');
 
 const BASE_URL = 'http://localhost:3000';
 const WS_URL = 'ws://localhost:3000';
+process.env.ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || 'test-admin-secret-2026!';
+const TEST_ADMIN_PASSWORD = process.env.ADMIN_PASSWORD;
 
 // Colors for terminal output
 const BOLD = '\x1b[1m';
@@ -34,6 +36,29 @@ const RESET = '\x1b[0m';
 
 let passedTests = 0;
 let totalTests = 0;
+let adminToken = null;
+
+async function ensureAdminAuth(retries = 10) {
+  if (adminToken) return adminToken;
+  for (let i = 0; i < retries; i++) {
+    try {
+      const res = await fetch(`${BASE_URL}/api/auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: 'admin@delta-engine.in', password: TEST_ADMIN_PASSWORD })
+      });
+      const data = await res.json();
+      if (data.token) {
+        adminToken = data.token;
+        return adminToken;
+      }
+    } catch (e) {
+      await new Promise(r => setTimeout(r, 250));
+    }
+  }
+  console.warn('[runAllTests] Auth login warning: could not obtain adminToken');
+  return adminToken;
+}
 
 function assert(condition, message) {
   totalTests++;
@@ -49,7 +74,16 @@ function assert(condition, message) {
 
 async function fetchJson(endpoint, options = {}, retries = 2) {
   const url = `${BASE_URL}${endpoint}`;
-  const defaultHeaders = { 'Content-Type': 'application/json', 'Connection': 'close' };
+  const defaultHeaders = { 
+    'Content-Type': 'application/json', 
+    'Connection': 'close',
+    'x-device-token': 'delta-sensor-device-key-2026',
+    'x-timestamp': Date.now().toString(),
+    'x-nonce': 'runall-' + Math.random().toString(36).slice(2) + '-' + Date.now()
+  };
+  if (adminToken && !options.noAuth && !options.headers?.Authorization) {
+    defaultHeaders['Authorization'] = `Bearer ${adminToken}`;
+  }
   
   try {
     const res = await fetch(url, {
@@ -128,7 +162,12 @@ async function runTest4_WebSocketBroadcast() {
       // Trigger a door sensor ping
       fetch(`${BASE_URL}/api/sensors/door`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 
+          'Content-Type': 'application/json',
+          'x-device-token': 'delta-sensor-device-key-2026',
+          'x-timestamp': Date.now().toString(),
+          'x-nonce': 'ping-door-' + Date.now()
+        },
         body: JSON.stringify({ event: 'PULSE', hallId: 'hall-1', netOccupancy: 120, entries: 130, exits: 10 })
       }).catch(() => {});
     });
@@ -330,7 +369,7 @@ async function runTest11_StressTest500() {
     method: 'POST',
     body: JSON.stringify({
       username: 'admin_marcus',
-      password: process.env.ADMIN_PASSWORD || 'deltaAdmin2026!'
+      password: TEST_ADMIN_PASSWORD
     })
   });
   assert(loginRes && loginRes.success && loginRes.user?.role === 'ADMIN', 'Super Admin Marcus Aurelius authenticated successfully');
@@ -443,31 +482,60 @@ async function runTest14_DynamicScheduleImporterAndTour() {
   const templateCsv = await templateRes.text();
   assert(templateRes.status === 200 && templateCsv.includes('Title,Speaker,Room,Capacity,TimeSlot,StartHour,Attendees'), 'CSV Template endpoint exports valid schema headers');
 
-  // 2. Preset Ingestion (ESPORTS_ARENA)
+  // 1b. Verify unauthenticated import is rejected with 401
+  const unauthImport = await fetch(`${BASE_URL}/api/schedule/import`, { 
+    method: 'POST', 
+    headers: { 'Content-Type': 'application/json' }, 
+    body: JSON.stringify({ preset: 'ESPORTS_ARENA' }) 
+  });
+  assert(unauthImport.status === 401, 'Unauthenticated POST /api/schedule/import is strictly rejected with HTTP 401');
+
+  // Authenticate as Admin to authorize schedule import/reset operations
+  const loginRes = await fetchJson('/api/auth/login', {
+    method: 'POST',
+    body: JSON.stringify({
+      username: 'admin_marcus',
+      password: TEST_ADMIN_PASSWORD
+    })
+  });
+  const adminHeaders = {
+    'Authorization': `Bearer ${loginRes.token}`,
+    'Content-Type': 'application/json'
+  };
+
+  // 2. Preset Ingestion (ESPORTS_ARENA) with authorization
   const presetRes = await fetchJson('/api/schedule/import', {
     method: 'POST',
+    headers: adminHeaders,
     body: JSON.stringify({ preset: 'ESPORTS_ARENA' })
   });
   assert(presetRes && presetRes.success && presetRes.counts.halls >= 4, 'Dynamic preset importer compiles custom hall/session graph');
   assert(presetRes.graph.halls['hall-main'] && presetRes.graph.halls['hall-main'].name.includes('Main Championship Stage'), 'Preset registers dynamic arena hall topologies');
 
-  // 3. Custom CSV Ingestion
+  // 3. Custom CSV Ingestion with authorization
   const customCsv = `Title,Speaker,Room,Capacity,TimeSlot,StartHour,Attendees
 Quantum Key Distribution,Dr. Alice Rao,Quantum Lab,120,09:00 AM - 10:00 AM,9.0,95
 Post-Quantum Cryptography,Prof. Bob Vance,Security Hall,180,10:30 AM - 11:30 AM,10.5,160`;
 
   const csvImportRes = await fetchJson('/api/schedule/import', {
     method: 'POST',
+    headers: adminHeaders,
     body: JSON.stringify({ csvText: customCsv })
   });
   assert(csvImportRes && csvImportRes.success && csvImportRes.counts.topics === 2, 'Dynamic CSV parser converts raw text into schedule graph nodes & edges');
 
-  // 4. Rollback / Revert Functionality
-  const revertRes = await fetchJson('/api/schedule/revert', { method: 'POST' });
+  // 4. Rollback / Revert Functionality with authorization
+  const revertRes = await fetchJson('/api/schedule/revert', { 
+    method: 'POST',
+    headers: adminHeaders
+  });
   assert(revertRes && revertRes.success, 'Schedule snapshot rollback restores previous configuration');
 
-  // 5. Clean Baseline Reset
-  const resetRes = await fetchJson('/api/reset', { method: 'POST' });
+  // 5. Clean Baseline Reset with Admin authorization
+  const resetRes = await fetchJson('/api/reset', { 
+    method: 'POST',
+    headers: adminHeaders
+  });
   assert(resetRes && resetRes.success, 'System reset restores default conference baseline');
 
   // 6. Tour Guide DOM & Script Integrity
@@ -569,6 +637,7 @@ async function main() {
   console.log(`${BOLD}${CYAN}====================================================${RESET}`);
 
   try {
+    await ensureAdminAuth();
     await runTest1_ConferenceBaseline();
     await runTest2_OverflowDetection();
     await runTest3_SpeakerDelayHealing();

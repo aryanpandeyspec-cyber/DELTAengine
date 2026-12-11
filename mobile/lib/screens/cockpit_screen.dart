@@ -189,31 +189,7 @@ class _CockpitScreenState extends State<CockpitScreen> with TickerProviderStateM
           });
         }
       } catch (_) {
-        if (mounted && _rooms.isNotEmpty) {
-          setState(() {
-            final now = DateTime.now().millisecondsSinceEpoch;
-            for (int i = 0; i < _rooms.length; i++) {
-              final r = _rooms[i];
-              final delta = (now % (i + 3) == 0) ? (now % 2 == 0 ? 1 : -1) : 0;
-              final newOcc = (r.currentOccupancy + delta).clamp(1, r.capacity);
-              final newDensity = r.capacity > 0 ? (newOcc / r.capacity * 100.0) : r.currentDensity;
-              _rooms[i] = RoomTelemetry(
-                id: r.id,
-                name: r.name,
-                currentDensity: double.parse(newDensity.toStringAsFixed(1)),
-                capacity: r.capacity,
-                currentOccupancy: newOcc,
-                status: newDensity >= 80 ? 'CRITICAL' : (newDensity >= 60 ? 'ELEVATED' : 'OPTIMAL'),
-                predictedRisk: r.predictedRisk,
-                trend: delta > 0 ? 'RISING' : (delta < 0 ? 'FALLING' : r.trend),
-                doorCountIn: delta > 0 ? r.doorCountIn + 1 : r.doorCountIn,
-                doorCountOut: delta < 0 ? r.doorCountOut + 1 : r.doorCountOut,
-                temperature: r.temperature,
-                co2: r.co2,
-              );
-            }
-          });
-        }
+        // Offline/degraded network: preserve last verified server telemetry without synthetic jitter
       }
     });
   }
@@ -547,9 +523,18 @@ class _CockpitScreenState extends State<CockpitScreen> with TickerProviderStateM
       _telemetryTimer?.cancel();
       _tickerTimer?.cancel();
       _adminSessionsTimer?.cancel();
-      await _api.clearStoredSession();
       _ws.disconnect();
+      final serverConfirmed = await _api.logout();
       if (!mounted) return;
+      if (!serverConfirmed) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('⚠️ Signed out locally. Server could not be reached to confirm cryptographic revocation (offline mode).'),
+            backgroundColor: Color(0xFFD97706),
+            duration: Duration(seconds: 4),
+          ),
+        );
+      }
       Navigator.of(context).pushReplacement(
         MaterialPageRoute(builder: (_) => const LoginScreen()),
       );

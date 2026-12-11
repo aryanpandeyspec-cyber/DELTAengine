@@ -610,6 +610,16 @@
 </head>
 
 <body class="signage-tv-body">
+  <!-- GLOBAL OPERATING MODE & DATA SOURCE PROVENANCE NEUBRUTALIST BANNER -->
+  <div id="delta-mode-banner" class="delta-mode-banner mode-demo" style="background:#fee2e2; border-bottom:3px solid #000; padding:6px 16px; font-family:'Space Grotesk',sans-serif; font-size:11px; font-weight:800; display:flex; justify-content:space-between; align-items:center; z-index:9999; flex-wrap:wrap; gap:6px;">
+    <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+      <span class="delta-mode-badge" style="background:#ef4444; color:#fff; padding:2px 8px; border:1.5px solid #000; border-radius:4px;">MODE: DEMO_MODE</span>
+      <span class="delta-provenance-badge" style="background:#fef08a; color:#854d0e; padding:2px 8px; border:1.5px solid #000; border-radius:4px;">SOURCE: SYNTHETIC</span>
+      <span class="delta-egress-badge" style="background:#fff; color:#000; padding:2px 8px; border:1.5px solid #000; border-radius:4px;">CLOUD EGRESS: BLOCKED</span>
+    </div>
+    <div style="font-size:10px; color:#4b5563; font-weight:700;">PUBLIC AUDITORIUM DISPLAY • READ-ONLY VIEW</div>
+  </div>
+
   <!-- Neubrutalist Grid Background overlay matching main website -->
   <div class="grid-overlay"></div>
 
@@ -1430,6 +1440,18 @@
       signageWs.onmessage = (event) => {
         try {
           const payload = JSON.parse(event.data);
+          if (payload.type === 'INIT_STATE' || payload.type === 'OPERATING_MODE_CHANGE') {
+            const mode = payload.data?.operatingMode || payload.data?.mode;
+            const prov = payload.data?.dataProvenance || payload.data?.provenance;
+            const b = document.getElementById('delta-mode-banner');
+            if (b && mode) {
+              const mb = b.querySelector('.delta-mode-badge');
+              const pb = b.querySelector('.delta-provenance-badge');
+              if (mb) mb.textContent = `MODE: ${mode}`;
+              if (pb && prov) pb.textContent = `SOURCE: ${prov}`;
+              b.style.background = mode === 'DEMO_MODE' ? '#fee2e2' : (mode === 'SHADOW_MODE' ? '#fef9c3' : '#dcfce7');
+            }
+          }
           if (payload.type === 'INIT_STATE') {
             graphData = payload.data.graph;
             scheduleData = payload.data.schedule;
@@ -1438,7 +1460,7 @@
             volunteersData = payload.data.volunteers || [];
             renderSignage();
             renderSignageCoordinators();
-          } else if (payload.type === 'SCHEDULE_HEALED' || payload.type === 'SCHEDULE_UPDATED') {
+          } else if (payload.type === 'SCHEDULE_HEALED' || payload.type === 'SCHEDULE_UPDATED' || payload.type === 'SCHEDULE_UPDATE' || payload.type === 'PUBLIC_SCHEDULE_UPDATE') {
             const prev = scheduleData;
             graphData = payload.data.graph || graphData;
             scheduleData = payload.data.schedule || scheduleData;

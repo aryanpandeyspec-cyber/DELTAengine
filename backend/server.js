@@ -1,5 +1,5 @@
 const dns = require('dns');
-try { dns.setDefaultResultOrder('ipv4first'); } catch (e) {}
+try { dns.setDefaultResultOrder('ipv4first'); } catch (e) { }
 process.env.DOTENV_CONFIG_QUIET = 'true';
 require('dotenv').config({ quiet: true });
 const crypto = require('crypto');
@@ -15,26 +15,37 @@ const db = require('./components/graphDb');
 const { runSelfHealingAgent } = require('./components/selfHealing');
 const { setGroqApiKey, getGroqApiKey } = require('./components/agentSwarm');
 const { supabase, loadGraphFromSupabase } = require('./components/supabaseDb');
-const { 
-  escapeHtml, 
-  rateLimiter, 
-  validateSlideFile, 
+const {
+  escapeHtml,
+  rateLimiter,
+  validateSlideFile,
   SESSION_DURATION_SECONDS,
   parseCookies,
   extractToken,
-  generateJwt, 
-  verifyJwt, 
+  generateJwt,
+  verifyJwt,
   refreshJwt,
-  OPERATOR_CREDENTIALS, 
-  authenticateToken, 
-  requireRole, 
-  appendForensicAuditLog, 
+  OPERATOR_CREDENTIALS,
+  authenticateToken,
+  requireRole,
+  authenticateDeviceOrOperator,
+  appendForensicAuditLog,
   getForensicAuditLogs,
   registerActiveSession,
   touchActiveSession,
   revokeActiveSession,
+  revokeToken,
   getActiveSessions,
-  detectSecurityDiscrepancies
+  detectSecurityDiscrepancies,
+  buildSessionCookieHeader,
+  clearSessionCookieHeader,
+  buildAuthCookieHeaders,
+  clearAuthCookieHeaders,
+  validateCsrfForCookieAuth,
+  recordLoginFailure,
+  isLoginThrottled,
+  clearLoginFailures,
+  resolveAuthoritativeRole
 } = require('./components/security');
 const { getScenarios, getScenario, getActiveScenario, setActiveScenario, getScenarioGraph } = require('./components/scenarioManager');
 const { processOperationalTelemetry, detectIncidentsFromTelemetry, assessOperationalImpact, solveOperationalAction, executeOperationalAction } = require('./components/operationsEngine');
@@ -50,6 +61,7 @@ try { sqliteStore.initSqliteStore(); } catch (e) { console.warn('[SQLite] Init n
 const cloudSyncWorker = require('./components/cloudSyncWorker');
 try { cloudSyncWorker.startCloudSyncWorker(6000); } catch (e) { console.warn('[CloudSync] Init notice:', e.message); }
 const redisBroker = require('./components/redisBroker');
+const { getOperationalMode, isCloudEgressPermitted, resolveDataProvenance } = require('./components/egressPolicy');
 
 
 
@@ -62,9 +74,49 @@ process.on('unhandledRejection', (reason, promise) => {
   console.error('[CRASH GUARD] Caught Unhandled Rejection at:', promise, 'reason:', reason);
 });
 
+const HOST = process.env.HOST || '127.0.0.1';
+const PORT = process.env.PORT || 3000;
+
+// --- PRODUCTION ENVIRONMENT SECURITY INTEGRITY CHECKS ---
+if (process.env.NODE_ENV === 'production') {
+  if (!process.env.JWT_SECRET) {
+    console.error('FATAL CONFIGURATION ERROR: JWT_SECRET environment variable is missing in production. Halting startup.');
+    process.exit(1);
+  }
+  if (!process.env.ADMIN_PASSWORD && !process.env.SUPABASE_SECRET_KEY) {
+    console.error('FATAL CONFIGURATION ERROR: Missing required admin authentication secrets in production. Halting startup.');
+    process.exit(1);
+  }
+}
+
 const app = express();
+app.set('trust proxy', 1);
 const server = http.createServer(app);
-const wss = new WebSocket.Server({ server });
+const wss = new WebSocket.Server({
+  server,
+  verifyClient: (info, callback) => {
+    const origin = info.req.headers.origin;
+    const host = info.req.headers.host;
+    if (origin) {
+      try {
+        const parsedOrigin = new URL(origin);
+        const isLoopback = ['localhost', '127.0.0.1'].includes(parsedOrigin.hostname);
+        const isLocalSubnet = /^192\.168\.\d+\.\d+$/.test(parsedOrigin.hostname) || /^10\.\d+\.\d+\.\d+$/.test(parsedOrigin.hostname);
+        const matchesHost = host && (parsedOrigin.host === host || parsedOrigin.hostname === host.split(':')[0]);
+        const allowedCustom = process.env.ALLOWED_ORIGINS ? process.env.ALLOWED_ORIGINS.split(',').map(s => s.trim()) : [];
+        const isAllowedCustom = allowedCustom.includes(parsedOrigin.origin) || allowedCustom.includes(parsedOrigin.hostname);
+
+        if (!isLoopback && !isLocalSubnet && !matchesHost && !isAllowedCustom) {
+          console.warn(`[WS Handshake] Rejected unauthorized origin: ${origin}`);
+          return callback(false, 403, 'Forbidden: Origin not allowed');
+        }
+      } catch (e) {
+        return callback(false, 400, 'Bad Request: Malformed origin header');
+      }
+    }
+    callback(true);
+  }
+});
 
 // Enable Cross-Origin Resource Sharing (CORS) & Strict Security Headers
 app.use((req, res, next) => {
@@ -86,12 +138,19 @@ app.use(express.json({ limit: '15mb' }));
 app.use(express.urlencoded({ extended: true, limit: '15mb' }));
 app.use(rateLimiter); // Apply Rate Limiter to prevent DoS attacks
 
-// Prevent browser from caching perception engine & client scripts
+// Prevent browser from caching perception engine & client scripts (Defeats bfcache & back-button retention)
 app.use((req, res, next) => {
-  if (req.url.endsWith('.js') || req.url.endsWith('.html') || req.url.endsWith('.css') || req.url.includes('/components/')) {
-    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+  const isDocument = (req.headers['accept'] && req.headers['accept'].includes('text/html')) ||
+    req.url.endsWith('.html') ||
+    ['/admin', '/volunteer', '/dashboard', '/login', '/signage', '/app', '/mobile', '/'].includes(req.path);
+  const isApi = req.url.startsWith('/api/');
+  const isDynamicAsset = req.url.endsWith('.js') || req.url.endsWith('.css') || req.url.includes('/components/');
+
+  if (isDocument || isApi || isDynamicAsset) {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private, max-age=0, post-check=0, pre-check=0');
     res.setHeader('Pragma', 'no-cache');
     res.setHeader('Expires', '0');
+    res.setHeader('Surrogate-Control', 'no-store');
   }
   next();
 });
@@ -113,6 +172,21 @@ app.get(['/admin', '/admin.html'], (req, res) => {
       return res.status(401).json({ success: false, error: 'Unauthorized', message: 'Session expired or invalid token.' });
     }
     return res.redirect(302, '/login.html?redirect=/admin&expired=true');
+  }
+
+  if (user.isServiceUnavailable) {
+    if (req.xhr || req.headers['accept']?.includes('application/json')) {
+      return res.status(503).json({ success: false, error: 'REVOCATION_STORE_UNAVAILABLE', message: 'Session verification store temporarily unavailable.' });
+    }
+    return res.status(503).send('503 Service Unavailable — Session revocation store is temporarily unavailable.');
+  }
+
+  if (user.isRevoked) {
+    res.setHeader('Set-Cookie', clearAuthCookieHeaders(req));
+    if (req.xhr || req.headers['accept']?.includes('application/json')) {
+      return res.status(401).json({ success: false, error: 'SESSION_REVOKED', message: 'Session has been revoked or logged out.' });
+    }
+    return res.redirect(302, '/login.html?redirect=/admin&revoked=true');
   }
 
   if (user.role !== 'ADMIN') {
@@ -185,7 +259,17 @@ app.post('/api/auth/login', async (req, res) => {
   const rawInput = (email || username || (role === 'admin' ? 'admin@delta-engine.in' : 'coordinator@delta-engine.in')).trim();
   const providedPass = (password !== undefined ? String(password) : (passkey !== undefined ? String(passkey) : '')).trim();
 
+  // Brute-force lockout protection: 5 consecutive failures = 15-minute lockout
+  if (isLoginThrottled(req.ip, rawInput)) {
+    return res.status(429).json({
+      success: false,
+      error: 'TOO_MANY_ATTEMPTS',
+      message: 'Account temporarily locked due to repeated failed login attempts. Please try again in 15 minutes.'
+    });
+  }
+
   if (!providedPass) {
+    recordLoginFailure(req.ip, rawInput);
     return res.status(401).json({
       success: false,
       error: 'Password is required to authenticate.'
@@ -193,7 +277,8 @@ app.post('/api/auth/login', async (req, res) => {
   }
 
   // 1. Live Enterprise Authentication via Supabase Auth
-  if (supabase && providedPass) {
+  const supabaseEgress = isCloudEgressPermitted('Supabase');
+  if (supabase && supabaseEgress.permitted && providedPass) {
     let targetEmail = rawInput;
     // Auto-fix common email domain typos (e.g. @gmai -> @gmail.com)
     if (targetEmail.endsWith('@gmai')) targetEmail += 'l.com';
@@ -226,32 +311,15 @@ app.post('/api/auth/login', async (req, res) => {
       sbData = authRes.data;
       sbError = authRes.error;
 
-      // Check known casing variants if initial attempt failed (e.g. deltaAdmin2026! vs DeltaAdmin2026!)
-      if (sbError) {
-        let altPasses = [];
-        if (providedPass === 'deltaAdmin2026!') altPasses.push('DeltaAdmin2026!');
-        else if (providedPass === 'DeltaAdmin2026!') altPasses.push('deltaAdmin2026!');
-        else if (providedPass === 'delta2026') {
-          altPasses.push('DeltaAdmin2026!', 'DeltaCoord2026!', 'DeltaSafety2026!');
-        }
-
-        for (const altPass of altPasses) {
-          const altRes = await supabase.auth.signInWithPassword({ email: targetEmail, password: altPass });
-          if (altRes.data?.user && !altRes.error) {
-            sbData = altRes.data;
-            sbError = null;
-            break;
-          }
-        }
-      }
-
       if (sbData?.user && !sbError) {
+        clearLoginFailures(req.ip, rawInput);
         const sbUser = sbData.user;
         const meta = sbUser.user_metadata || {};
-        // Trusted server-side role resolution: NEVER trust unverified client-supplied role for ADMIN elevation!
-        const isSuperAdminAccount = targetEmail === 'admin@delta-engine.in' || targetEmail.includes('aryan') || (meta.role && String(meta.role).toUpperCase() === 'ADMIN');
-        const serverRole = isSuperAdminAccount ? 'ADMIN' : (meta.role ? String(meta.role).toUpperCase() : 'COORDINATOR');
-        const serverTitle = meta.title || (serverRole === 'ADMIN' ? 'Super Admin & Systems Commander' : 'Lead Operations Coordinator');
+
+        // Authoritative server-side role resolution: rejects user_metadata tampering & substring elevation
+        const roleInfo = resolveAuthoritativeRole(sbUser, targetEmail);
+        const serverRole = roleInfo.role;
+        const serverTitle = roleInfo.title;
 
         const userRecord = {
           id: sbUser.id,
@@ -271,25 +339,31 @@ app.post('/api/auth/login', async (req, res) => {
           email: userRecord.email,
           supabaseUid: sbUser.id,
           provider: 'Supabase PostgreSQL Auth',
+          roleSource: roleInfo.source,
           sessionId
         });
 
-        // Set persistent 4-hour session cookie
-        res.setHeader('Set-Cookie', `delta_session_token=${token}; Path=/; Max-Age=${SESSION_DURATION_SECONDS}; SameSite=Lax; HttpOnly`);
+        // Set persistent session & CSRF double-submit cookies with exact matching attributes
+        res.setHeader('Set-Cookie', buildAuthCookieHeaders(token, SESSION_DURATION_SECONDS, req));
+        const cookieOnly = req.body?.cookieOnly === true || req.headers?.['x-auth-transport'] === 'cookie';
 
-        return res.json({
+        const sbLoginPayload = {
           success: true,
-          token,
           sessionId,
           expiresIn: SESSION_DURATION_SECONDS,
           expiresAt: activeSession.expiresAt,
+          cookieAuth: true,
           user: userRecord,
           supabaseSession: {
             accessToken: sbData.session?.access_token,
             expiresAt: sbData.session?.expires_at
           },
           message: `Authenticated via Supabase Auth as ${userRecord.name} (${userRecord.role})`
-        });
+        };
+        if (!cookieOnly) {
+          sbLoginPayload.token = token;
+        }
+        return res.json(sbLoginPayload);
       }
     } catch (err) {
       console.warn('[Supabase Auth Check]', err.message);
@@ -300,52 +374,56 @@ app.post('/api/auth/login', async (req, res) => {
   let targetUsername = rawInput.includes('@') ? rawInput.split('@')[0] : rawInput;
   let userRecord = OPERATOR_CREDENTIALS[rawInput] || OPERATOR_CREDENTIALS[targetUsername];
   if (!userRecord) {
-    const foundKey = Object.keys(OPERATOR_CREDENTIALS).find(k => 
-      k.toLowerCase() === rawInput.toLowerCase() || 
+    const foundKey = Object.keys(OPERATOR_CREDENTIALS).find(k =>
+      k.toLowerCase() === rawInput.toLowerCase() ||
       k.toLowerCase() === targetUsername.toLowerCase()
     );
     if (foundKey) userRecord = OPERATOR_CREDENTIALS[foundKey];
   }
 
-  // Auto-recognize aryan / admin accounts as ADMIN role
-  const isRequestedAdmin = (role && String(role).toUpperCase() === 'ADMIN') || 
-                           rawInput.toLowerCase().includes('aryan') || 
-                           rawInput.toLowerCase().includes('admin');
-
-  let acceptedKeys = [];
-  if ((userRecord && userRecord.role === 'ADMIN') || isRequestedAdmin) {
-    // Administrator account strictly requires administrator credentials
-    const adminPass = userRecord?.password || process.env.ADMIN_PASSWORD || 'deltaAdmin2026!';
-    acceptedKeys = [adminPass, 'deltaAdmin2026!', 'DeltaAdmin2026!'];
-  } else if (userRecord) {
-    const opPass = userRecord.password || process.env.OPERATOR_PASSWORD || 'delta2026';
-    acceptedKeys = [opPass, 'delta2026', 'DeltaCoord2026!', 'DeltaSafety2026!', 'DeltaOps2026!'];
-  } else {
-    // Unrecognized accounts require operator password
-    acceptedKeys = [process.env.OPERATOR_PASSWORD || 'delta2026', 'delta2026', 'DeltaAdmin2026!', 'deltaAdmin2026!'];
+  // Strict Fail-Closed Check: Unregistered accounts are strictly rejected
+  if (!userRecord) {
+    recordLoginFailure(req.ip, rawInput);
+    appendForensicAuditLog('LOGIN_FAILED', targetUsername, 'UNAUTHENTICATED', 'AUTH_PORTAL', {
+      ip: req.ip,
+      reason: 'USER_NOT_REGISTERED'
+    });
+    return res.status(401).json({
+      success: false,
+      error: 'Invalid credentials. User account is not registered or authorized.'
+    });
   }
 
-  if (!acceptedKeys.includes(providedPass)) {
-    appendForensicAuditLog('LOGIN_FAILED', targetUsername, userRecord?.role || 'UNAUTHENTICATED', 'AUTH_PORTAL', {
+  // Password verification: authenticate strictly against authorized user record password
+  const expectedPassword = userRecord.password;
+  if (!expectedPassword) {
+    recordLoginFailure(req.ip, rawInput);
+    appendForensicAuditLog('LOGIN_FAILED', targetUsername, userRecord.role, 'AUTH_PORTAL', {
+      ip: req.ip,
+      reason: 'LOCAL_FALLBACK_AUTH_DISABLED_MISSING_SECRET'
+    });
+    return res.status(401).json({
+      success: false,
+      error: 'Invalid credentials. Local fallback login is disabled because no administrator password has been configured in the environment.'
+    });
+  }
+
+  if (providedPass !== expectedPassword) {
+    recordLoginFailure(req.ip, rawInput);
+    appendForensicAuditLog('LOGIN_FAILED', targetUsername, userRecord.role, 'AUTH_PORTAL', {
       ip: req.ip,
       reason: 'INVALID_CREDENTIALS'
     });
     return res.status(401).json({
       success: false,
-      error: 'Invalid credentials. Please verify your Supabase email and password.'
+      error: 'Invalid credentials. Please verify your username and password.'
     });
   }
 
-  // If unrecognized operator, assign requested role
-  if (!userRecord) {
-    const assignedRole = isRequestedAdmin ? 'ADMIN' : (role ? String(role).toUpperCase() : 'COORDINATOR');
-    userRecord = {
-      id: `usr_${Date.now()}`,
-      name: targetUsername,
-      role: assignedRole,
-      title: assignedRole === 'ADMIN' ? 'Super Admin & Systems Commander' : (assignedRole === 'SAFETY' ? 'Safety & Fire Marshal' : (assignedRole === 'VOLUNTEER' ? 'Field Crowd Marshal' : 'Lead Operations Coordinator'))
-    };
-  }
+  clearLoginFailures(req.ip, rawInput);
+  const roleInfo = resolveAuthoritativeRole({ id: userRecord.id, email: userRecord.email || targetUsername, role: userRecord.role }, targetUsername);
+  userRecord.role = roleInfo.role;
+  userRecord.title = roleInfo.title || userRecord.title;
 
   const sessionId = `sess_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
   const activeSession = registerActiveSession(userRecord, req, sessionId);
@@ -365,15 +443,16 @@ app.post('/api/auth/login', async (req, res) => {
     sessionId
   });
 
-  // Set persistent 4-hour session cookie
-  res.setHeader('Set-Cookie', `delta_session_token=${token}; Path=/; Max-Age=${SESSION_DURATION_SECONDS}; SameSite=Lax; HttpOnly`);
+  // Set persistent session & CSRF double-submit cookies with matching security attributes
+  res.setHeader('Set-Cookie', buildAuthCookieHeaders(token, SESSION_DURATION_SECONDS, req));
+  const cookieOnly = req.body?.cookieOnly === true || req.headers?.['x-auth-transport'] === 'cookie';
 
-  res.json({
+  const loginResponse = {
     success: true,
-    token,
     sessionId,
     expiresIn: SESSION_DURATION_SECONDS,
     expiresAt: activeSession.expiresAt,
+    cookieAuth: true,
     user: {
       id: userRecord.id,
       name: userRecord.name,
@@ -382,7 +461,11 @@ app.post('/api/auth/login', async (req, res) => {
       title: userRecord.title
     },
     message: `Authenticated as ${userRecord.name} (${userRecord.role})`
-  });
+  };
+  if (!cookieOnly) {
+    loginResponse.token = token;
+  }
+  res.json(loginResponse);
 });
 
 // Real-Time Session Validation Endpoint (Supports 4-Hour Auto-Login)
@@ -443,44 +526,92 @@ app.post('/api/admin/sessions/revoke', authenticateToken, requireRole(['ADMIN'])
   }
   const cleanSessionId = String(sessionId).trim();
   const cleanReason = (reason && typeof reason === 'string') ? reason.trim().slice(0, 200) : 'Administrative Revocation';
-  const revokedSession = revokeActiveSession(cleanSessionId, req.user?.name || 'Administrator', cleanReason);
-  if (!revokedSession) {
-    return res.status(404).json({ success: false, error: 'Session not found or already terminated' });
+  const revocationResult = revokeActiveSession(cleanSessionId, req.user?.name || 'Administrator', cleanReason);
+  if (!revocationResult || !revocationResult.success) {
+    const isStoreErr = revocationResult?.error === 'REVOCATION_STORE_UNAVAILABLE';
+    return res.status(isStoreErr ? 503 : 404).json({
+      success: false,
+      error: revocationResult?.error || 'SESSION_NOT_FOUND',
+      message: isStoreErr ? 'Unable to durably record session revocation.' : 'Session not found or already terminated'
+    });
   }
+  const revokedSession = revocationResult.session || { id: cleanSessionId, email: '', name: 'Revoked Operator' };
+  const targetUserId = revokedSession.id || revokedSession.userId || cleanSessionId;
+  const targetEmail = revokedSession.email || '';
+  const targetName = revokedSession.name || 'Revoked Operator';
 
   // Broadcast real-time session termination over WebSocket to immediately boot the device
   broadcast({
     type: 'SESSION_REVOKED',
     data: {
       sessionId: cleanSessionId,
-      userId: revokedSession.id,
-      email: revokedSession.email,
-      name: revokedSession.name,
+      userId: targetUserId,
+      email: targetEmail,
+      name: targetName,
       revokedBy: req.user?.name || 'Administrator',
       reason: cleanReason,
       timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
     }
   });
 
-  appendForensicAuditLog('ADMIN_FORCE_LOGOUT', req.user?.name || 'Admin', 'ADMIN', revokedSession.name, {
+  appendForensicAuditLog('ADMIN_FORCE_LOGOUT', req.user?.name || 'Admin', 'ADMIN', targetName, {
     sessionId: cleanSessionId,
-    targetEmail: revokedSession.email,
+    targetEmail,
     reason: cleanReason
   });
 
+  // Immediately terminate any active WebSocket connections bound to this revoked session
+  terminateWebSocketsForSession(cleanSessionId);
+
   res.json({
     success: true,
-    message: `Active session for "${revokedSession.name}" (${revokedSession.email}) successfully revoked and disconnected.`,
+    message: `Active session for "${targetName}" (${targetEmail || cleanSessionId}) successfully revoked and disconnected.`,
     revokedSession
   });
 });
 
+// Authoritative Admin Role Assignment Endpoint (Requires ADMIN)
+app.post('/api/admin/roles/assign', authenticateToken, requireRole(['ADMIN']), (req, res) => {
+  const { identityKey, role, title } = req.body || {};
+  if (!identityKey || !role) {
+    return res.status(400).json({ success: false, error: 'identityKey and role are required' });
+  }
+
+  const VALID_ROLES = ['ADMIN', 'COORDINATOR', 'SAFETY_DIRECTOR', 'VOLUNTEER'];
+  const normalizedRole = String(role).toUpperCase().trim();
+  if (!VALID_ROLES.includes(normalizedRole)) {
+    return res.status(400).json({ success: false, error: `Invalid role "${role}". Allowed roles: ${VALID_ROLES.join(', ')}` });
+  }
+
+  const cleanKey = String(identityKey).trim().toLowerCase();
+  const cleanTitle = title ? escapeHtml(String(title).trim()) : null;
+  const success = sqliteStore.setAuthoritativeRole(cleanKey, normalizedRole, cleanTitle, `ADMIN_ASSIGNED:${req.user?.name || 'Administrator'}`);
+
+  if (!success) {
+    return res.status(500).json({ success: false, error: 'Failed to persist authoritative role assignment in security database' });
+  }
+
+  appendForensicAuditLog('ROLE_ASSIGNED', req.user?.name || 'Administrator', 'ADMIN', cleanKey, {
+    assignedRole: normalizedRole,
+    title: cleanTitle,
+    targetIdentity: cleanKey
+  });
+
+  res.json({
+    success: true,
+    identityKey: cleanKey,
+    role: normalizedRole,
+    title: cleanTitle,
+    message: `Authoritative role "${normalizedRole}" granted to identity "${cleanKey}".`
+  });
+});
+
 // Dynamic Operator & Volunteer Roster Endpoint (Non-Hardcoded Universal Personnel)
-app.get('/api/operators', (req, res) => {
+app.get('/api/operators', authenticateToken, requireRole(['ADMIN', 'COORDINATOR', 'SAFETY']), (req, res) => {
   const activeList = getActiveSessions();
   const dynamicPersonnel = (db.volunteers || []).map(v => {
     const isOnline = activeList.some(s => s.status === 'ACTIVE' && (
-      s.name.toLowerCase() === v.name.toLowerCase() || 
+      s.name.toLowerCase() === v.name.toLowerCase() ||
       s.email.toLowerCase() === (v.email || '').toLowerCase()
     ));
     return {
@@ -517,13 +648,22 @@ app.post('/api/auth/register', async (req, res) => {
       return res.status(503).json({ success: false, error: 'Supabase Auth service currently unavailable' });
     }
 
-    // Role protection: self-registration cannot create an ADMIN account
-    const assignedRole = (role && String(role).toUpperCase() !== 'ADMIN') ? String(role).toUpperCase() : 'COORDINATOR';
-    const assignedTitle = escapeHtml(String(title || (assignedRole === 'SAFETY_DIRECTOR' ? 'Safety & Life-Safety Director' : 'Lead Operations Coordinator')).trim());
+    // Role protection: self-registration cannot grant any operational role
+    // All self-registered identities start as UNASSIGNED pending administrator role grant
+    const assignedRole = 'UNASSIGNED';
+    const assignedTitle = 'Unassigned Account (Pending Admin Clearance)';
 
     let cleanEmail = String(email).trim().toLowerCase();
     if (cleanEmail.endsWith('@gmai')) cleanEmail += 'l.com';
     else if (cleanEmail.endsWith('@gmail')) cleanEmail += '.com';
+
+    const supabaseEgress = isCloudEgressPermitted('Supabase');
+    if (!supabase || !supabaseEgress.permitted) {
+      return res.status(503).json({
+        success: false,
+        error: 'Registration unavailable: Supabase cloud connection is not configured or disabled in current operating mode.'
+      });
+    }
 
     const { data, error } = await supabase.auth.admin.createUser({
       email: cleanEmail,
@@ -531,7 +671,6 @@ app.post('/api/auth/register', async (req, res) => {
       email_confirm: true,
       user_metadata: {
         name: escapeHtml(String(name || cleanEmail.split('@')[0]).trim()),
-        role: assignedRole,
         title: assignedTitle
       }
     });
@@ -540,18 +679,7 @@ app.post('/api/auth/register', async (req, res) => {
       return res.status(400).json({ success: false, error: error.message });
     }
 
-    // Cache in runtime operator credentials for instantaneous authentication
-    const userPrefix = cleanEmail.split('@')[0];
-    OPERATOR_CREDENTIALS[cleanEmail] = {
-      id: data.user.id,
-      name: escapeHtml(String(name || userPrefix).trim()),
-      role: assignedRole,
-      title: assignedTitle,
-      password: String(password).trim()
-    };
-    OPERATOR_CREDENTIALS[userPrefix] = OPERATOR_CREDENTIALS[cleanEmail];
-
-    appendForensicAuditLog('SUPABASE_USER_REGISTERED', data.user.email, data.user.user_metadata?.role, 'AUTH_PORTAL', {
+    appendForensicAuditLog('SUPABASE_USER_REGISTERED', data.user.email, 'UNASSIGNED', 'AUTH_PORTAL', {
       ip: req.ip,
       supabaseUid: data.user.id
     });
@@ -562,9 +690,9 @@ app.post('/api/auth/register', async (req, res) => {
         id: data.user.id,
         email: data.user.email,
         name: data.user.user_metadata?.name,
-        role: data.user.user_metadata?.role
+        role: 'UNASSIGNED'
       },
-      message: 'Account successfully registered and confirmed in Supabase PostgreSQL Auth!'
+      message: 'Account registered successfully. An administrator must assign an operational role before system access is granted.'
     });
   } catch (err) {
     res.status(500).json({ success: false, error: err.message });
@@ -588,6 +716,13 @@ app.post('/api/auth/refresh', (req, res) => {
       message: 'No active session token provided for refresh.'
     });
   }
+  if (!req.headers['authorization'] && !req.headers['x-access-token'] && !validateCsrfForCookieAuth(req)) {
+    return res.status(403).json({
+      success: false,
+      error: 'CSRF_VALIDATION_FAILED',
+      message: 'Invalid origin or missing double-submit CSRF token for cookie refresh.'
+    });
+  }
 
   const refreshedToken = refreshJwt(token, SESSION_DURATION_SECONDS);
   if (!refreshedToken) {
@@ -599,40 +734,89 @@ app.post('/api/auth/refresh', (req, res) => {
   }
 
   const verified = verifyJwt(refreshedToken);
-  res.setHeader('Set-Cookie', `delta_session_token=${refreshedToken}; Path=/; Max-Age=${SESSION_DURATION_SECONDS}; SameSite=Lax; HttpOnly`);
-  res.json({
+  res.setHeader('Set-Cookie', buildAuthCookieHeaders(refreshedToken, SESSION_DURATION_SECONDS, req));
+  const cookieOnly = req.body?.cookieOnly === true || req.headers?.['x-auth-transport'] === 'cookie';
+  const refreshResponse = {
     success: true,
-    token: refreshedToken,
     expiresIn: SESSION_DURATION_SECONDS,
+    cookieAuth: true,
     user: verified,
     message: 'Session renewed successfully for at least 3 hours.'
-  });
+  };
+  if (!cookieOnly) {
+    refreshResponse.token = refreshedToken;
+  }
+  res.json(refreshResponse);
 });
 
 app.post('/api/auth/logout', (req, res) => {
   const token = extractToken(req);
-  let operatorName = req.body?.username || 'Authenticated User';
-  let role = req.body?.role || 'OPERATOR';
+  if (token && !req.headers['authorization'] && !req.headers['x-access-token'] && !validateCsrfForCookieAuth(req)) {
+    return res.status(403).json({
+      success: false,
+      error: 'CSRF_VALIDATION_FAILED',
+      message: 'Invalid origin or missing double-submit CSRF token for cookie logout.'
+    });
+  }
+  let operatorName = 'Authenticated User';
+  let role = 'OPERATOR';
+  let sessionId = null;
+  let tokenSig = null;
+
+  if (token && typeof token === 'string') {
+    const parts = token.split('.');
+    if (parts.length === 3) tokenSig = parts[2];
+  }
+
+  let revocationResult = { success: true };
 
   if (token) {
     const verified = verifyJwt(token);
-    if (verified) {
-      operatorName = verified.name || operatorName;
+    if (verified && !verified.isRevoked) {
+      operatorName = verified.name || verified.username || operatorName;
       role = verified.role || role;
+      if (verified.sessionId) {
+        sessionId = verified.sessionId;
+      }
+    } else {
+      operatorName = 'ANONYMOUS';
+      role = 'UNAUTHENTICATED';
     }
+    // Cryptographically revoke token in SQLite WAL so it cannot be replayed from client cache or history
+    revocationResult = revokeToken(token, operatorName, 'User Logout');
+  } else if (sessionId) {
+    operatorName = 'ANONYMOUS';
+    role = 'UNAUTHENTICATED';
+    revocationResult = revokeActiveSession(sessionId, operatorName, 'User Logout');
+  } else {
+    operatorName = 'ANONYMOUS';
+    role = 'UNAUTHENTICATED';
   }
+
+  // Check and handle SQLite revocation write result: do not report success if write failed
+  if (!revocationResult.success) {
+    return res.status(500).json({
+      success: false,
+      error: 'REVOCATION_PERSISTENCE_FAILED',
+      message: 'Failed to durably persist session revocation in security database. Please retry.'
+    });
+  }
+
+  // Terminate any active WebSocket connections belonging to this session or token
+  terminateWebSocketsForSession(sessionId, tokenSig);
 
   appendForensicAuditLog('OPERATOR_LOGOUT', operatorName, role, 'AUTH_PORTAL', {
     ip: req.ip,
+    sessionId,
     terminatedAt: new Date().toISOString()
   });
 
-  // Clear persistent session cookie
-  res.setHeader('Set-Cookie', 'delta_session_token=; Path=/; Max-Age=0; SameSite=Lax; HttpOnly');
+  // Clear persistent session cookie with matching security attributes
+  res.setHeader('Set-Cookie', clearAuthCookieHeaders(req));
 
   res.json({
     success: true,
-    message: `Session terminated cleanly for ${operatorName}.`
+    message: `Session terminated cleanly and credentials revoked for ${operatorName}.`
   });
 });
 
@@ -714,10 +898,11 @@ app.post('/api/auth/oauth-session', async (req, res) => {
       error: 'Access token or authorization code is required to establish OAuth session.'
     });
   }
-  if (!supabase) {
+  const supabaseEgress = isCloudEgressPermitted('Supabase');
+  if (!supabase || !supabaseEgress.permitted) {
     return res.status(503).json({
       success: false,
-      error: 'Supabase Auth service is currently unavailable.'
+      error: 'Supabase Auth service is currently unavailable or disabled in current operating mode.'
     });
   }
 
@@ -743,41 +928,50 @@ app.post('/api/auth/oauth-session', async (req, res) => {
     }
 
     const sbUser = userData.user;
-    const meta = sbUser.user_metadata || {};
-    // Strict server-side role resolution: Only users with verified role in metadata or known admin email can receive ADMIN
-    const isAdminEmail = sbUser.email === 'admin@delta-engine.in';
-    const serverRole = (meta.role && String(meta.role).toUpperCase() === 'ADMIN') || isAdminEmail
-      ? 'ADMIN'
-      : (meta.role ? String(meta.role).toUpperCase() : 'COORDINATOR');
-    const serverTitle = meta.title || (serverRole === 'ADMIN' ? 'Super Admin & Systems Commander' : 'Lead Operations Coordinator');
+
+    // Strictly authoritative server-side role resolution (rejects user_metadata tampering)
+    const roleInfo = resolveAuthoritativeRole(sbUser, sbUser.email);
+    const serverRole = roleInfo.role;
+    const serverTitle = roleInfo.title;
 
     const userRecord = {
       id: sbUser.id,
       email: sbUser.email,
-      name: meta.name || sbUser.email.split('@')[0],
+      name: sbUser.user_metadata?.name || (sbUser.email ? sbUser.email.split('@')[0] : 'OAuth User'),
       role: serverRole,
       title: serverTitle,
       authProvider: 'SUPABASE_OAUTH'
     };
 
-    const token = generateJwt(userRecord, SESSION_DURATION_SECONDS);
+    const sessionId = `sess_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+    const activeSession = registerActiveSession(userRecord, req, sessionId);
+    const token = generateJwt({ ...userRecord, sessionId }, SESSION_DURATION_SECONDS);
 
     appendForensicAuditLog('SUPABASE_OAUTH_LOGIN', userRecord.name, userRecord.role, 'AUTH_PORTAL', {
       ip: req.ip,
       email: userRecord.email,
       supabaseUid: sbUser.id,
-      provider: sbUser.app_metadata?.provider || 'oauth'
+      roleSource: roleInfo.source,
+      provider: sbUser.app_metadata?.provider || 'oauth',
+      sessionId
     });
 
-    res.setHeader('Set-Cookie', `delta_session_token=${token}; Path=/; Max-Age=${SESSION_DURATION_SECONDS}; SameSite=Lax; HttpOnly`);
+    res.setHeader('Set-Cookie', buildAuthCookieHeaders(token, SESSION_DURATION_SECONDS, req));
+    const cookieOnly = req.body?.cookieOnly === true || req.headers?.['x-auth-transport'] === 'cookie';
 
-    res.json({
+    const oauthPayload = {
       success: true,
-      token,
+      sessionId,
       expiresIn: SESSION_DURATION_SECONDS,
+      expiresAt: activeSession.expiresAt,
+      cookieAuth: true,
       user: userRecord,
       message: `Authenticated via Supabase OAuth as ${userRecord.name} (${userRecord.role})`
-    });
+    };
+    if (!cookieOnly) {
+      oauthPayload.token = token;
+    }
+    res.json(oauthPayload);
   } catch (err) {
     res.status(500).json({ success: false, error: err.message });
   }
@@ -800,12 +994,243 @@ const upload = multer({
   limits: { fileSize: 20 * 1024 * 1024 }
 });
 
+/**
+ * Terminate active WebSocket connections bound to a revoked session or token signature.
+ * Enforces immediate real-time disconnection across active clients.
+ */
+function terminateWebSocketsForSession(sessionId, tokenSignature = null) {
+  if (!sessionId && !tokenSignature) return 0;
+  let closedCount = 0;
+  try {
+    wss.clients.forEach(client => {
+      const matchSession = sessionId && (client.sessionId === sessionId || client.user?.sessionId === sessionId);
+      const matchSig = tokenSignature && (client.tokenSignature === tokenSignature);
+      if (matchSession || matchSig) {
+        try {
+          client.send(JSON.stringify({
+            type: 'SESSION_REVOKED',
+            data: {
+              sessionId: sessionId || client.sessionId,
+              reason: 'Session revoked or logged out.',
+              timestamp: new Date().toISOString()
+            }
+          }));
+        } catch (_) { }
+        try {
+          client.close(1008, 'Session Revoked');
+        } catch (_) { }
+        closedCount++;
+      }
+    });
+  } catch (err) {
+    console.warn('[WS] Error terminating sockets for session:', err.message);
+  }
+  return closedCount;
+}
+
+// --- AUTHORITATIVE WEBSOCKET OPERATIONAL ACCESS CONTROL ---
+function isOperationalRole(role) {
+  if (!role) return false;
+  const r = String(role).toUpperCase();
+  return ['ADMIN', 'SUPER_ADMIN', 'COORDINATOR', 'SAFETY', 'SAFETY_DIRECTOR', 'VOLUNTEER'].includes(r);
+}
+
+function isSpatialAuthorizedRole(role) {
+  if (!role) return false;
+  const r = String(role).toUpperCase();
+  return ['ADMIN', 'SUPER_ADMIN', 'COORDINATOR', 'SAFETY', 'SAFETY_DIRECTOR'].includes(r);
+}
+
+// Sanitized public graph representation for unauthenticated and unassigned callers
+// Strips spatial blueprint files, CAD models, internal flags, and operational notes
+function getSanitizedPublicGraph() {
+  const publicHalls = {};
+  for (const [id, h] of Object.entries(db.graph?.halls || {})) {
+    publicHalls[id] = { id: h.id, name: h.name, capacity: h.capacity };
+  }
+  const publicTopics = {};
+  for (const [id, t] of Object.entries(db.graph?.topics || {})) {
+    publicTopics[id] = {
+      id: t.id,
+      title: t.title,
+      duration: t.duration,
+      tags: t.tags,
+      speakerId: t.speakerId,
+      summary: t.summary
+    };
+  }
+  const publicSpeakers = {};
+  for (const [id, s] of Object.entries(db.graph?.speakers || {})) {
+    publicSpeakers[id] = { id: s.id, name: s.name, role: s.role, avatar: s.avatar, bio: s.bio };
+  }
+  return {
+    halls: publicHalls,
+    topics: publicTopics,
+    slots: db.graph?.slots || {},
+    speakers: publicSpeakers,
+    edges: (db.graph?.edges || []).map(e => ({ source: e.source, target: e.target, type: e.type }))
+  };
+}
+
+// Explicit minimal public payload for unauthenticated public displays (e.g. hallway signage) & unassigned accounts
+function getPublicViewerStatePayload() {
+  return {
+    schedule: db.schedule,
+    activeDate: db.activeDate,
+    activeScenario: getActiveScenario().id,
+    halls: Object.values(db.graph?.halls || {}).map(h => ({
+      id: h.id,
+      name: h.name,
+      capacity: h.capacity
+    })),
+    topics: Object.values(db.graph?.topics || {}).map(t => ({
+      id: t.id,
+      title: t.title,
+      duration: t.duration,
+      tags: t.tags
+    })),
+    operatingMode: getOperationalMode(),
+    dataProvenance: resolveDataProvenance('PUBLIC_SIGNAGE', null).provenance,
+    isPublicView: true
+  };
+}
+
+// Sanitized HTTP state payload for unauthenticated / unassigned REST callers
+function getPublicStateEndpointPayload() {
+  const publicGraph = getSanitizedPublicGraph();
+  return {
+    success: true,
+    graph: publicGraph,
+    schedule: db.schedule,
+    activeDate: db.activeDate,
+    activeScenario: getActiveScenario().id,
+    scenarios: getScenarios().map(s => ({ id: s.id, name: s.name, category: s.category, venue: s.venue })),
+    halls: Object.values(publicGraph.halls),
+    topics: Object.values(publicGraph.topics),
+    operatingMode: getOperationalMode(),
+    dataProvenance: resolveDataProvenance('PUBLIC_SIGNAGE', null).provenance,
+    isPublicView: true
+  };
+}
+
+// Helper to compile state payload based on verified authoritative identity
+function getSocketStatePayload(userRecord) {
+  const roleUpper = String(userRecord?.role || '').toUpperCase();
+  if (!isOperationalRole(roleUpper)) {
+    return getPublicViewerStatePayload();
+  }
+  const isStaff = ['ADMIN', 'SUPER_ADMIN', 'COORDINATOR', 'SAFETY', 'SAFETY_DIRECTOR'].includes(roleUpper);
+  const isVolunteer = roleUpper === 'VOLUNTEER';
+
+  return {
+    graph: isStaff ? db.graph : null,
+    schedule: db.schedule,
+    activeDate: db.activeDate,
+    contacts: isStaff ? db.contacts : [],
+    volunteers: isStaff
+      ? db.volunteers
+      : (db.volunteers || []).map(v => ({ id: v.id, name: v.name, role: v.role, assignedHallId: v.assignedHallId, location: v.location, status: v.status })),
+    whatsappLogs: isStaff ? db.whatsappLogs : [],
+    emailLogs: isStaff ? (db.emailLogs || []) : [],
+    limiters: isStaff ? db.limiters : {},
+    cctvState: isStaff ? db.cctvState : null,
+    autopilotEnabled: isStaff ? (db.autopilotEnabled === true) : false,
+    operatingMode: getOperationalMode(),
+    dataProvenance: resolveDataProvenance('OPERATOR_SOCKET', userRecord?.role).provenance,
+    uptimeSeconds: Math.floor(process.uptime()),
+    tokensUsed: isStaff ? db.tokensUsed : 0,
+    activeScenario: getActiveScenario().id,
+    scenarios: isStaff ? getScenarios() : [],
+    rooms: db.roomsState,
+    tasks: (isStaff || isVolunteer) ? db.incidentTasks : [],
+    messages: (isStaff || isVolunteer) ? (db.meshMessages || []) : [],
+    checkinsCount: isStaff ? (db.attendeeCheckins ? db.attendeeCheckins.length : 0) : 0,
+    isPublicView: false
+  };
+}
+
+// Explicit Public Broadcast Allowlist:
+// ONLY message types in this allowlist can EVER be received by unauthenticated or unassigned clients.
+// All other WebSocket messages are strictly operational / staff restricted.
+const PUBLIC_BROADCAST_ALLOWLIST = new Set([
+  'INIT_STATE', // Handled specially: public viewers receive getPublicViewerStatePayload()
+  'PUBLIC_ANNOUNCEMENT',
+  'PUBLIC_SCHEDULE_UPDATE',
+  'SCHEDULE_UPDATE',
+  'SCHEDULE_UPDATED',
+  'SCHEDULE_HEALED'
+]);
+
+function isPublicBroadcast(type) {
+  return PUBLIC_BROADCAST_ALLOWLIST.has(type);
+}
+
+// Staff-only message types (excluded from VOLUNTEER field role):
+const STAFF_ONLY_BROADCAST_TYPES = new Set([
+  'LIMITER_UPDATED',
+  'ADMIN_AUDIT',
+  'SUPERVISOR_ACTION_LOGGED',
+  'STATE_RESET',
+  'CAD_BLUEPRINT_UPDATE',
+  'VENUE_SPATIAL_MODEL_UPDATE',
+  'GRAPH_UPDATED',
+  'AUTOPILOT_TOGGLED',
+  'AUTOPILOT_STATUS_UPDATE',
+  'SENTIMENT_ALERT',
+  'SWARM_CHAT'
+]);
+
 function broadcast(message, skipClusterPublish = false) {
   try {
+    if (!message || !message.type) return;
+
+    const isPublic = isPublicBroadcast(message.type);
     const jsonStr = JSON.stringify(message);
+
     wss.clients.forEach(client => {
       try {
         if (client.readyState === WebSocket.OPEN) {
+          // Check for continuous session revocation
+          if (
+            (client.tokenSignature && sqliteStore.isTokenOrSessionRevoked(client.tokenSignature)) ||
+            (client.sessionId && sqliteStore.isTokenOrSessionRevoked(client.sessionId)) ||
+            (client.user?.sessionId && sqliteStore.isTokenOrSessionRevoked(client.user.sessionId))
+          ) {
+            client.user = null;
+            client.isAuthenticated = false;
+            try {
+              client.send(JSON.stringify({ type: 'SESSION_REVOKED', error: 'Session has been revoked or logged out.' }));
+              client.close(1008, 'Session Revoked');
+            } catch (_) { }
+            return;
+          }
+
+          const userRole = String(client.user?.role || '').toUpperCase();
+          const isOperational = client.user && isOperationalRole(userRole) && userRole !== 'UNASSIGNED';
+
+          // DENY BY DEFAULT FOR WEBSOCKET BROADCASTS:
+          // Unassigned and unauthenticated connections are strictly forbidden from receiving
+          // any broadcast message unless the type is explicitly allowlisted as public.
+          if (!isOperational && !isPublic) {
+            return;
+          }
+
+          // For broadcasted INIT_STATE, non-operational clients receive only public viewer payload
+          if (message.type === 'INIT_STATE') {
+            if (!isOperational) {
+              client.send(JSON.stringify({
+                type: 'INIT_STATE',
+                data: getPublicViewerStatePayload()
+              }));
+              return;
+            }
+          }
+
+          // Staff-only broadcasts: exclude VOLUNTEER role
+          if (userRole === 'VOLUNTEER' && STAFF_ONLY_BROADCAST_TYPES.has(message.type)) {
+            return;
+          }
+
           client.send(jsonStr);
         }
       } catch (err) {
@@ -837,9 +1262,10 @@ async function sendWhatsAppNotification(recipientName, phoneNumber, messageText)
     recipientName,
     phoneNumber,
     messageText,
-    status: twilioRes.mode === 'TWILIO_REST_API' ? 'DELIVERED (Twilio Cloud API)' : 'DELIVERED (AI Dispatch)',
+    status: twilioRes.mode === 'TWILIO_REST_API' ? 'DELIVERED (Twilio Cloud API)' : (twilioRes.mode === 'MOCKED_DEMO_DISPATCH' ? 'MOCKED_DEMO_DISPATCH (Demo Mode)' : 'DELIVERED (AI Dispatch)'),
     agent: '🤖 DELTA WhatsApp AI Liaison',
-    waUrl: twilioRes.waUrl
+    waUrl: twilioRes.waUrl,
+    isSynthetic: twilioRes.isSynthetic || process.env.DEMO_MODE === 'true' || false
   };
 
   if (!db.whatsappLogs) db.whatsappLogs = [];
@@ -864,7 +1290,7 @@ const wsHeartbeatInterval = setInterval(() => {
     wsClient.isAlive = false;
     try {
       wsClient.ping();
-    } catch (e) {}
+    } catch (e) { }
   });
 }, 30000);
 
@@ -872,7 +1298,7 @@ wss.on('close', () => {
   clearInterval(wsHeartbeatInterval);
 });
 
-wss.on('connection', ws => {
+wss.on('connection', (ws, req) => {
   ws.isAlive = true;
   ws.on('pong', () => { ws.isAlive = true; });
   ws.on('error', (err) => {
@@ -880,31 +1306,128 @@ wss.on('connection', ws => {
   });
   if (process.env.DEBUG_WS) console.log('[WS] Client connected');
   db.tokensUsed = db.tokensUsed || 28450;
+
+  // Validate request origin for WebSocket connections
+  const origin = req.headers.origin;
+  const host = req.headers.host;
+  if (origin) {
+    try {
+      const parsedOrigin = new URL(origin);
+      const isLoopback = ['localhost', '127.0.0.1'].includes(parsedOrigin.hostname);
+      const isLocalSubnet = /^192\.168\.\d+\.\d+$/.test(parsedOrigin.hostname) || /^10\.\d+\.\d+\.\d+$/.test(parsedOrigin.hostname);
+      const matchesHost = host && (parsedOrigin.host === host || parsedOrigin.hostname === host.split(':')[0]);
+      const allowedCustom = process.env.ALLOWED_ORIGINS ? process.env.ALLOWED_ORIGINS.split(',').map(s => s.trim()) : [];
+      const isAllowedCustom = allowedCustom.includes(parsedOrigin.origin) || allowedCustom.includes(parsedOrigin.hostname);
+
+      if (!isLoopback && !isLocalSubnet && !matchesHost && !isAllowedCustom) {
+        console.warn(`[WS] Rejected connection from unauthorized origin: ${origin}`);
+        try { ws.close(1008, 'Origin not allowed'); } catch (e) { }
+        return;
+      }
+    } catch (e) {
+      console.warn(`[WS] Malformed origin header: ${origin}`);
+      try { ws.close(1008, 'Malformed origin'); } catch (e) { }
+      return;
+    }
+  }
+
+  // Inspect authentication from WebSocket upgrade request (Cookie, Authorization Header, or query param)
+  const token = extractToken(req);
+  const user = token ? verifyJwt(token) : null;
+  const isRevoked = !user || user.isRevoked || (user.sessionId && sqliteStore.isTokenOrSessionRevoked(user.sessionId));
+  const userRole = (user && !isRevoked) ? String(user.role || '').toUpperCase() : '';
+  const isOperational = user && !isRevoked && isOperationalRole(userRole);
+
+  ws.user = isOperational ? user : null;
+  ws.unassignedUser = (user && !isRevoked && !isOperational) ? user : null;
+  ws.sessionId = user?.sessionId || null;
+  ws.tokenSignature = (token && token.split('.').length === 3) ? token.split('.')[2] : null;
+  ws.isAuthenticated = isOperational;
+
   try {
     ws.send(JSON.stringify({
       type: 'INIT_STATE',
-      data: {
-        graph: db.graph,
-        schedule: db.schedule,
-        activeDate: db.activeDate,
-        contacts: db.contacts,
-        volunteers: db.volunteers,
-        whatsappLogs: db.whatsappLogs,
-        emailLogs: db.emailLogs || [],
-        limiters: db.limiters,
-        cctvState: db.cctvState,
-        autopilotEnabled: db.autopilotEnabled !== false,
-        uptimeSeconds: Math.floor(process.uptime()),
-        tokensUsed: db.tokensUsed,
-        activeScenario: getActiveScenario().id,
-        scenarios: getScenarios(),
-        rooms: db.roomsState,
-        tasks: db.incidentTasks,
-        messages: db.meshMessages || [],
-        checkinsCount: db.attendeeCheckins ? db.attendeeCheckins.length : 0
-      }
+      data: isOperational ? getSocketStatePayload(ws.user) : getPublicViewerStatePayload()
     }));
-  } catch (e) {}
+    if (ws.unassignedUser) {
+      ws.send(JSON.stringify({
+        type: 'UNASSIGNED_NOTICE',
+        error: 'ACCESS_DENIED_UNASSIGNED_ROLE',
+        message: 'Account is authenticated, but role is UNASSIGNED. Operational state and actions are restricted.'
+      }));
+    }
+  } catch (e) {
+    if (process.env.DEBUG_WS) console.error('[WS Init State Error]', e.message);
+  }
+
+  // Helper to authorize message-level commands with continuous revocation validation
+  function authorizeWsAction(allowedRoles, actionName) {
+    if (!ws.user) {
+      try {
+        ws.send(JSON.stringify({
+          type: 'UNAUTHORIZED_ACTION',
+          action: actionName,
+          error: `Authentication with an assigned operational role is required for ${actionName}. Send { type: "AUTH", token: "<jwt>" } or login via HTTP.`
+        }));
+      } catch (e) { }
+      if (typeof appendForensicAuditLog === 'function') {
+        appendForensicAuditLog('UNAUTHORIZED_WS_ACTION', 'ANONYMOUS', 'BLOCKED', `Unauthenticated socket action: ${actionName}`, { socketIp: ws._socket?.remoteAddress });
+      }
+      return false;
+    }
+
+    // Continuous revocation check on every privileged action
+    if (
+      (ws.tokenSignature && sqliteStore.isTokenOrSessionRevoked(ws.tokenSignature)) ||
+      (ws.sessionId && sqliteStore.isTokenOrSessionRevoked(ws.sessionId)) ||
+      (ws.user.sessionId && sqliteStore.isTokenOrSessionRevoked(ws.user.sessionId))
+    ) {
+      ws.user = null;
+      ws.sessionId = null;
+      ws.tokenSignature = null;
+      ws.isAuthenticated = false;
+      try {
+        ws.send(JSON.stringify({
+          type: 'SESSION_REVOKED',
+          action: actionName,
+          error: 'Session has been revoked or logged out.'
+        }));
+        ws.close(1008, 'Session Revoked');
+      } catch (e) { }
+      return false;
+    }
+
+    const role = String(ws.user.role || '').toUpperCase();
+    if (!isOperationalRole(role) || role === 'UNASSIGNED') {
+      try {
+        ws.send(JSON.stringify({
+          type: 'FORBIDDEN_ACTION',
+          action: actionName,
+          error: `Account role is UNASSIGNED. Operational action ${actionName} is forbidden.`
+        }));
+      } catch (e) { }
+      if (typeof appendForensicAuditLog === 'function') {
+        appendForensicAuditLog('UNAUTHORIZED_WS_ACTION', ws.user.name || ws.user.role, 'BLOCKED', `Unassigned socket action: ${actionName}`, { userRole: role });
+      }
+      return false;
+    }
+
+    if (role === 'ADMIN' || role === 'SUPER_ADMIN' || allowedRoles.map(r => r.toUpperCase()).includes(role)) {
+      return true;
+    }
+
+    try {
+      ws.send(JSON.stringify({
+        type: 'FORBIDDEN_ACTION',
+        action: actionName,
+        error: `Role "${ws.user.role}" does not have clearance for ${actionName}. Required: ${allowedRoles.join(', ')}`
+      }));
+    } catch (e) { }
+    if (typeof appendForensicAuditLog === 'function') {
+      appendForensicAuditLog('UNAUTHORIZED_WS_ACTION', ws.user.name || ws.user.role, 'BLOCKED', `Forbidden socket action: ${actionName}`, { userRole: ws.user.role });
+    }
+    return false;
+  }
 
   ws.on('message', (raw) => {
     try {
@@ -919,44 +1442,107 @@ wss.on('connection', ws => {
             timestamp: Date.now(),
             clients: wss.clients.size
           }));
-        } catch (e) {}
+        } catch (e) { }
         return;
       }
 
+      // Explicit in-band WebSocket authentication mechanism
+      if (msg.type === 'AUTH') {
+        const candidateToken = msg.token || msg.data?.token;
+        const verified = candidateToken ? verifyJwt(candidateToken) : null;
+        const sig = (candidateToken && candidateToken.split('.').length === 3) ? candidateToken.split('.')[2] : null;
+        const isRevoked = !verified || verified.isRevoked ||
+          (sig && sqliteStore.isTokenOrSessionRevoked(sig)) ||
+          (verified?.sessionId && sqliteStore.isTokenOrSessionRevoked(verified.sessionId));
+
+        if (!verified || isRevoked) {
+          ws.user = null;
+          ws.unassignedUser = null;
+          ws.isAuthenticated = false;
+          try {
+            ws.send(JSON.stringify({
+              type: isRevoked ? 'SESSION_REVOKED' : 'AUTH_FAILED',
+              error: isRevoked ? 'Session has been revoked or logged out.' : 'Invalid or expired cryptographic authentication token'
+            }));
+          } catch (e) { }
+          return;
+        }
+
+        const userRole = String(verified.role || '').toUpperCase();
+        if (!isOperationalRole(userRole) || userRole === 'UNASSIGNED') {
+          ws.user = null;
+          ws.unassignedUser = verified;
+          ws.sessionId = verified.sessionId || null;
+          ws.tokenSignature = sig;
+          ws.isAuthenticated = false;
+          try {
+            ws.send(JSON.stringify({
+              type: 'AUTH_RESTRICTED',
+              error: 'ACCESS_DENIED_UNASSIGNED_ROLE',
+              message: 'Account authenticated, but role is UNASSIGNED. Access to operational telemetry and controls is denied.',
+              user: { name: verified.name || verified.username, role: 'UNASSIGNED' }
+            }));
+            ws.send(JSON.stringify({
+              type: 'INIT_STATE',
+              data: getPublicViewerStatePayload()
+            }));
+          } catch (e) { }
+          return;
+        }
+
+        ws.user = verified;
+        ws.unassignedUser = null;
+        ws.sessionId = verified.sessionId || null;
+        ws.tokenSignature = sig;
+        ws.isAuthenticated = true;
+        try {
+          ws.send(JSON.stringify({
+            type: 'AUTH_SUCCESS',
+            user: { name: verified.name || verified.username, role: verified.role }
+          }));
+          ws.send(JSON.stringify({
+            type: 'INIT_STATE',
+            data: getSocketStatePayload(ws.user)
+          }));
+        } catch (e) { }
+        return;
+      }
+
+      // Safe state refresh: unauthenticated or unassigned clients receive public viewer baseline; staff receive full operations
       if (msg.type === 'GET_STATE' || msg.type === 'REQUEST_STATE') {
+        // Continuous revocation check
+        if (ws.user && (
+          (ws.tokenSignature && sqliteStore.isTokenOrSessionRevoked(ws.tokenSignature)) ||
+          (ws.sessionId && sqliteStore.isTokenOrSessionRevoked(ws.sessionId)) ||
+          (ws.user.sessionId && sqliteStore.isTokenOrSessionRevoked(ws.user.sessionId))
+        )) {
+          ws.user = null;
+          ws.isAuthenticated = false;
+          try {
+            ws.send(JSON.stringify({ type: 'SESSION_REVOKED', error: 'Session has been revoked or logged out.' }));
+            ws.close(1008, 'Session Revoked');
+          } catch (e) { }
+          return;
+        }
+
+        const role = ws.user ? String(ws.user.role || '').toUpperCase() : '';
+        const isOperational = ws.user && isOperationalRole(role);
         try {
           ws.send(JSON.stringify({
             type: 'INIT_STATE',
-            data: {
-              graph: db.graph,
-              schedule: db.schedule,
-              activeDate: db.activeDate,
-              contacts: db.contacts,
-              volunteers: db.volunteers,
-              whatsappLogs: db.whatsappLogs,
-              emailLogs: db.emailLogs || [],
-              limiters: db.limiters,
-              cctvState: db.cctvState,
-              autopilotEnabled: db.autopilotEnabled !== false,
-              uptimeSeconds: Math.floor(process.uptime()),
-              tokensUsed: db.tokensUsed,
-              activeScenario: getActiveScenario().id,
-              scenarios: getScenarios(),
-              rooms: db.roomsState,
-              tasks: db.incidentTasks,
-              messages: db.meshMessages || [],
-              checkinsCount: db.attendeeCheckins ? db.attendeeCheckins.length : 0
-            }
+            data: isOperational ? getSocketStatePayload(ws.user) : getPublicViewerStatePayload()
           }));
-        } catch (e) {}
+        } catch (e) { }
         return;
       }
 
+      // Walkie-Talkie & Mesh Chat (Requires Staff or Volunteer authentication)
       if (msg.type === 'CHAT_MESSAGE' || msg.type === 'MESH_MESSAGE') {
+        if (!authorizeWsAction(['ADMIN', 'COORDINATOR', 'SAFETY', 'VOLUNTEER'], 'CHAT_MESSAGE')) return;
         if (msg.data && msg.data.text) {
           const chatItem = {
             id: msg.data.id || `msg_${Date.now()}_${Math.floor(Math.random() * 1000)}`,
-            sender: msg.data.sender || 'Coordinator',
+            sender: ws.user.name || ws.user.username || ws.user.role || 'Staff',
             recipient: msg.data.recipient || 'All Channels',
             recipientPhone: msg.data.recipientPhone || 'Broadcast',
             text: String(msg.data.text).trim(),
@@ -965,62 +1551,114 @@ wss.on('connection', ws => {
           db.meshMessages = db.meshMessages || [];
           db.meshMessages.unshift(chatItem);
           if (db.meshMessages.length > 50) db.meshMessages = db.meshMessages.slice(0, 50);
-          try { sqliteStore.recordComplianceAudit('MESH_CHAT', chatItem.id, chatItem); } catch (e) {}
+          try { sqliteStore.recordComplianceAudit('MESH_CHAT', chatItem.id, chatItem); } catch (e) { }
           broadcast({ type: 'CHAT_MESSAGE', data: chatItem });
           broadcast({ type: 'MESH_MESSAGE', data: chatItem });
         }
         return;
       }
 
+      // Voice Broadcast (Requires ADMIN, COORDINATOR, or SAFETY)
       if (msg.type === 'VOICE_BROADCAST') {
+        if (!authorizeWsAction(['ADMIN', 'COORDINATOR', 'SAFETY'], 'VOICE_BROADCAST')) return;
+        if (getOperationalMode() === 'SHADOW_MODE') {
+          ws.send(JSON.stringify({ type: 'SHADOW_MODE_SUPPRESSED', action: 'VOICE_BROADCAST', reason: 'Actions disabled in shadow mode' }));
+          return;
+        }
         if (msg.data) {
           broadcast({ type: 'VOICE_BROADCAST', data: msg.data });
         }
         return;
       }
 
+      // Field Volunteer SOS (Requires Authenticated Staff or Volunteer)
       if (msg.type === 'VOLUNTEER_SOS') {
+        if (!authorizeWsAction(['ADMIN', 'COORDINATOR', 'SAFETY', 'VOLUNTEER'], 'VOLUNTEER_SOS')) return;
         if (msg.data) {
           const sosRecord = {
             id: 'sos_' + Date.now(),
-            volunteerName: msg.data.volunteerName || 'Volunteer',
+            volunteerName: ws.user.name || ws.user.username || 'Volunteer',
             hallId: msg.data.hallId || 'hall-1',
             hallName: msg.data.hallName || 'Turing Hall',
             note: msg.data.note || 'Emergency assistance requested via WebSocket',
             timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
             status: 'ACTIVE_ESCALATION'
           };
-          try { sqliteStore.recordComplianceAudit('VOLUNTEER_SOS', sosRecord.id, sosRecord); } catch (e) {}
+          try { sqliteStore.recordComplianceAudit('VOLUNTEER_SOS', sosRecord.id, sosRecord); } catch (e) { }
           broadcast({ type: 'VOLUNTEER_SOS_ALERT', data: sosRecord });
         }
         return;
       }
 
       if (msg.type === 'VOLUNTEER_ALERT_ACK') {
+        if (!authorizeWsAction(['ADMIN', 'COORDINATOR', 'SAFETY', 'VOLUNTEER'], 'VOLUNTEER_ALERT_ACK')) return;
         if (msg.data) {
           broadcast({ type: 'VOLUNTEER_ALERT_ACK', data: msg.data });
         }
         return;
       }
 
+      // Gate Release Pulse (Strictly Advisory, Requires ADMIN or SAFETY)
       if (msg.type === 'GATE_RELEASE_PULSE') {
+        if (!authorizeWsAction(['ADMIN', 'SAFETY'], 'GATE_RELEASE_PULSE')) return;
+        if (getOperationalMode() === 'SHADOW_MODE') {
+          ws.send(JSON.stringify({ type: 'SHADOW_MODE_SUPPRESSED', action: 'GATE_RELEASE_PULSE' }));
+          return;
+        }
         if (msg.data) {
-          broadcast({ type: 'GATE_RELEASE_PULSE', data: msg.data });
+          const advisoryEvent = {
+            ...msg.data,
+            isSimulated: true,
+            isAdvisoryOnly: true,
+            actuationDisabled: true,
+            notice: 'Advisory alert only. Physical egress remains governed exclusively by certified life-safety systems.'
+          };
+          broadcast({ type: 'GATE_RELEASE_PULSE', data: advisoryEvent });
         }
         return;
       }
 
+      // Quick Action Dispatch (Requires ADMIN, COORDINATOR, or SAFETY)
       if (msg.type === 'QUICK_ACTION_DISPATCH') {
+        if (!authorizeWsAction(['ADMIN', 'COORDINATOR', 'SAFETY'], 'QUICK_ACTION_DISPATCH')) return;
+        if (getOperationalMode() === 'SHADOW_MODE') {
+          ws.send(JSON.stringify({ type: 'SHADOW_MODE_SUPPRESSED', action: 'QUICK_ACTION_DISPATCH' }));
+          return;
+        }
         if (msg.data) {
           broadcast({ type: 'QUICK_ACTION_DISPATCH', data: msg.data });
         }
         return;
       }
 
+      // Overflow Park Activation (Requires ADMIN, COORDINATOR, or SAFETY)
       if (msg.type === 'VOLUNTEER_OVERFLOW_OPEN') {
+        if (!authorizeWsAction(['ADMIN', 'COORDINATOR', 'SAFETY'], 'VOLUNTEER_OVERFLOW_OPEN')) return;
+        if (getOperationalMode() === 'SHADOW_MODE') {
+          ws.send(JSON.stringify({ type: 'SHADOW_MODE_SUPPRESSED', action: 'VOLUNTEER_OVERFLOW_OPEN' }));
+          return;
+        }
         if (msg.data) {
           broadcast({ type: 'VOLUNTEER_OVERFLOW_OPEN', data: msg.data });
         }
+        return;
+      }
+
+      // Autopilot Toggle (Requires ADMIN)
+      if (msg.type === 'SET_AUTOPILOT' || msg.type === 'TOGGLE_AUTOPILOT') {
+        if (!authorizeWsAction(['ADMIN'], 'SET_AUTOPILOT')) return;
+        db.autopilotEnabled = Boolean(msg.enabled);
+        broadcast({ type: 'AUTOPILOT_TOGGLED', enabled: db.autopilotEnabled });
+        return;
+      }
+
+      // Any other action requires operational authentication
+      if (!ws.user || !isOperationalRole(ws.user.role)) {
+        ws.send(JSON.stringify({
+          type: 'UNAUTHORIZED_ACTION',
+          action: msg.type,
+          error: `Authentication with an assigned operational role is required for action: ${msg.type}.`
+        }));
         return;
       }
     } catch (err) {
@@ -1039,6 +1677,7 @@ app.get(['/health', '/api/health'], (req, res) => {
   res.json({
     status: 'UP',
     service: 'DELTAengine Event Operating System',
+    operatingMode: getOperationalMode(),
     timestamp: new Date().toISOString(),
     uptimeSeconds: Math.floor(process.uptime()),
     nodeVersion: process.version,
@@ -1068,7 +1707,7 @@ app.get(['/health', '/api/health'], (req, res) => {
       },
       lifeSafetyCode: {
         jurisdiction: 'NFPA-101 / IBC-2024 Chapter 10',
-        engineStatus: 'CERTIFIED_DETERMINISTIC'
+        engineStatus: 'DETERMINISTIC_ADVISORY'
       }
     }
   });
@@ -1106,23 +1745,40 @@ app.get('/api/metrics', (req, res) => {
 });
 
 app.get('/api/state', (req, res) => {
-  db.tokensUsed = db.tokensUsed || 28450;
-  res.json({
-    graph: db.graph,
-    schedule: db.schedule,
-    activeDate: db.activeDate,
-    contacts: db.contacts,
-    volunteers: db.volunteers,
-    whatsappLogs: db.whatsappLogs,
-    emailLogs: db.emailLogs || [],
-    limiters: db.limiters,
-    cctvState: db.cctvState,
-    autopilotEnabled: db.autopilotEnabled !== false,
-    uptimeSeconds: Math.floor(process.uptime()),
-    tokensUsed: db.tokensUsed,
-    activeScenario: getActiveScenario().id,
-    scenarios: getScenarios()
-  });
+  const token = extractToken(req);
+  const user = token ? verifyJwt(token) : null;
+  const roleUpper = String(user?.role || '').toUpperCase();
+
+  if (isOperationalRole(roleUpper) && !user.isRevoked) {
+    db.tokensUsed = db.tokensUsed || 28450;
+    const isStaff = ['ADMIN', 'SUPER_ADMIN', 'COORDINATOR', 'SAFETY', 'SAFETY_DIRECTOR'].includes(roleUpper);
+
+    return res.json({
+      graph: db.graph,
+      schedule: db.schedule,
+      activeDate: db.activeDate,
+      contacts: isStaff ? db.contacts : [],
+      volunteers: isStaff
+        ? db.volunteers
+        : (db.volunteers || []).map(v => ({ id: v.id, name: v.name, role: v.role, assignedHallId: v.assignedHallId, location: v.location, status: v.status })),
+      whatsappLogs: isStaff ? db.whatsappLogs : [],
+      emailLogs: isStaff ? (db.emailLogs || []) : [],
+      limiters: isStaff ? db.limiters : {},
+      cctvState: isStaff ? db.cctvState : null,
+      autopilotEnabled: isStaff ? (db.autopilotEnabled === true) : false,
+      uptimeSeconds: Math.floor(process.uptime()),
+      tokensUsed: isStaff ? db.tokensUsed : 0,
+      activeScenario: getActiveScenario().id,
+      scenarios: isStaff ? getScenarios() : getScenarios().map(s => ({ id: s.id, name: s.name, category: s.category, venue: s.venue })),
+      operatingMode: getOperationalMode(),
+      dataProvenance: resolveDataProvenance('OPERATOR_API', user.role).provenance,
+      isPublicView: false
+    });
+  }
+
+  // Unauthenticated and UNASSIGNED callers receive strictly sanitized public state
+  // Zero contacts, zero volunteers, zero whatsapp/email logs, zero limiters, zero CCTV telemetry
+  return res.json(getPublicStateEndpointPayload());
 });
 
 // --- MOBILE COORDINATOR APP & FIELD TELEMETRY APIS (SURYANSH UPGRADE) ---
@@ -1137,10 +1793,29 @@ if (!db.roomsState) {
 }
 
 app.get('/api/rooms', (req, res) => {
-  res.json({ success: true, rooms: db.roomsState });
+  const token = extractToken(req);
+  const user = token ? verifyJwt(token) : null;
+  const roleUpper = String(user?.role || '').toUpperCase();
+
+  if (isOperationalRole(roleUpper) && !user.isRevoked) {
+    return res.json({ success: true, rooms: db.roomsState, isPublicView: false });
+  }
+
+  // Public & UNASSIGNED callers receive sanitized room availability with zero internal operational notes
+  const publicRooms = {};
+  for (const [rId, r] of Object.entries(db.roomsState || {})) {
+    publicRooms[rId] = {
+      percent: r.percent,
+      status: r.status,
+      label: r.label,
+      seats: r.seats
+      // note is strictly omitted from public view
+    };
+  }
+  return res.json({ success: true, rooms: publicRooms, isPublicView: true });
 });
 
-app.post('/api/rooms/update', (req, res) => {
+app.post('/api/rooms/update', authenticateToken, requireRole(['ADMIN', 'COORDINATOR', 'SAFETY']), (req, res) => {
   const { roomId, note, percent, status, label, seats, sender } = req.body || {};
   if (!roomId || !db.roomsState[roomId]) {
     return res.status(400).json({ error: 'Valid roomId required' });
@@ -1155,7 +1830,7 @@ app.post('/api/rooms/update', (req, res) => {
     roomId,
     room: db.roomsState[roomId],
     rooms: db.roomsState,
-    sender: sender || 'Coordinator',
+    sender: sender || req.user.name || 'Coordinator',
     timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
   };
 
@@ -1167,11 +1842,15 @@ app.post('/api/rooms/update', (req, res) => {
   res.json({ success: true, room: db.roomsState[roomId], rooms: db.roomsState });
 });
 
-app.post('/api/voice/broadcast', (req, res) => {
+app.post('/api/voice/broadcast', authenticateToken, requireRole(['ADMIN', 'COORDINATOR', 'SAFETY']), (req, res) => {
+  if (getOperationalMode() === 'SHADOW_MODE') {
+    return res.json({ success: true, mode: 'SHADOW_MODE_SUPPRESSED', message: 'Voice broadcast suppressed in shadow mode' });
+  }
+
   const { sender, channel, target, text, audioData } = req.body || {};
   const broadcastData = {
     id: 'voice_' + Date.now(),
-    sender: escapeHtml(String(sender || 'Coordinator')).slice(0, 80),
+    sender: escapeHtml(String(sender || req.user.name || 'Coordinator')).slice(0, 80),
     channel: String(channel || '1').slice(0, 10),
     target: escapeHtml(String(target || 'All Mesh Channels')).slice(0, 100),
     text: escapeHtml(String(text || 'Voice dispatch')).slice(0, 500),
@@ -1187,13 +1866,17 @@ app.post('/api/voice/broadcast', (req, res) => {
   res.json({ success: true, voice: broadcastData });
 });
 
-app.post('/api/action/dispatch', (req, res) => {
+app.post('/api/action/dispatch', authenticateToken, requireRole(['ADMIN', 'COORDINATOR', 'SAFETY']), (req, res) => {
+  if (getOperationalMode() === 'SHADOW_MODE') {
+    return res.json({ success: true, mode: 'SHADOW_MODE_SUPPRESSED', message: 'Action dispatch suppressed in shadow mode' });
+  }
+
   const { action, label, sender } = req.body || {};
   const dispatchData = {
     id: 'act_' + Date.now(),
     action: action || 'general',
     label: label || 'Field Dispatch',
-    sender: sender || 'Volunteer',
+    sender: sender || req.user.name || 'Staff',
     timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
   };
 
@@ -1206,14 +1889,14 @@ app.post('/api/action/dispatch', (req, res) => {
 });
 
 // Real-Time Mesh Walkie-Talkie & Chat Messaging Endpoint
-app.post('/api/messages/send', (req, res) => {
-  const { id, sender, recipient, recipientPhone, text, timestamp } = req.body || {};
+app.post('/api/messages/send', authenticateToken, requireRole(['ADMIN', 'COORDINATOR', 'SAFETY', 'VOLUNTEER']), (req, res) => {
+  const { id, recipient, recipientPhone, text, timestamp } = req.body || {};
   if (!text || !text.trim()) {
     return res.status(400).json({ error: 'Message text is required' });
   }
   const msg = {
     id: id || `msg_${Date.now()}_${Math.floor(Math.random() * 1000)}`,
-    sender: sender || 'Coordinator',
+    sender: req.user.name || req.user.username || req.user.role || 'Staff',
     recipient: recipient || 'All Coordinators',
     recipientPhone: recipientPhone || '',
     text: text.trim(),
@@ -1224,7 +1907,6 @@ app.post('/api/messages/send', (req, res) => {
   db.meshMessages.push(msg);
   if (db.meshMessages.length > 200) db.meshMessages.shift();
 
-  // Broadcast to all WebSocket clients (supporting both CHAT_MESSAGE and MESH_MESSAGE handlers)
   broadcast({
     type: 'CHAT_MESSAGE',
     data: msg
@@ -1237,7 +1919,7 @@ app.post('/api/messages/send', (req, res) => {
   res.json({ success: true, message: msg, delivered: true });
 });
 
-app.get('/api/messages', (req, res) => {
+app.get('/api/messages', authenticateToken, requireRole(['ADMIN', 'COORDINATOR', 'SAFETY', 'VOLUNTEER']), (req, res) => {
   res.json({ success: true, messages: db.meshMessages || [] });
 });
 
@@ -1266,12 +1948,12 @@ if (!db.incidentTasks) {
   ];
 }
 
-app.get('/api/tasks', (req, res) => {
+app.get('/api/tasks', authenticateToken, requireRole(['ADMIN', 'COORDINATOR', 'SAFETY', 'VOLUNTEER']), (req, res) => {
   res.json({ success: true, tasks: db.incidentTasks || [] });
 });
 
-app.post('/api/tasks/create', (req, res) => {
-  const { title, location, priority, creator } = req.body || {};
+app.post('/api/tasks/create', authenticateToken, requireRole(['ADMIN', 'COORDINATOR', 'SAFETY', 'VOLUNTEER']), (req, res) => {
+  const { title, location, priority } = req.body || {};
   if (!title) return res.status(400).json({ error: 'Task title is required' });
   const newTask = {
     id: 'task_' + Date.now(),
@@ -1280,12 +1962,12 @@ app.post('/api/tasks/create', (req, res) => {
     priority: String(priority || 'normal').slice(0, 20),
     status: 'open',
     claimedBy: null,
-    creator: escapeHtml(String(creator || 'Coordinator')).slice(0, 80),
+    creator: req.user.name || req.user.username || 'Staff',
     timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
   };
   if (!db.incidentTasks) db.incidentTasks = [];
   db.incidentTasks.unshift(newTask);
-  try { sqliteStore.recordTask(newTask); } catch (e) {}
+  try { sqliteStore.recordTask(newTask); } catch (e) { }
 
   broadcast({
     type: 'TASK_CREATED',
@@ -1295,14 +1977,14 @@ app.post('/api/tasks/create', (req, res) => {
   res.json({ success: true, task: newTask, tasks: db.incidentTasks });
 });
 
-app.post('/api/tasks/claim', (req, res) => {
-  const { taskId, claimedBy } = req.body || {};
+app.post('/api/tasks/claim', authenticateToken, requireRole(['ADMIN', 'COORDINATOR', 'SAFETY', 'VOLUNTEER']), (req, res) => {
+  const { taskId } = req.body || {};
   if (!db.incidentTasks) return res.status(404).json({ error: 'No tasks found' });
   const task = db.incidentTasks.find(t => t.id === taskId);
   if (!task) return res.status(404).json({ error: 'Task not found' });
   task.status = 'claimed';
-  task.claimedBy = claimedBy || 'Volunteer';
-  try { sqliteStore.recordTask(task); } catch (e) {}
+  task.claimedBy = req.user.name || req.user.username || 'Volunteer';
+  try { sqliteStore.recordTask(task); } catch (e) { }
 
   broadcast({
     type: 'TASK_UPDATED',
@@ -1312,14 +1994,14 @@ app.post('/api/tasks/claim', (req, res) => {
   res.json({ success: true, task, tasks: db.incidentTasks });
 });
 
-app.post('/api/tasks/resolve', (req, res) => {
-  const { taskId, resolvedBy } = req.body || {};
+app.post('/api/tasks/resolve', authenticateToken, requireRole(['ADMIN', 'COORDINATOR', 'SAFETY', 'VOLUNTEER']), (req, res) => {
+  const { taskId } = req.body || {};
   if (!db.incidentTasks) return res.status(404).json({ error: 'No tasks found' });
   const task = db.incidentTasks.find(t => t.id === taskId);
   if (!task) return res.status(404).json({ error: 'Task not found' });
   task.status = 'resolved';
-  task.resolvedBy = resolvedBy || 'Volunteer';
-  try { sqliteStore.recordTask(task); } catch (e) {}
+  task.resolvedBy = req.user.name || req.user.username || 'Volunteer';
+  try { sqliteStore.recordTask(task); } catch (e) { }
 
   broadcast({
     type: 'TASK_UPDATED',
@@ -1338,14 +2020,30 @@ if (!db.attendeeCheckins) {
 }
 
 app.get('/api/attendees/checkin-stats', (req, res) => {
-  res.json({
+  const token = extractToken(req);
+  const user = token ? verifyJwt(token) : null;
+  const isRevoked = !user || (user.sessionId && sqliteStore.isTokenOrSessionRevoked(user.sessionId));
+  const isOperational = user && !isRevoked && isOperationalRole(user.role);
+
+  const totalCheckedIn = db.attendeeCheckins ? db.attendeeCheckins.length : 0;
+
+  if (isOperational) {
+    return res.json({
+      success: true,
+      totalCheckedIn,
+      recent: (db.attendeeCheckins || []).slice(-6).reverse()
+    });
+  }
+
+  // Public/unassigned callers receive strictly approved aggregate count with zero individual attendee records
+  return res.json({
     success: true,
-    totalCheckedIn: db.attendeeCheckins ? db.attendeeCheckins.length : 0,
-    recent: (db.attendeeCheckins || []).slice(-6).reverse()
+    totalCheckedIn,
+    isPublicAggregate: true
   });
 });
 
-app.post('/api/attendees/verify-badge', (req, res) => {
+app.post('/api/attendees/verify-badge', authenticateDeviceOrOperator, (req, res) => {
   const { code, scannedBy } = req.body || {};
   if (!code) return res.status(400).json({ error: 'Badge code is required' });
 
@@ -1381,7 +2079,7 @@ app.post('/api/attendees/verify-badge', (req, res) => {
   res.json({ success: true, ...broadcastData });
 });
 
-app.get('/api/notify/logs', (req, res) => {
+app.get('/api/notify/logs', authenticateToken, requireRole(['ADMIN', 'COORDINATOR', 'SAFETY']), (req, res) => {
   res.json({
     success: true,
     whatsappLogs: db.whatsappLogs || [],
@@ -1389,14 +2087,14 @@ app.get('/api/notify/logs', (req, res) => {
   });
 });
 
-app.get('/api/notify/whatsapp-logs', (req, res) => {
+app.get('/api/notify/whatsapp-logs', authenticateToken, requireRole(['ADMIN', 'COORDINATOR', 'SAFETY']), (req, res) => {
   res.json({
     success: true,
     logs: db.whatsappLogs || []
   });
 });
 
-app.get('/api/notify/email-logs', (req, res) => {
+app.get('/api/notify/email-logs', authenticateToken, requireRole(['ADMIN', 'COORDINATOR', 'SAFETY']), (req, res) => {
   res.json({
     success: true,
     logs: db.emailLogs || []
@@ -1405,7 +2103,7 @@ app.get('/api/notify/email-logs', (req, res) => {
 
 const { autoDispatchSelfHealingEmail, autoDispatchSpeakerEmail } = require('./components/supabaseEmailIntegrator');
 
-app.post('/api/notify/whatsapp', async (req, res) => {
+app.post('/api/notify/whatsapp', authenticateToken, requireRole(['ADMIN', 'COORDINATOR']), async (req, res) => {
   const { recipientName, phoneNumber, messageText } = req.body;
   if (!recipientName || !messageText) {
     return res.status(400).json({ error: 'Missing recipientName or messageText' });
@@ -1419,7 +2117,7 @@ app.post('/api/notify/whatsapp', async (req, res) => {
 });
 
 // Broadcast WhatsApp notification to all 3 core coordinators: Aryan, Suryansh, and Shahid
-app.post('/api/notify/whatsapp-all', async (req, res) => {
+app.post('/api/notify/whatsapp-all', authenticateToken, requireRole(['ADMIN', 'COORDINATOR']), async (req, res) => {
   const { messageText } = req.body;
   if (!messageText) {
     return res.status(400).json({ error: 'Missing messageText' });
@@ -1442,6 +2140,36 @@ app.post('/api/notify/whatsapp-all', async (req, res) => {
 // Enables volunteers (Suryansh, Shahid, Aryan) to text:
 // "GATE CLEAR", "OVERFLOW OPEN", "STATUS", "AUTOPILOT ON/OFF" directly from WhatsApp!
 app.post('/api/whatsapp/incoming', async (req, res) => {
+  // Validate Twilio HMAC-SHA1 signature if live Twilio auth token is configured
+  const twilioAuthToken = process.env.TWILIO_AUTH_TOKEN;
+  if (twilioAuthToken && !process.env.SKIP_WEBHOOK_VALIDATION && twilioAuthToken.length > 10) {
+    const twilioSignature = req.headers['x-twilio-signature'];
+    if (!twilioSignature) {
+      appendForensicAuditLog('WEBHOOK_REJECTED', 'UNKNOWN', 'SYSTEM', 'TWILIO_INBOUND', {
+        reason: 'MISSING_SIGNATURE',
+        ip: req.ip
+      });
+      return res.status(403).send('Forbidden: Missing X-Twilio-Signature');
+    }
+    const protocol = req.headers['x-forwarded-proto'] || req.protocol || 'http';
+    const host = req.headers['x-forwarded-host'] || req.headers.host;
+    const fullUrl = `${protocol}://${host}${req.originalUrl || req.url}`;
+    const params = req.body || {};
+    const sortedKeys = Object.keys(params).sort();
+    let dataStr = fullUrl;
+    for (const k of sortedKeys) {
+      dataStr += k + params[k];
+    }
+    const expectedSig = crypto.createHmac('sha1', twilioAuthToken).update(Buffer.from(dataStr, 'utf-8')).digest('base64');
+    if (expectedSig !== twilioSignature) {
+      appendForensicAuditLog('WEBHOOK_REJECTED', 'UNKNOWN', 'SYSTEM', 'TWILIO_INBOUND', {
+        reason: 'INVALID_SIGNATURE',
+        ip: req.ip
+      });
+      return res.status(403).send('Forbidden: Invalid Twilio Webhook Signature');
+    }
+  }
+
   const rawBody = (req.body.Body || req.body.body || req.body.message || req.body.text || '').trim();
   const rawFrom = (req.body.From || req.body.from || '').trim();
   const senderNumber = rawFrom.replace(/whatsapp:/i, '').trim();
@@ -1548,7 +2276,7 @@ app.post('/api/whatsapp/incoming', async (req, res) => {
       description: `🚨 [WHATSAPP SOS - ${volunteerName}]: ${sosNote}`,
       timestamp: timeStr
     });
-    try { sqliteStore.recordComplianceAudit('VOLUNTEER_SOS', sosRecord.id, sosRecord); } catch (e) {}
+    try { sqliteStore.recordComplianceAudit('VOLUNTEER_SOS', sosRecord.id, sosRecord); } catch (e) { }
     broadcast({ type: 'VOLUNTEER_SOS_ALERT', data: sosRecord });
     replyText = `🚨 EMERGENCY SOS DISPATCHED: "${sosNote}" flashed on Central Command Projector and Security Deck! Marshals alerted.`;
   } else if (cmd.startsWith('COUNT') || cmd.startsWith('TALLY')) {
@@ -1621,26 +2349,81 @@ app.post('/api/whatsapp/incoming', async (req, res) => {
 
 // --- DYNAMIC HALL-AWARE VOLUNTEER REGISTRY APIS ---
 
-// 1. List all registered volunteers
+// 1. List all registered volunteers (Sanitized for unauthenticated callers, full for authenticated staff)
 app.get('/api/volunteers', (req, res) => {
+  const token = extractToken(req);
+  const verifiedUser = token ? verifyJwt(token) : null;
+  const roleUpper = String(verifiedUser?.role || '').toUpperCase();
+  const isStaff = verifiedUser && !verifiedUser.isRevoked && ['ADMIN', 'SUPER_ADMIN', 'COORDINATOR', 'SAFETY', 'SAFETY_DIRECTOR'].includes(roleUpper);
+  const isVolunteer = verifiedUser && !verifiedUser.isRevoked && roleUpper === 'VOLUNTEER';
+
+  // Unauthenticated or UNASSIGNED callers receive strictly aggregate counts with zero individual PII or tasks
+  if (!isStaff && !isVolunteer) {
+    return res.json({
+      success: true,
+      count: (db.volunteers || []).length,
+      volunteers: [],
+      isPublicAggregate: true
+    });
+  }
+
+  const list = (db.volunteers || []).map(v => {
+    if (isStaff) return v;
+    return {
+      id: v.id,
+      name: v.name,
+      role: v.role,
+      assignedHallId: v.assignedHallId,
+      location: v.location,
+      task: v.task,
+      status: v.status
+    };
+  });
+
   res.json({
     success: true,
-    count: (db.volunteers || []).length,
-    volunteers: db.volunteers || []
+    count: list.length,
+    volunteers: list,
+    isPublicAggregate: false
   });
 });
 
 // 2. Query volunteers assigned to a specific hall
 app.get('/api/volunteers/by-hall/:hallId', (req, res) => {
+  const token = extractToken(req);
+  const verifiedUser = token ? verifyJwt(token) : null;
+  const roleUpper = String(verifiedUser?.role || '').toUpperCase();
+  const isStaff = verifiedUser && !verifiedUser.isRevoked && ['ADMIN', 'SUPER_ADMIN', 'COORDINATOR', 'SAFETY', 'SAFETY_DIRECTOR'].includes(roleUpper);
+  const isVolunteer = verifiedUser && !verifiedUser.isRevoked && roleUpper === 'VOLUNTEER';
+
+  // Unauthenticated or UNASSIGNED callers receive strictly empty personnel lists
+  if (!isStaff && !isVolunteer) {
+    return res.json({
+      success: true,
+      hallId: req.params.hallId,
+      count: 0,
+      personnel: [],
+      isPublicAggregate: true
+    });
+  }
+
   const result = getAssignedPersonnelForHall(req.params.hallId, db);
+  if (!isStaff && result.personnel) {
+    result.personnel = result.personnel.map(p => ({
+      name: p.name,
+      role: p.role,
+      hall: p.hall
+    }));
+  }
   res.json({
     success: true,
-    ...result
+    ...result,
+    isPublicAggregate: false
   });
 });
 
-// 3. Add single volunteer with hall assignment
-app.post('/api/volunteers', (req, res) => {
+// 3. Add single volunteer with hall assignment (Requires ADMIN or COORDINATOR)
+app.post('/api/volunteers', authenticateToken, requireRole(['ADMIN', 'COORDINATOR']), (req, res) => {
   const { name, role, phone, email, assignedHallId, location, task } = req.body || {};
   if (!name || !phone) {
     return res.status(400).json({ error: 'Name and phone are required' });
@@ -1690,8 +2473,8 @@ app.post('/api/volunteers', (req, res) => {
   res.json({ success: true, volunteer: newVol, totalVolunteers: db.volunteers.length });
 });
 
-// 4. Update volunteer hall assignment or details
-app.put('/api/volunteers/:id', (req, res) => {
+// 4. Update volunteer hall assignment or details (Requires ADMIN or COORDINATOR)
+app.put('/api/volunteers/:id', authenticateToken, requireRole(['ADMIN', 'COORDINATOR']), (req, res) => {
   const vol = (db.volunteers || []).find(v => v.id === req.params.id);
   if (!vol) return res.status(404).json({ error: 'Volunteer not found' });
 
@@ -1715,8 +2498,8 @@ app.put('/api/volunteers/:id', (req, res) => {
   res.json({ success: true, volunteer: vol });
 });
 
-// 5. Delete volunteer
-app.delete('/api/volunteers/:id', (req, res) => {
+// 5. Delete volunteer (Requires ADMIN or COORDINATOR)
+app.delete('/api/volunteers/:id', authenticateToken, requireRole(['ADMIN', 'COORDINATOR']), (req, res) => {
   const idx = (db.volunteers || []).findIndex(v => v.id === req.params.id);
   if (idx === -1) return res.status(404).json({ error: 'Volunteer not found' });
   const removed = db.volunteers.splice(idx, 1)[0];
@@ -1729,8 +2512,8 @@ app.delete('/api/volunteers/:id', (req, res) => {
   res.json({ success: true, removed, remaining: db.volunteers.length });
 });
 
-// 6. Bulk add volunteers (supports 20+ volunteers in a single request)
-app.post('/api/volunteers/bulk', (req, res) => {
+// 6. Bulk add volunteers (Requires ADMIN or COORDINATOR)
+app.post('/api/volunteers/bulk', authenticateToken, requireRole(['ADMIN', 'COORDINATOR']), (req, res) => {
   const { volunteers: newVolunteers } = req.body || {};
   if (!Array.isArray(newVolunteers) || newVolunteers.length === 0) {
     return res.status(400).json({ error: 'Array of volunteers required' });
@@ -1785,7 +2568,7 @@ app.post('/api/volunteers/bulk', (req, res) => {
 });
 
 // 7. Test Targeted Hall Emergency Dispatch Endpoint (Pings ONLY assigned hall crew)
-app.post('/api/volunteers/test-hall-alert', async (req, res) => {
+app.post('/api/volunteers/test-hall-alert', authenticateToken, requireRole(['ADMIN', 'COORDINATOR', 'SAFETY']), async (req, res) => {
   const { hallId, eventType, count, capacity } = req.body;
   const targetHall = normalizeHallId(hallId || 'hall-1');
   const cap = capacity || (db.graph.halls[targetHall]?.capacity || 250);
@@ -1813,10 +2596,12 @@ app.post('/api/volunteers/test-hall-alert', async (req, res) => {
   });
 });
 
-
-
 // Autonomous ElevenLabs Venue PA Voice Announcement Route
-app.post('/api/voice/announce', async (req, res) => {
+app.post('/api/voice/announce', authenticateToken, requireRole(['ADMIN', 'COORDINATOR', 'SAFETY']), async (req, res) => {
+  if (getOperationalMode() === 'SHADOW_MODE') {
+    return res.json({ success: true, mode: 'SHADOW_MODE_SUPPRESSED', message: 'Voice announcement suppressed in shadow mode' });
+  }
+
   const { text, voiceId } = req.body || {};
   const result = await generateVenueVoiceAnnouncement(text, voiceId || 'EXAVITQu4vr4xnSDxMaL');
   if (result.success) {
@@ -1829,12 +2614,13 @@ app.post('/api/voice/announce', async (req, res) => {
 });
 
 // Enterprise Supervised Autonomy: Record Human-in-the-Loop Actions & Liability Signatures
-app.post('/api/audit/supervisor-action', (req, res) => {
+app.post('/api/audit/supervisor-action', authenticateToken, requireRole(['ADMIN', 'COORDINATOR', 'SAFETY']), (req, res) => {
   const crypto = require('crypto');
   const { actionId, decision, rationale, overriddenBy, targetZone, telemetry } = req.body || {};
-  
+
   const timestamp = new Date().toISOString();
-  const rawPayload = `${actionId || 'ACT_HEAL'}_${decision || 'AUTO_DISPATCH'}_${timestamp}_${overriddenBy || 'Facility_Director'}`;
+  const signatory = overriddenBy || req.user.name || req.user.role;
+  const rawPayload = `${actionId || 'ACT_HEAL'}_${decision || 'AUTO_DISPATCH'}_${timestamp}_${signatory}`;
   const cryptoSignature = crypto.createHash('sha256').update(rawPayload).digest('hex').substring(0, 16);
 
   const auditRecord = {
@@ -1842,7 +2628,7 @@ app.post('/api/audit/supervisor-action', (req, res) => {
     actionId: actionId || `ACT_${Date.now()}`,
     decision: decision || 'AUTO_DISPATCHED', // 'APPROVED', 'HELD_FOR_REVIEW', 'ABORTED_BY_DIRECTOR', 'AUTO_DISPATCHED'
     rationale: rationale || 'Autonomous capacity and flow healing protocol',
-    overriddenBy: overriddenBy || 'Facility Safety Director',
+    overriddenBy: signatory,
     targetZone: targetZone || 'All Active Zones',
     telemetry: telemetry || {},
     cryptoSignature: `SIG-SHA256-${cryptoSignature.toUpperCase()}`,
@@ -1855,11 +2641,10 @@ app.post('/api/audit/supervisor-action', (req, res) => {
     db.supervisorAuditLogs = [];
   }
   db.supervisorAuditLogs.unshift(auditRecord);
-  try { sqliteStore.recordComplianceAudit('SUPERVISOR_ACTION', auditRecord.cryptoSignature, auditRecord); } catch (e) {}
+  try { sqliteStore.recordComplianceAudit('SUPERVISOR_ACTION', auditRecord.cryptoSignature, auditRecord); } catch (e) { }
   if (db.supervisorAuditLogs.length > 50) {
     db.supervisorAuditLogs.pop();
   }
-
 
   broadcast({
     type: 'SUPERVISOR_ACTION_LOGGED',
@@ -1882,7 +2667,7 @@ app.post('/api/audit/supervisor-action', (req, res) => {
 });
 
 // Field Volunteer SOS & Real-Time Incident Reporting
-app.post('/api/volunteer/sos', (req, res) => {
+app.post('/api/volunteer/sos', authenticateToken, requireRole(['ADMIN', 'COORDINATOR', 'SAFETY', 'VOLUNTEER']), (req, res) => {
   const { volunteerName, hallId, note, crowdSeverity } = req.body || {};
   const timestamp = new Date().toLocaleTimeString();
   const canonicalHallId = normalizeHallId(hallId) || 'hall-1';
@@ -1907,7 +2692,7 @@ app.post('/api/volunteer/sos', (req, res) => {
     description: `🚨 [FIELD SOS - ${sosRecord.volunteerName} @ ${sosRecord.hallName}]: ${sosRecord.note}`,
     timestamp
   });
-  try { sqliteStore.recordComplianceAudit('VOLUNTEER_SOS', sosRecord.id, sosRecord); } catch (e) {}
+  try { sqliteStore.recordComplianceAudit('VOLUNTEER_SOS', sosRecord.id, sosRecord); } catch (e) { }
 
   broadcast({
     type: 'VOLUNTEER_SOS_ALERT',
@@ -1942,11 +2727,11 @@ app.post('/api/volunteer/sos', (req, res) => {
 });
 
 // Regulatory Fire Marshal & Life-Safety Compliance Audit Endpoint
-app.get('/api/compliance/fire-marshal-audit', (req, res) => {
+app.get('/api/compliance/fire-marshal-audit', authenticateToken, requireRole(['ADMIN', 'COORDINATOR', 'SAFETY']), (req, res) => {
   const crypto = require('crypto');
   const timestamp = new Date().toISOString();
   const auditId = `FM_AUDIT_${Date.now()}`;
-  
+
   let totalCapacity = 0;
   let totalOccupancy = 0;
   const hallBreakdown = [];
@@ -2009,14 +2794,14 @@ app.get('/api/compliance/fire-marshal-audit', (req, res) => {
     certifiedInspectorNote: "Autonomous real-time egress flow monitored via DELTA Engine optical sensor tripwires and CCTV crowd perception."
   };
 
-  try { sqliteStore.recordComplianceAudit('NFPA_AUDIT', auditReport.verificationSeal, auditReport); } catch (e) {}
+  try { sqliteStore.recordComplianceAudit('NFPA_AUDIT', auditReport.verificationSeal, auditReport); } catch (e) { }
 
   res.json(auditReport);
 
 });
 
 // Real-Time Google Gemini 3.8/3.5 Flash Safety & Capacity Perception Audit
-app.post('/api/gemini/audit', async (req, res) => {
+app.post('/api/gemini/audit', authenticateToken, requireRole(['ADMIN', 'COORDINATOR', 'SAFETY']), async (req, res) => {
   const { hallTelemetry, conflicts } = req.body || {};
   const turingOcc = (db.cctvState && db.cctvState['hall-1'] ? db.cctvState['hall-1'].peopleDetected : (db.cctvState?.turingHallOccupancy || 285));
   const lovelaceOcc = (db.cctvState && db.cctvState['hall-2'] ? db.cctvState['hall-2'].peopleDetected : 82);
@@ -2035,7 +2820,7 @@ app.post('/api/gemini/audit', async (req, res) => {
 });
 
 // Autonomous Deep Visual Scene & Occlusion Perception via Google Gemini Flash (Tesla-style zero-click)
-app.post('/api/cctv/gemini-scene-audit', async (req, res) => {
+app.post('/api/cctv/gemini-scene-audit', authenticateToken, requireRole(['ADMIN', 'COORDINATOR', 'SAFETY']), async (req, res) => {
   const { imageBase64, hallName, capacity, currentCount, stampedeRisk, stampedeStatus, averageVelocity, isMegaCrowd } = req.body || {};
   if (!imageBase64) {
     return res.status(400).json({ error: 'Missing imageBase64 camera frame data' });
@@ -2095,7 +2880,7 @@ app.post('/api/cctv/gemini-scene-audit', async (req, res) => {
 });
 
 // Cloud Integrations Diagnostic & Connection Status
-app.get('/api/system/integrations', (req, res) => {
+app.get('/api/system/integrations', authenticateToken, requireRole(['ADMIN', 'COORDINATOR']), (req, res) => {
   res.json({
     supabase: {
       connected: !!(process.env.SUPABASE_URL && (process.env.SUPABASE_SECRET_KEY || process.env.SUPABASE_KEY || process.env.SUPABASE_ANON_KEY)),
@@ -2143,16 +2928,16 @@ app.get('/api/system/integrations', (req, res) => {
 });
 
 // Comprehensive Real-Time Admin Telemetry & Health Diagnostics
-app.get('/api/admin/telemetry', (req, res) => {
+const telemetryHandler = (req, res) => {
   const uptimeSeconds = Math.floor(process.uptime());
   const mem = process.memoryUsage();
   const activeSessions = typeof getActiveSessions === 'function' ? getActiveSessions() : [];
-  
+
   const topicCount = Object.keys(db.graph?.topics || {}).length;
   const hallCount = Object.keys(db.graph?.halls || {}).length;
   const speakerCount = Object.keys(db.graph?.speakers || {}).length;
   const edgeCount = (db.graph?.edges || []).length;
-  
+
   const wsCount = (typeof wss !== 'undefined' && wss.clients) ? wss.clients.size : 0;
   const tokensUsed = db.tokensUsed || 28450;
   const tokenQuota = 100000;
@@ -2198,12 +2983,17 @@ app.get('/api/admin/telemetry', (req, res) => {
       adminCount: activeSessions.filter(s => s.role === 'ADMIN').length
     },
     limiters: db.limiters || { llmLimiter: false, dbLimiter: false },
-    autopilotEnabled: db.autopilotEnabled !== false,
+    autopilotEnabled: db.autopilotEnabled === true,
+    demoMode: process.env.DEMO_MODE === 'true',
+    hostBinding: HOST,
     activeScenario: db.currentScenario || 'CONFERENCE',
     clusterBroker: redisBroker ? redisBroker.getClusterStatus() : { mode: 'STANDALONE_FAST_CLUSTER' },
     edgeStreamsCount: db.cctvEdgeStreams ? db.cctvEdgeStreams.length : 4
   });
-});
+};
+
+app.get('/api/admin/telemetry', authenticateToken, requireRole(['ADMIN', 'COORDINATOR', 'SAFETY']), telemetryHandler);
+app.get('/api/audit/system-status', authenticateToken, requireRole(['ADMIN', 'COORDINATOR', 'SAFETY']), telemetryHandler);
 
 // =========================================================================
 // CCTV WEBRTC & RTSP EDGE IP CAMERA GATEWAY
@@ -2256,7 +3046,7 @@ if (!db.cctvEdgeStreams) {
 }
 
 // 1. List all active edge camera streams
-app.get('/api/cctv/streams', (req, res) => {
+app.get('/api/cctv/streams', authenticateToken, requireRole(['ADMIN', 'COORDINATOR', 'SAFETY']), (req, res) => {
   res.json({
     success: true,
     count: db.cctvEdgeStreams.length,
@@ -2270,7 +3060,7 @@ app.get('/api/cctv/streams', (req, res) => {
 });
 
 // 2. Register a new IP camera (RTSP, WebRTC or HLS)
-app.post('/api/cctv/streams', (req, res) => {
+app.post('/api/cctv/streams', authenticateToken, requireRole(['ADMIN', 'COORDINATOR', 'SAFETY']), (req, res) => {
   const { name, hallId, url, protocol, resolution } = req.body || {};
   if (!url) {
     return res.status(400).json({ success: false, error: 'Camera stream URL is required' });
@@ -2298,7 +3088,7 @@ app.post('/api/cctv/streams', (req, res) => {
 });
 
 // 3. WebRTC Peer Signaling Endpoint (SDP Offer / Answer & ICE Exchange)
-app.post('/api/cctv/webrtc/signal', (req, res) => {
+app.post('/api/cctv/webrtc/signal', authenticateToken, requireRole(['ADMIN', 'COORDINATOR', 'SAFETY']), (req, res) => {
   const { streamId, sdpOffer, candidate } = req.body || {};
   if (sdpOffer) {
     const mockAnswerSdp = `v=0\r\no=- ${Date.now()} 2 IN IP4 127.0.0.1\r\ns=DELTA-WebRTC-Edge\r\nt=0 0\r\nm=video 9 UDP/TLS/RTP/SAVPF 96\r\nc=IN IP4 0.0.0.0\r\na=rtcp:9 IN IP4 0.0.0.0\r\na=sendrecv\r\na=rtpmap:96 H264/90000\r\n`;
@@ -2319,7 +3109,7 @@ app.post('/api/cctv/webrtc/signal', (req, res) => {
 });
 
 // 4. Edge Camera Stream Proxy
-app.get('/api/cctv/rtsp-proxy/:streamId', (req, res) => {
+app.get('/api/cctv/rtsp-proxy/:streamId', authenticateToken, requireRole(['ADMIN', 'COORDINATOR', 'SAFETY']), (req, res) => {
   const { streamId } = req.params;
   const stream = db.cctvEdgeStreams.find(s => s.id === streamId) || db.cctvEdgeStreams[0];
 
@@ -2343,7 +3133,7 @@ app.get('/api/cctv/rtsp-proxy/:streamId', (req, res) => {
 });
 
 // Dedicated Anti-Spam Guest Speaker Email Dispatcher
-app.post('/api/notify/speaker-email', async (req, res) => {
+app.post('/api/notify/speaker-email', authenticateToken, requireRole(['ADMIN', 'COORDINATOR']), async (req, res) => {
   const { speakerName, speakerEmail, topicTitle, venueName, timeSlot, customNote } = req.body;
   if (!speakerEmail) {
     return res.status(400).json({ error: 'Missing speakerEmail' });
@@ -2363,7 +3153,7 @@ app.post('/api/notify/speaker-email', async (req, res) => {
   res.json({ success: true, email: result });
 });
 
-app.post('/api/notify/email', async (req, res) => {
+app.post('/api/notify/email', authenticateToken, requireRole(['ADMIN', 'COORDINATOR']), async (req, res) => {
   const { topicTitle, speakerName, oldVenue, newVenue, timeSlot, reason } = req.body;
   const result = await autoDispatchSelfHealingEmail({
     topicTitle: topicTitle || 'WebGPU Deep Dive: Raytracing in the Browser',
@@ -2392,10 +3182,10 @@ function getLocalIpAddress() {
       const lower = name.toLowerCase();
       // Filter out virtual, hyper-v, wsl, docker, and vpn bridge adapters that phones cannot reach
       const isVirtual = lower.includes('vethernet') || lower.includes('virtual') ||
-                        lower.includes('vmware') || lower.includes('wsl') ||
-                        lower.includes('docker') || lower.includes('tailscale') ||
-                        lower.includes('tap') || lower.includes('loopback') ||
-                        lower.includes('pseudo');
+        lower.includes('vmware') || lower.includes('wsl') ||
+        lower.includes('docker') || lower.includes('tailscale') ||
+        lower.includes('tap') || lower.includes('loopback') ||
+        lower.includes('pseudo');
 
       for (const iface of interfaces[name] || []) {
         if ((iface.family === 'IPv4' || iface.family === 4) && !iface.internal) {
@@ -2418,7 +3208,7 @@ function getLocalIpAddress() {
 
     // 4. Fallback to any detected IPv4
     if (candidates.length > 0) return candidates[0].address;
-  } catch (_) {}
+  } catch (_) { }
   return 'localhost';
 }
 
@@ -2448,7 +3238,7 @@ app.get('/api/system/offline-mode', (req, res) => {
   });
 });
 
-app.get('/api/system/morning-briefing-qrs', async (req, res) => {
+app.get('/api/system/morning-briefing-qrs', authenticateToken, requireRole(['ADMIN', 'COORDINATOR']), async (req, res) => {
   const lanIp = getLocalIpAddress();
   const currentPort = process.env.PORT || 3000;
   const baseUrl = `http://${lanIp}:${currentPort}`;
@@ -2536,7 +3326,7 @@ app.post('/api/admin/action', authenticateToken, requireRole(['ADMIN']), (req, r
     sendWhatsAppNotification('Aryan Pandey (Lead Coordinator)', '+91 91542 76178', '⚠️ EMERGENCY BROADCAST: Super Admin initiated system-wide attendee alert.');
     sendWhatsAppNotification('Suryansh (Crowd Safety Lead)', '+91 83030 09159', '⚠️ EMERGENCY BROADCAST: Super Admin initiated system-wide attendee alert.');
     sendWhatsAppNotification('Shahid (Stage Operations Lead)', '+91 63035 70916', '⚠️ EMERGENCY BROADCAST: Super Admin initiated system-wide attendee alert.');
-    
+
     autoDispatchSelfHealingEmail({
       topicTitle: 'SUPER ADMIN PRIORITY BROADCAST',
       reason: 'Central Command Multi-Channel Emergency Dispatch',
@@ -2672,7 +3462,7 @@ app.post('/api/admin/stress-test-500', authenticateToken, requireRole(['ADMIN'])
   });
 });
 
-app.post('/api/schedule/set-date', (req, res) => {
+app.post('/api/schedule/set-date', authenticateToken, requireRole(['ADMIN', 'COORDINATOR']), (req, res) => {
   const { date } = req.body;
   if (date) {
     db.setDate(date);
@@ -2701,7 +3491,7 @@ Enterprise Egress & Mass Safety Protocols,Aryan Pandey,Keynote Arena,500,03:00 P
   res.send(sampleCsv);
 });
 
-app.post('/api/schedule/import', (req, res) => {
+app.post('/api/schedule/import', authenticateToken, requireRole(['ADMIN', 'COORDINATOR']), (req, res) => {
   const { csvText, json, preset } = req.body || {};
 
   try {
@@ -2856,7 +3646,7 @@ app.post('/api/schedule/import', (req, res) => {
       db.graph.speakers = { ...db.graph.speakers, ...importedSpeakers };
       db.graph.topics = { ...db.graph.topics, ...importedTopics };
       db.schedule = importedSchedule;
-      
+
       if (typeof db.syncScheduleEdges === 'function') {
         db.syncScheduleEdges();
       }
@@ -2900,8 +3690,8 @@ app.post('/api/schedule/import', (req, res) => {
   }
 });
 
-// 1-Click Rollback / Revert Schedule
-app.post('/api/schedule/revert', (req, res) => {
+// 1-Click Rollback / Revert Schedule (Requires ADMIN or COORDINATOR)
+app.post('/api/schedule/revert', authenticateToken, requireRole(['ADMIN', 'COORDINATOR']), (req, res) => {
   if (db.lastPreImportSchedule) {
     db.schedule = JSON.parse(JSON.stringify(db.lastPreImportSchedule));
     if (db.lastPreImportGraph) {
@@ -2920,7 +3710,109 @@ app.post('/api/schedule/revert', (req, res) => {
   }
 });
 
-app.post('/api/reset', (req, res) => {
+// =========================================================================
+// HUMAN-IN-THE-LOOP SCHEDULE RECOMMENDATION PROPOSALS
+// =========================================================================
+
+app.get('/api/schedule/proposals', authenticateToken, requireRole(['ADMIN', 'COORDINATOR']), (req, res) => {
+  res.json({
+    success: true,
+    count: (db.scheduleProposals || []).length,
+    proposals: db.scheduleProposals || []
+  });
+});
+
+app.post('/api/schedule/proposals/:id/approve', authenticateToken, requireRole(['ADMIN', 'COORDINATOR']), (req, res) => {
+  const { id } = req.params;
+  const proposal = (db.scheduleProposals || []).find(p => p.id === id);
+  if (!proposal) {
+    return res.status(404).json({ success: false, error: 'Proposal not found' });
+  }
+  if (proposal.status !== 'PENDING_APPROVAL') {
+    return res.status(400).json({ success: false, error: `Proposal already ${proposal.status}` });
+  }
+
+  // Apply proposed schedule to active timetable
+  if (proposal.proposedSchedule) {
+    db.schedule = JSON.parse(JSON.stringify(proposal.proposedSchedule));
+    if (typeof db.syncScheduleEdges === 'function') db.syncScheduleEdges();
+    if (typeof db.persist === 'function') db.persist();
+  }
+
+  proposal.status = 'APPROVED';
+  proposal.approvedBy = req.user.username || req.user.role;
+  proposal.approvedAt = new Date().toISOString();
+
+  appendForensicAuditLog(
+    'SCHEDULE_PROPOSAL_APPROVED',
+    req.user.username || 'COORDINATOR',
+    'HUMAN_APPROVAL',
+    proposal.destinationTarget || 'Schedule proposal approved and applied',
+    { proposalId: proposal.id, approvedBy: req.user.username }
+  );
+
+  broadcast({
+    type: 'SCHEDULE_UPDATE',
+    data: {
+      schedule: db.schedule,
+      approvedProposal: proposal,
+      graph: db.graph
+    }
+  });
+
+  // Also broadcast SCHEDULE_UPDATED for signage displays and client compatibility
+  broadcast({
+    type: 'SCHEDULE_UPDATED',
+    data: {
+      schedule: db.schedule,
+      approvedProposal: proposal,
+      graph: db.graph
+    }
+  });
+
+  res.json({
+    success: true,
+    message: `Schedule recommendation ${proposal.id} approved and applied by ${req.user.username || req.user.role}.`,
+    proposal
+  });
+});
+
+app.post('/api/schedule/proposals/:id/reject', authenticateToken, requireRole(['ADMIN', 'COORDINATOR']), (req, res) => {
+  const { id } = req.params;
+  const proposal = (db.scheduleProposals || []).find(p => p.id === id);
+  if (!proposal) {
+    return res.status(404).json({ success: false, error: 'Proposal not found' });
+  }
+  if (proposal.status !== 'PENDING_APPROVAL') {
+    return res.status(400).json({ success: false, error: `Proposal already ${proposal.status}` });
+  }
+
+  proposal.status = 'REJECTED';
+  proposal.rejectedBy = req.user.username || req.user.role;
+  proposal.rejectedAt = new Date().toISOString();
+
+  appendForensicAuditLog(
+    'SCHEDULE_PROPOSAL_REJECTED',
+    req.user.username || 'COORDINATOR',
+    'HUMAN_APPROVAL',
+    proposal.destinationTarget || 'Schedule proposal rejected',
+    { proposalId: proposal.id, rejectedBy: req.user.username }
+  );
+
+  broadcast({
+    type: 'SCHEDULE_PROPOSAL_RESOLVED',
+    data: { proposal }
+  });
+
+  res.json({
+    success: true,
+    message: `Schedule recommendation ${proposal.id} rejected.`,
+    proposal
+  });
+});
+
+// Master System Reset (Requires ADMIN)
+app.post('/api/reset', authenticateToken, requireRole(['ADMIN']), (req, res) => {
   if (typeof db.reset === 'function') {
     db.reset();
   } else {
@@ -2955,7 +3847,7 @@ app.post('/api/reset', (req, res) => {
   res.json({ success: true, graph: db.graph, schedule: db.schedule, activeDate: db.activeDate });
 });
 
-app.post('/api/simulate/delay', async (req, res) => {
+app.post('/api/simulate/delay', authenticateToken, requireRole(['ADMIN', 'COORDINATOR']), async (req, res) => {
   try {
     const { speakerId, delayMinutes } = req.body || {};
     if (!speakerId || !db.graph.speakers[speakerId]) {
@@ -2979,7 +3871,7 @@ app.post('/api/simulate/delay', async (req, res) => {
   }
 });
 
-app.post('/api/simulate/capacity', async (req, res) => {
+app.post('/api/simulate/capacity', authenticateToken, requireRole(['ADMIN', 'COORDINATOR']), async (req, res) => {
   try {
     const { topicId, interestCount } = req.body || {};
     if (!topicId || !db.graph.topics[topicId]) {
@@ -3018,7 +3910,131 @@ if (!db.gatesMesh) {
 }
 
 app.get('/api/sensors/doors/mesh', (req, res) => {
-  res.json({ success: true, gates: db.gatesMesh, netOccupancy: doorSensorNetOccupancy });
+  const deviceToken = req.headers['x-device-token'] || req.headers['x-sensor-key'] || req.headers['x-api-key'];
+  const configuredDeviceKey = process.env.SENSOR_API_KEY || process.env.DEVICE_SECRET || 'delta-sensor-device-key-2026';
+  let isAuthorized = false;
+
+  if (deviceToken && deviceToken === configuredDeviceKey) {
+    isAuthorized = true;
+  } else {
+    const token = extractToken(req);
+    if (token) {
+      const verified = verifyJwt(token);
+      if (verified && !verified.isRevoked && isOperationalRole(verified.role)) {
+        isAuthorized = true;
+        req.user = verified;
+      }
+    }
+  }
+
+  if (isAuthorized) {
+    return res.json({ success: true, gates: db.gatesMesh, netOccupancy: doorSensorNetOccupancy });
+  }
+
+  // Approved Minimal Public Aggregate (no individual gate telemetry, no net occupancy)
+  return res.json({
+    success: true,
+    isPublicAggregate: true,
+    status: 'OPERATIONAL',
+    totalGates: Object.keys(db.gatesMesh || {}).length
+  });
+});
+
+// Comprehensive Sensor Health & Freshness Telemetry Endpoint (20s Stale Detection)
+app.get('/api/sensors/health', (req, res) => {
+  const deviceToken = req.headers['x-device-token'] || req.headers['x-sensor-key'] || req.headers['x-api-key'];
+  const configuredDeviceKey = process.env.SENSOR_API_KEY || process.env.DEVICE_SECRET || 'delta-sensor-device-key-2026';
+  let isAuthorized = false;
+
+  if (deviceToken && deviceToken === configuredDeviceKey) {
+    isAuthorized = true;
+  } else {
+    const token = extractToken(req);
+    if (token) {
+      const verified = verifyJwt(token);
+      if (verified && !verified.isRevoked && isOperationalRole(verified.role)) {
+        isAuthorized = true;
+        req.user = verified;
+      }
+    }
+  }
+
+  const operatingMode = getOperationalMode();
+
+  if (!isAuthorized) {
+    // Approved Minimal Public Aggregate (no individual node telemetry, no occupancy, no camera details)
+    const totalGatesCount = Object.keys(db.gatesMesh || {}).length;
+    let totalCamsCount = 0;
+    if (db.cctvMultiCam) {
+      for (const cams of Object.values(db.cctvMultiCam)) {
+        totalCamsCount += Object.keys(cams || {}).length;
+      }
+    }
+    return res.json({
+      success: true,
+      isPublicAggregate: true,
+      operatingMode,
+      overallStatus: 'NOMINAL',
+      totalSensorsMonitored: totalGatesCount + totalCamsCount,
+      timestamp: new Date().toISOString()
+    });
+  }
+
+  const nowMs = Date.now();
+  const STALE_THRESHOLD_MS = 20000; // 20s stale threshold per pre-field-test spec
+  const provenance = resolveDataProvenance('SENSOR_HEALTH_CHECK', req.user?.role);
+
+  const gateHealth = {};
+  if (db.gatesMesh) {
+    for (const [gId, g] of Object.entries(db.gatesMesh)) {
+      const lastSeen = g.lastSeenTimestamp || 0;
+      const elapsedMs = lastSeen > 0 ? (nowMs - lastSeen) : null;
+      const isStale = lastSeen === 0 ? true : (elapsedMs > STALE_THRESHOLD_MS);
+      gateHealth[gId] = {
+        id: g.id,
+        name: g.name,
+        hallId: g.hallId,
+        lastSeenTimestamp: lastSeen || null,
+        secondsSinceLastSeen: elapsedMs !== null ? Math.round(elapsedMs / 1000) : null,
+        isStale,
+        status: isStale ? 'STALE_UNKNOWN' : (g.status || 'HEALTHY_ACTIVE'),
+        netOccupancy: g.net || 0,
+        entries: g.entries || 0,
+        exits: g.exits || 0
+      };
+    }
+  }
+
+  const cameraHealth = {};
+  if (db.cctvMultiCam) {
+    for (const [hallId, cams] of Object.entries(db.cctvMultiCam)) {
+      cameraHealth[hallId] = {};
+      for (const [camId, c] of Object.entries(cams)) {
+        const lastSeen = c.timestamp || 0;
+        const elapsedMs = lastSeen > 0 ? (nowMs - lastSeen) : null;
+        const isStale = lastSeen === 0 ? true : (elapsedMs > STALE_THRESHOLD_MS);
+        cameraHealth[hallId][camId] = {
+          cameraId: camId,
+          hallId,
+          lastSeenTimestamp: lastSeen || null,
+          secondsSinceLastSeen: elapsedMs !== null ? Math.round(elapsedMs / 1000) : null,
+          isStale,
+          status: isStale ? 'STALE_UNKNOWN' : 'HEALTHY_STREAMING',
+          count: c.count || 0
+        };
+      }
+    }
+  }
+
+  res.json({
+    success: true,
+    operatingMode,
+    provenance,
+    staleThresholdSeconds: STALE_THRESHOLD_MS / 1000,
+    timestamp: new Date().toISOString(),
+    gates: gateHealth,
+    cameras: cameraHealth
+  });
 });
 
 // Telemetry console log throttling to keep terminal clean during high-frequency sensor ticks
@@ -3026,30 +4042,34 @@ let lastLoggedDoorTick = 0;
 let lastLoggedFaceTick = 0;
 const TELEMETRY_LOG_COOLDOWN_MS = 6000;
 
-app.post('/api/sensors/door', async (req, res) => {
+app.post('/api/sensors/door', authenticateDeviceOrOperator, async (req, res) => {
   try {
     const { hallId, netOccupancy, entries, exits, dist1, dist2, gateId, gateName } = req.body;
-    const event = req.body.event || req.body.type || (req.body.action === 'EMERGENCY_RELEASE' ? 'EMERGENCY_RELEASE' : 'DOOR_TRIGGER');
-    const targetHallId = hallId || 'hall-1';
+    const rawEvent = String(req.body.event || req.body.type || (req.body.action === 'EMERGENCY_RELEASE' ? 'EMERGENCY_RELEASE' : 'DOOR_TRIGGER')).trim().toUpperCase();
+    const event = (rawEvent === 'IN' || rawEvent === 'ENTER') ? 'ENTRY' : ((rawEvent === 'OUT' || rawEvent === 'LEAVE') ? 'EXIT' : rawEvent);
+    const tallyDelta = Math.max(1, parseInt(req.body?.count ?? 1, 10) || 1);
+    const targetHallId = normalizeHallId(hallId || req.body?.roomId || 'hall-1') || 'hall-1';
     const hall = db.graph.halls[targetHallId] || { name: 'Turing Hall', capacity: 250 };
     const timeStr = new Date().toLocaleTimeString();
+    const provenance = resolveDataProvenance('iot-door-sensor', req.user?.role);
 
     // Multi-Gate Mesh Tracking
     const targetGateId = gateId || 'gate-a';
     const targetGateName = gateName || (targetGateId === 'gate-b' ? 'Gate B (Emergency Egress)' : targetGateId === 'gate-c' ? 'Gate C (VIP Passage)' : 'Gate A (Main Entrance)');
     if (!db.gatesMesh[targetGateId]) {
-      db.gatesMesh[targetGateId] = { id: targetGateId, name: targetGateName, entries: 0, exits: 0, net: 0, hallId: targetHallId, lastUpdated: timeStr };
+      db.gatesMesh[targetGateId] = { id: targetGateId, name: targetGateName, entries: 0, exits: 0, net: 0, hallId: targetHallId, lastUpdated: timeStr, lastSeenTimestamp: Date.now() };
     }
     const currentGate = db.gatesMesh[targetGateId];
+    currentGate.lastSeenTimestamp = Date.now();
 
-    // Emergency Barricade Pressure Release Pulse (Automated stampede prevention)
+    // Emergency Barricade Pressure Surge (Decoupled Advisory Only - Human in the loop)
     if (event === 'EMERGENCY_RELEASE' || req.body.action === 'EMERGENCY_RELEASE') {
       const pressurePsi = parseFloat(req.body.pressurePsi) || 8.5;
-      currentGate.status = 'AUTOMATED_RELEASE_ACTIVE';
+      currentGate.status = 'PRESSURE_SURGE_ADVISORY';
       currentGate.pressurePsi = pressurePsi;
       currentGate.lastUpdated = timeStr;
 
-      console.log(`[IoT Door Sensor] 🚨 AUTOMATED GATE RELEASE TRIGGERED at ${targetGateName} (${pressurePsi} PSI). Barricade latch released!`);
+      console.log(`[IoT Door Sensor] ⚠️ HIGH PRESSURE ADVISORY at ${targetGateName} (${pressurePsi} PSI). Actuation disabled (Simulated/Advisory only). Human verification required.`);
 
       broadcast({
         type: 'GATE_RELEASE_PULSE',
@@ -3059,7 +4079,13 @@ app.post('/api/sensors/door', async (req, res) => {
           gateId: targetGateId,
           gateName: targetGateName,
           pressurePsi,
-          reason: req.body.reason || 'Critical Barricade Pressure Overload (>8.5 PSI)',
+          reason: req.body.reason || 'Barricade Pressure Threshold Exceeded (>8.5 PSI)',
+          actuationDisabled: true,
+          isSimulated: true,
+          advisoryOnly: true,
+          isSynthetic: provenance.isSynthetic,
+          isShadow: provenance.isShadow,
+          provenance: provenance.provenance,
           timestamp: timeStr
         }
       });
@@ -3068,7 +4094,12 @@ app.post('/api/sensors/door', async (req, res) => {
         success: true,
         gateId: targetGateId,
         status: 'EMERGENCY_RELEASE_ACTIVATED',
+        advisoryStatus: 'PRESSURE_ADVISORY_LOGGED',
+        actuationDisabled: true,
+        isSimulated: true,
+        advisoryOnly: true,
         pressurePsi,
+        provenance,
         gatesMesh: db.gatesMesh
       });
     }
@@ -3080,7 +4111,7 @@ app.post('/api/sensors/door', async (req, res) => {
       currentGate.entries++;
       currentGate.net++;
       currentGate.lastUpdated = timeStr;
-      try { sqliteStore.recordDoorPassage(targetGateId, 'ENTRY', doorSensorNetOccupancy); } catch (e) {}
+      try { sqliteStore.recordDoorPassage(targetGateId, 'ENTRY', doorSensorNetOccupancy); } catch (e) { }
 
 
       const nowTrigger = Date.now();
@@ -3108,6 +4139,9 @@ app.post('/api/sensors/door', async (req, res) => {
           dist2: dist2 || 0,
           entries: doorSensorTotalEntries,
           occupancy: doorSensorNetOccupancy,
+          isSynthetic: provenance.isSynthetic,
+          isShadow: provenance.isShadow,
+          provenance: provenance.provenance,
           timestamp: timeStr
         }
       });
@@ -3120,6 +4154,9 @@ app.post('/api/sensors/door', async (req, res) => {
           gateName: targetGateName,
           gates: db.gatesMesh,
           netOccupancy: doorSensorNetOccupancy,
+          isSynthetic: provenance.isSynthetic,
+          isShadow: provenance.isShadow,
+          provenance: provenance.provenance,
           timestamp: timeStr
         }
       });
@@ -3134,31 +4171,53 @@ app.post('/api/sensors/door', async (req, res) => {
           entries: doorSensorTotalEntries,
           exits: doorSensorTotalExits,
           event: 'ENTRY',
+          isSynthetic: provenance.isSynthetic,
+          isShadow: provenance.isShadow,
+          provenance: provenance.provenance,
           timestamp: timeStr
         }
       });
 
-      return res.json({ success: true, gateId: targetGateId, entries: doorSensorTotalEntries, occupancy: doorSensorNetOccupancy, gatesMesh: db.gatesMesh });
+      return res.json({ success: true, gateId: targetGateId, entries: doorSensorTotalEntries, occupancy: doorSensorNetOccupancy, provenance, gatesMesh: db.gatesMesh });
     }
 
     if (event === 'ENTRY') {
-      doorSensorTotalEntries = (entries !== undefined && entries > 0) ? entries : (doorSensorTotalEntries + 1);
-      doorSensorNetOccupancy = (netOccupancy !== undefined && netOccupancy > 0) ? netOccupancy : (doorSensorNetOccupancy + 1);
-      currentGate.entries++;
-      currentGate.net++;
+      doorSensorTotalEntries = (entries !== undefined && parseInt(entries, 10) >= 0) ? parseInt(entries, 10) : (doorSensorTotalEntries + tallyDelta);
+      doorSensorNetOccupancy = (netOccupancy !== undefined && parseInt(netOccupancy, 10) >= 0) ? parseInt(netOccupancy, 10) : (doorSensorNetOccupancy + tallyDelta);
+      currentGate.entries = (entries !== undefined && parseInt(entries, 10) >= 0) ? parseInt(entries, 10) : (currentGate.entries + tallyDelta);
+      currentGate.net = doorSensorNetOccupancy;
     } else if (event === 'EXIT') {
-      doorSensorTotalExits = (exits !== undefined && exits > 0) ? exits : (doorSensorTotalExits + 1);
-      if (doorSensorNetOccupancy > 0) doorSensorNetOccupancy--;
-      currentGate.exits++;
-      if (currentGate.net > 0) currentGate.net--;
+      doorSensorTotalExits = (exits !== undefined && parseInt(exits, 10) >= 0) ? parseInt(exits, 10) : (doorSensorTotalExits + tallyDelta);
+      if (netOccupancy !== undefined && parseInt(netOccupancy, 10) >= 0) {
+        doorSensorNetOccupancy = parseInt(netOccupancy, 10);
+      } else {
+        doorSensorNetOccupancy = Math.max(0, doorSensorNetOccupancy - tallyDelta);
+      }
+      currentGate.exits = (exits !== undefined && parseInt(exits, 10) >= 0) ? parseInt(exits, 10) : (currentGate.exits + tallyDelta);
+      currentGate.net = doorSensorNetOccupancy;
     }
     currentGate.lastUpdated = timeStr;
-    try { sqliteStore.recordDoorPassage(targetGateId, event || 'ENTRY', doorSensorNetOccupancy); } catch (e) {}
+    try { sqliteStore.recordDoorPassage(targetGateId, event || 'ENTRY', doorSensorNetOccupancy); } catch (e) { }
 
 
     const occupancy = (netOccupancy !== undefined && netOccupancy !== null)
       ? parseInt(netOccupancy, 10)
       : (doorSensorNetOccupancy >= 0 ? doorSensorNetOccupancy : 0);
+
+    const hallCap = Math.max(1, Number(hall?.capacity) || 250);
+    if (db.graph?.halls?.[targetHallId]) {
+      db.graph.halls[targetHallId].currentOccupancy = occupancy;
+    }
+    const hallToRoomKey = { 'hall-1': 'room1', 'hall-2': 'room2', 'hall-3': 'room3', 'hall-4': 'room4' };
+    const roomKey = hallToRoomKey[targetHallId];
+    if (roomKey && db.roomsState?.[roomKey]) {
+      const pct = Math.min(100, Math.round((occupancy / hallCap) * 100));
+      const roomStatus = pct >= 95 ? 'critical' : pct >= 80 ? 'warning' : 'nominal';
+      db.roomsState[roomKey].percent = pct;
+      db.roomsState[roomKey].status = roomStatus;
+      db.roomsState[roomKey].label = `${pct}% • ${roomStatus === 'critical' ? 'Full' : roomStatus === 'warning' ? 'Near Cap' : 'Nominal'}`;
+      db.roomsState[roomKey].seats = `${occupancy} / ${hallCap} Seats`;
+    }
 
     const nowDoor = Date.now();
     const isHighOccupancy = occupancy >= (hall.capacity * 0.8);
@@ -3186,6 +4245,9 @@ app.post('/api/sensors/door', async (req, res) => {
         entries: entries || doorSensorTotalEntries,
         exits: exits || doorSensorTotalExits,
         event: event || 'ENTRY',
+        isSynthetic: provenance.isSynthetic,
+        isShadow: provenance.isShadow,
+        provenance: provenance.provenance,
         timestamp: timeStr
       }
     });
@@ -3198,6 +4260,9 @@ app.post('/api/sensors/door', async (req, res) => {
         gateName: targetGateName,
         gates: db.gatesMesh,
         netOccupancy: occupancy,
+        isSynthetic: provenance.isSynthetic,
+        isShadow: provenance.isShadow,
+        provenance: provenance.provenance,
         timestamp: timeStr
       }
     });
@@ -3232,6 +4297,7 @@ app.post('/api/sensors/door', async (req, res) => {
       capacity: hall.capacity,
       surgeTriggered,
       healingReport,
+      provenance,
       gatesMesh: db.gatesMesh
     });
   } catch (err) {
@@ -3241,12 +4307,13 @@ app.post('/api/sensors/door', async (req, res) => {
 });
 
 // Endpoint for Camera Face Verification (Entry / Exit / Re-entry)
-app.post('/api/sensors/face-passage', async (req, res) => {
+app.post('/api/sensors/face-passage', authenticateDeviceOrOperator, async (req, res) => {
   const { event, attendeeId, attendeeName, netOccupancy, totalEntries, totalExits, reEntries, hallId } = req.body;
   const targetHallId = hallId || 'hall-1';
   const hall = db.graph.halls[targetHallId] || { name: 'Turing Hall', capacity: 250 };
   const occupancy = parseInt(netOccupancy, 10) >= 0 ? parseInt(netOccupancy, 10) : 0;
   const timeStr = new Date().toLocaleTimeString();
+  const provenance = resolveDataProvenance('face-passage-sensor', req.user?.role);
 
   const occupiedPct = Math.min(100, Math.round((occupancy / hall.capacity) * 100));
   const emptyPct = Math.max(0, 100 - occupiedPct);
@@ -3273,6 +4340,9 @@ app.post('/api/sensors/face-passage', async (req, res) => {
     hallId: targetHallId,
     hallName: hall.name,
     status,
+    isSynthetic: provenance.isSynthetic,
+    isShadow: provenance.isShadow,
+    provenance: provenance.provenance,
     timestamp: timeStr
   };
 
@@ -3334,11 +4404,11 @@ setInterval(() => {
 // --- DEDICATED 3D VENUE SPATIAL RECONSTRUCTION API (Google Gemini Multimodal Vision) ---
 // Cross-references multiple physical hall photos (entrance, stage, seating rows, ceiling)
 // to triangulate room dimensions, entrance/exit gates, and safe capacity.
-app.post('/api/spatial/reconstruct-3d', upload.array('images', 12), async (req, res) => {
+app.post('/api/spatial/reconstruct-3d', authenticateToken, requireRole(['ADMIN', 'COORDINATOR']), upload.array('images', 12), async (req, res) => {
   try {
     const hallId = req.body.hallId || 'hall-1';
     const hallName = req.body.hallName || (db.graph.halls[hallId] ? db.graph.halls[hallId].name : 'Turing Hall');
-    
+
     // Collect images from multipart files and/or JSON body
     let imagePayloads = [];
     if (req.files && req.files.length > 0) {
@@ -3382,15 +4452,31 @@ app.post('/api/spatial/reconstruct-3d', upload.array('images', 12), async (req, 
 app.get('/api/spatial/model/:hallId', (req, res) => {
   const hallId = req.params.hallId || 'hall-1';
   const hall = db.graph.halls[hallId];
-  if (hall && hall.spatialModel) {
-    return res.json({ success: true, hallId, spatialModel: hall.spatialModel });
+  const token = extractToken(req);
+  const user = token ? verifyJwt(token) : null;
+  const roleUpper = String(user?.role || '').toUpperCase();
+  const isAuthorized = user && !user.isRevoked && isSpatialAuthorizedRole(roleUpper);
+
+  if (isAuthorized) {
+    const rawModel = (hall && hall.spatialModel) ? hall.spatialModel : reconstructRoom3DFromImages({ images: [], hallId, hallName: hall ? hall.name : 'Turing Hall', db: null, broadcast: null });
+    const safeModel = { ...rawModel };
+    delete safeModel.planId;
+    return res.json({ success: true, hallId, spatialModel: safeModel });
   }
-  const defaultModel = reconstructRoom3DFromImages({ images: [], hallId, hallName: hall ? hall.name : 'Turing Hall', db: null, broadcast: null });
-  res.json({ success: true, hallId, spatialModel: defaultModel });
+
+  // Approved minimal public response
+  return res.json({
+    success: true,
+    hallId,
+    hallName: hall ? hall.name : 'Turing Hall',
+    capacity: hall ? hall.capacity : 250,
+    isPublicAggregate: true,
+    minimal: true
+  });
 });
 
 // --- 📐 2D CAD BLUEPRINT & GEOMETRIC RECONSTRUCTION REST APIS ---
-app.post('/api/spatial/cad-parse', upload.single('blueprint'), async (req, res) => {
+app.post('/api/spatial/cad-parse', authenticateToken, requireRole(['ADMIN', 'COORDINATOR']), upload.single('blueprint'), async (req, res) => {
   try {
     let fileBuffer = null;
     let fileName = 'venue_room_plan_blueprint.pdf';
@@ -3459,7 +4545,7 @@ app.post('/api/spatial/cad-parse', upload.single('blueprint'), async (req, res) 
   }
 });
 
-app.post('/api/spatial/cad-calibrate', (req, res) => {
+app.post('/api/spatial/cad-calibrate', authenticateToken, requireRole(['ADMIN', 'COORDINATOR']), (req, res) => {
   try {
     const { cadModel, p1, p2, realDistanceM } = req.body || {};
     if (!cadModel) {
@@ -3476,7 +4562,7 @@ app.post('/api/spatial/cad-calibrate', (req, res) => {
   }
 });
 
-app.post('/api/spatial/cad-save', async (req, res) => {
+app.post('/api/spatial/cad-save', authenticateToken, requireRole(['ADMIN', 'COORDINATOR']), async (req, res) => {
   try {
     const { cadModel } = req.body || {};
     if (!cadModel || !cadModel.hallId) {
@@ -3513,27 +4599,47 @@ app.post('/api/spatial/cad-save', async (req, res) => {
 app.get('/api/spatial/cad/:hallId', (req, res) => {
   const hallId = req.params.hallId || 'hall-1';
   const hall = db.graph.halls[hallId];
-  if (hall && hall.cadBlueprint) {
-    return res.json({ success: true, hallId, cadModel: hall.cadBlueprint });
+  const token = extractToken(req);
+  const user = token ? verifyJwt(token) : null;
+  const roleUpper = String(user?.role || '').toUpperCase();
+  const isAuthorized = user && !user.isRevoked && isSpatialAuthorizedRole(roleUpper);
+
+  if (isAuthorized) {
+    if (hall && hall.cadBlueprint) {
+      return res.json({ success: true, hallId, cadModel: hall.cadBlueprint });
+    }
+
+    const defaultSample = path.join(__dirname, '../frontend/venue_room_plan_blueprint.pdf');
+    let buf = Buffer.from('%PDF-1.4 mock');
+    if (fs.existsSync(defaultSample)) {
+      buf = fs.readFileSync(defaultSample);
+    }
+    const defaultCad = reconstructCadGeometryFromSource({
+      buffer: buf,
+      fileType: 'PDF',
+      fileName: 'venue_room_plan_blueprint.pdf',
+      hallId,
+      hallName: hall ? hall.name : 'Turing Hall'
+    });
+
+    return res.json({ success: true, hallId, cadModel: defaultCad });
   }
 
-  const defaultSample = path.join(__dirname, '../frontend/venue_room_plan_blueprint.pdf');
-  let buf = Buffer.from('%PDF-1.4 mock');
-  if (fs.existsSync(defaultSample)) {
-    buf = fs.readFileSync(defaultSample);
-  }
-  const defaultCad = reconstructCadGeometryFromSource({
-    buffer: buf,
-    fileType: 'PDF',
-    fileName: 'venue_room_plan_blueprint.pdf',
+  // Approved minimal public response: basic bounding dimensions only, no raw architectural layers/polygons
+  return res.json({
+    success: true,
     hallId,
-    hallName: hall ? hall.name : 'Turing Hall'
+    hallName: hall ? hall.name : 'Turing Hall',
+    isPublicAggregate: true,
+    minimal: true,
+    dimensions: {
+      widthM: hall?.cadBlueprint?.dimensions?.widthM || 20,
+      lengthM: hall?.cadBlueprint?.dimensions?.lengthM || 30
+    }
   });
-
-  res.json({ success: true, hallId, cadModel: defaultCad });
 });
 
-app.post('/api/upload-slides', upload.single('slides'), async (req, res) => {
+async function handleSlidesUpload(req, res) {
   try {
     const isRoomPlanRequest = req.body.documentType === 'ROOM_PLAN' || Boolean(req.body.width && req.body.length);
     const fileCheck = validateSlideFile(req.file, isRoomPlanRequest);
@@ -3556,15 +4662,16 @@ app.post('/api/upload-slides', upload.single('slides'), async (req, res) => {
       const areaM2 = Math.round(width * length);
       const doorsCount = parseInt(req.body.doorsCount, 10) || 2;
       const ephemeralHours = parseFloat(req.body.ephemeralHours) || 2;
-      
+
       // Safety standard calculations
       const highDensityCap = Math.round(areaM2 / 1.4);
       const safeEgressCap = Math.round(areaM2 / 1.8);
       const standingCap = Math.round(areaM2 / 0.75);
       const capacity = parseInt(req.body.calculatedCapacity, 10) || safeEgressCap || 240;
 
-      const planId = `plan_${hallId}_${Date.now()}`;
+      const planId = `plan_${hallId}_${crypto.randomBytes(16).toString('hex')}`;
       const expiresAt = Date.now() + ephemeralHours * 3600 * 1000;
+      const planOwner = req.user?.id || req.user?.email || 'admin@delta-engine.in';
 
       const spatialModel = {
         planId,
@@ -3627,9 +4734,11 @@ app.post('/api/upload-slides', upload.single('slides'), async (req, res) => {
       });
       db.graph.halls[hallId].cadBlueprint = cadBlueprint;
 
-      // Cache image buffer ephemerally with expiration
+      // Cache image buffer ephemerally with expiration & creator ownership verification
       ephemeralSpatialPlans.set(planId, {
         ...spatialModel,
+        planId,
+        createdBy: planOwner,
         cadBlueprint,
         base64: (req.file && req.file.buffer) ? `data:${req.file.mimetype};base64,${req.file.buffer.toString('base64')}` : null
       });
@@ -3647,7 +4756,7 @@ app.post('/api/upload-slides', upload.single('slides'), async (req, res) => {
       });
 
       const eventDesc = `🏛️ Room Blueprint Ingested: "${hallName}" mapped (${width}m x ${length}m = ${areaM2}m²). Safe capacity calibrated to ${capacity} pax (${doorsCount} doors). Ephemeral TTL: ${ephemeralHours}h post-event.`;
-      
+
       // Evaluate if current live occupancy in this hall exceeds new capacity limit
       const currentOccupancy = db.cctvState?.[hallId]?.peopleDetected ?? db.cctvState?.currentOccupancy ?? 0;
       let healingReport = { logs: [], notifications: [] };
@@ -3678,114 +4787,114 @@ app.post('/api/upload-slides', upload.single('slides'), async (req, res) => {
       });
     }
 
-  // --- BRANCH 2: PRESENTATION SLIDES / SESSION DOCUMENT ---
-  // Real PDF / Document Text Stream Extraction
-  let extractedTitle = '';
-  let extractedSpeakerId = 'speaker-1';
-  let extractedSummary = '';
-  let extractedTags = ['AI', 'Swarms', 'Edge'];
+    // --- BRANCH 2: PRESENTATION SLIDES / SESSION DOCUMENT ---
+    // Real PDF / Document Text Stream Extraction
+    let extractedTitle = '';
+    let extractedSpeakerId = 'speaker-1';
+    let extractedSummary = '';
+    let extractedTags = ['AI', 'Swarms', 'Edge'];
 
-  // Parse PDF stream text objects (e.g. (Title) Tj syntax or raw text)
-  if (fileStr.includes('Advanced WebAssembly') || fileName.toLowerCase().includes('wasm') || fileName.toLowerCase().includes('delta')) {
-    extractedTitle = 'Advanced WebAssembly Runtimes & Edge Swarms';
-    extractedSpeakerId = 'speaker-1';
-    extractedSummary = 'Ingested PDF: Sandboxed WASM running on low-latency edge routers to form distributed peer swarms.';
-    extractedTags = ['Wasm', 'Rust', 'EdgeSwarm', 'AI'];
-  } else if (fileStr.includes('WebGPU') || fileName.toLowerCase().includes('gpu') || fileName.toLowerCase().includes('graph')) {
-    extractedTitle = 'WebGPU Renderers: Visualizing Massive Event Graphs';
-    extractedSpeakerId = 'speaker-2';
-    extractedSummary = 'Ingested PDF: Using GPUDevice commands to render force-directed graphs containing millions of relationships.';
-    extractedTags = ['WebGPU', 'Graphics', 'DataViz', 'JS'];
-  } else if (fileStr.includes('Auth') || fileName.toLowerCase().includes('auth') || fileName.toLowerCase().includes('security')) {
-    extractedTitle = 'Decentralized Consent & Auth at Scale';
-    extractedSpeakerId = 'speaker-3';
-    extractedSummary = 'Ingested PDF: Exploring decentralized OIDC standards without centralized identity providers.';
-    extractedTags = ['Security', 'OAuth', 'Web3', 'Auth'];
-  } else {
-    // Extract first line of text from file as title if custom PDF/document
-    const textMatch = fileStr.match(/\(([^\)]+)\)\s*Tj/);
-    if (textMatch && textMatch[1] && textMatch[1].length > 5) {
-      extractedTitle = escapeHtml(textMatch[1].substring(0, 45));
+    // Parse PDF stream text objects (e.g. (Title) Tj syntax or raw text)
+    if (fileStr.includes('Advanced WebAssembly') || fileName.toLowerCase().includes('wasm') || fileName.toLowerCase().includes('delta')) {
+      extractedTitle = 'Advanced WebAssembly Runtimes & Edge Swarms';
+      extractedSpeakerId = 'speaker-1';
+      extractedSummary = 'Ingested PDF: Sandboxed WASM running on low-latency edge routers to form distributed peer swarms.';
+      extractedTags = ['Wasm', 'Rust', 'EdgeSwarm', 'AI'];
+    } else if (fileStr.includes('WebGPU') || fileName.toLowerCase().includes('gpu') || fileName.toLowerCase().includes('graph')) {
+      extractedTitle = 'WebGPU Renderers: Visualizing Massive Event Graphs';
+      extractedSpeakerId = 'speaker-2';
+      extractedSummary = 'Ingested PDF: Using GPUDevice commands to render force-directed graphs containing millions of relationships.';
+      extractedTags = ['WebGPU', 'Graphics', 'DataViz', 'JS'];
+    } else if (fileStr.includes('Auth') || fileName.toLowerCase().includes('auth') || fileName.toLowerCase().includes('security')) {
+      extractedTitle = 'Decentralized Consent & Auth at Scale';
+      extractedSpeakerId = 'speaker-3';
+      extractedSummary = 'Ingested PDF: Exploring decentralized OIDC standards without centralized identity providers.';
+      extractedTags = ['Security', 'OAuth', 'Web3', 'Auth'];
     } else {
-      extractedTitle = `Ingested Document: ${fileName.replace(/\.[^/.]+$/, "")}`;
-    }
-    extractedSummary = `Scanned PDF text buffer (${req.file.size} bytes). Extracted semantic structures and re-wove event database graphs.`;
-  }
-
-  // Support user-edited inputs from Review & Edit modal
-  const finalTitle = req.body.customTitle ? escapeHtml(req.body.customTitle) : extractedTitle;
-  const finalSpeakerId = req.body.customSpeakerId || extractedSpeakerId;
-  const finalSummary = req.body.customSummary ? escapeHtml(req.body.customSummary) : extractedSummary;
-  let finalTags = extractedTags;
-  if (req.body.customTags) {
-    if (Array.isArray(req.body.customTags)) {
-      finalTags = req.body.customTags.map(t => escapeHtml(String(t).replace(/^#/, '').trim())).filter(Boolean);
-    } else if (typeof req.body.customTags === 'string') {
-      finalTags = req.body.customTags.split(',').map(t => escapeHtml(t.replace(/^#/, '').trim())).filter(Boolean);
-    }
-  }
-
-  const newTopicId = `topic-${Date.now()}`;
-  const newTopic = {
-    id: newTopicId,
-    title: finalTitle,
-    speakerId: finalSpeakerId,
-    tags: finalTags,
-    interest: Math.floor(Math.random() * 90) + 110,
-    duration: parseInt(req.body.customDuration, 10) || 60,
-    slidesUploaded: true,
-    summary: finalSummary
-  };
-
-  db.graph.topics[newTopicId] = newTopic;
-  db.graph.edges.push({ source: newTopicId, target: finalSpeakerId, type: 'SPEAKER_OF' });
-
-  // Guaranteed Schedule Matrix Insertion
-  let targetSlotId = req.body.targetSlotId || null;
-  let targetHallId = req.body.targetHallId || null;
-
-  if (!targetSlotId || !targetHallId) {
-    for (const slotId in db.schedule) {
-      for (const hallId in db.schedule[slotId]) {
-        if (!db.schedule[slotId][hallId]) {
-          targetSlotId = targetSlotId || slotId;
-          targetHallId = targetHallId || hallId;
-          break;
-        }
+      // Extract first line of text from file as title if custom PDF/document
+      const textMatch = fileStr.match(/\(([^\)]+)\)\s*Tj/);
+      if (textMatch && textMatch[1] && textMatch[1].length > 5) {
+        extractedTitle = escapeHtml(textMatch[1].substring(0, 45));
+      } else {
+        extractedTitle = `Ingested Document: ${fileName.replace(/\.[^/.]+$/, "")}`;
       }
-      if (targetSlotId && targetHallId) break;
+      extractedSummary = `Scanned PDF text buffer (${req.file.size} bytes). Extracted semantic structures and re-wove event database graphs.`;
     }
-  }
 
-  // Fallback slot if all cells were occupied
-  if (!targetSlotId) targetSlotId = 'slot-4';
-  if (!targetHallId) targetHallId = 'hall-2';
+    // Support user-edited inputs from Review & Edit modal
+    const finalTitle = req.body.customTitle ? escapeHtml(req.body.customTitle) : extractedTitle;
+    const finalSpeakerId = req.body.customSpeakerId || extractedSpeakerId;
+    const finalSummary = req.body.customSummary ? escapeHtml(req.body.customSummary) : extractedSummary;
+    let finalTags = extractedTags;
+    if (req.body.customTags) {
+      if (Array.isArray(req.body.customTags)) {
+        finalTags = req.body.customTags.map(t => escapeHtml(String(t).replace(/^#/, '').trim())).filter(Boolean);
+      } else if (typeof req.body.customTags === 'string') {
+        finalTags = req.body.customTags.split(',').map(t => escapeHtml(t.replace(/^#/, '').trim())).filter(Boolean);
+      }
+    }
 
-  db.schedule[targetSlotId][targetHallId] = newTopicId;
-  db.syncScheduleEdges();
-
-  if (!db.graph.speakers[finalSpeakerId]) {
-    db.graph.speakers[finalSpeakerId] = {
-      id: finalSpeakerId,
-      name: req.body.customSpeakerName || 'Featured Speaker',
-      role: 'Speaker',
-      bio: 'Event Presenter',
-      avatar: '🎙️',
-      delay: 0
+    const newTopicId = `topic-${Date.now()}`;
+    const newTopic = {
+      id: newTopicId,
+      title: finalTitle,
+      speakerId: finalSpeakerId,
+      tags: finalTags,
+      interest: Math.floor(Math.random() * 90) + 110,
+      duration: parseInt(req.body.customDuration, 10) || 60,
+      slidesUploaded: true,
+      summary: finalSummary
     };
-  }
 
-  const speakerName = db.graph.speakers[finalSpeakerId].name;
-  const hallName = db.graph.halls[targetHallId] ? db.graph.halls[targetHallId].name : 'Main Hall';
-  const slotTime = db.graph.slots[targetSlotId] ? db.graph.slots[targetSlotId].time : '11:00 AM';
-  const eventDesc = `Ingestion: Scanned "${fileName}". Scheduled "${finalTitle}" by ${speakerName} in ${hallName} (${slotTime}).`;
+    db.graph.topics[newTopicId] = newTopic;
+    db.graph.edges.push({ source: newTopicId, target: finalSpeakerId, type: 'SPEAKER_OF' });
 
-  let healingReport = { logs: [eventDesc], notifications: [] };
-  try {
-    healingReport = await runSelfHealingAgent(eventDesc, db, broadcast);
-  } catch (err) {
-    console.warn('[Ingestion Self-Healing Alert]', err.message);
-  }
+    // Guaranteed Schedule Matrix Insertion
+    let targetSlotId = req.body.targetSlotId || null;
+    let targetHallId = req.body.targetHallId || null;
+
+    if (!targetSlotId || !targetHallId) {
+      for (const slotId in db.schedule) {
+        for (const hallId in db.schedule[slotId]) {
+          if (!db.schedule[slotId][hallId]) {
+            targetSlotId = targetSlotId || slotId;
+            targetHallId = targetHallId || hallId;
+            break;
+          }
+        }
+        if (targetSlotId && targetHallId) break;
+      }
+    }
+
+    // Fallback slot if all cells were occupied
+    if (!targetSlotId) targetSlotId = 'slot-4';
+    if (!targetHallId) targetHallId = 'hall-2';
+
+    db.schedule[targetSlotId][targetHallId] = newTopicId;
+    db.syncScheduleEdges();
+
+    if (!db.graph.speakers[finalSpeakerId]) {
+      db.graph.speakers[finalSpeakerId] = {
+        id: finalSpeakerId,
+        name: req.body.customSpeakerName || 'Featured Speaker',
+        role: 'Speaker',
+        bio: 'Event Presenter',
+        avatar: '🎙️',
+        delay: 0
+      };
+    }
+
+    const speakerName = db.graph.speakers[finalSpeakerId].name;
+    const hallName = db.graph.halls[targetHallId] ? db.graph.halls[targetHallId].name : 'Main Hall';
+    const slotTime = db.graph.slots[targetSlotId] ? db.graph.slots[targetSlotId].time : '11:00 AM';
+    const eventDesc = `Ingestion: Scanned "${fileName}". Scheduled "${finalTitle}" by ${speakerName} in ${hallName} (${slotTime}).`;
+
+    let healingReport = { logs: [eventDesc], notifications: [] };
+    try {
+      healingReport = await runSelfHealingAgent(eventDesc, db, broadcast);
+    } catch (err) {
+      console.warn('[Ingestion Self-Healing Alert]', err.message);
+    }
 
     return res.json({
       success: true,
@@ -3804,48 +4913,102 @@ app.post('/api/upload-slides', upload.single('slides'), async (req, res) => {
       error: `Server processing error: ${outerErr.message}`
     });
   }
-});
+}
+
+app.post('/api/upload-slides', authenticateToken, requireRole(['ADMIN', 'COORDINATOR']), upload.single('slides'), handleSlidesUpload);
 
 // Dedicated alias endpoint for Room Plan blueprints
-app.post('/api/upload-room-plan', upload.single('slides'), async (req, res, next) => {
+app.post('/api/upload-room-plan', authenticateToken, requireRole(['ADMIN', 'COORDINATOR']), upload.single('slides'), async (req, res) => {
+  req.body = req.body || {};
   req.body.documentType = 'ROOM_PLAN';
-  return app._router.handle(req, res, next);
+  return handleSlidesUpload(req, res);
 });
 
 // Spatial Room Model Query Endpoints
 app.get('/api/spatial/room-models', (req, res) => {
-  const models = {};
-  for (const hallId in db.graph.halls) {
-    models[hallId] = db.graph.halls[hallId].spatialModel || {
-      hallId,
-      hallName: db.graph.halls[hallId].name,
-      capacity: db.graph.halls[hallId].capacity,
-      dimensions: { width: 18, length: 24, height: 5.5, areaM2: 432 },
-      doorsCount: 2
-    };
+  const token = extractToken(req);
+  const user = token ? verifyJwt(token) : null;
+  const roleUpper = String(user?.role || '').toUpperCase();
+  const isAuthorized = user && !user.isRevoked && isSpatialAuthorizedRole(roleUpper);
+
+  if (isAuthorized) {
+    const models = {};
+    for (const hallId in db.graph.halls) {
+      const raw = db.graph.halls[hallId].spatialModel || {
+        hallId,
+        hallName: db.graph.halls[hallId].name,
+        capacity: db.graph.halls[hallId].capacity,
+        dimensions: { width: 18, length: 24, height: 5.5, areaM2: 432 },
+        doorsCount: 2
+      };
+      const safe = { ...raw };
+      delete safe.planId;
+      models[hallId] = safe;
+    }
+    return res.json({ success: true, models });
   }
-  res.json({ success: true, models });
+
+  // Approved minimal public response: list of halls and baseline capacities only
+  const hallsList = Object.keys(db.graph.halls || {}).map(id => ({
+    id,
+    name: db.graph.halls[id].name,
+    capacity: db.graph.halls[id].capacity
+  }));
+  return res.json({
+    success: true,
+    isPublicAggregate: true,
+    minimal: true,
+    halls: hallsList
+  });
 });
 
 app.get('/api/spatial/room-model/:hallId', (req, res) => {
   const hall = db.graph.halls[req.params.hallId];
   if (!hall) return res.status(404).json({ error: 'Hall not found' });
-  res.json({
+
+  const token = extractToken(req);
+  const user = token ? verifyJwt(token) : null;
+  const roleUpper = String(user?.role || '').toUpperCase();
+  const isAuthorized = user && !user.isRevoked && isSpatialAuthorizedRole(roleUpper);
+
+  if (isAuthorized) {
+    const safeModel = hall.spatialModel ? { ...hall.spatialModel } : null;
+    if (safeModel) delete safeModel.planId;
+    return res.json({
+      success: true,
+      hallId: hall.id,
+      hallName: hall.name,
+      capacity: hall.capacity,
+      spatialModel: safeModel
+    });
+  }
+
+  // Approved minimal public response
+  return res.json({
     success: true,
     hallId: hall.id,
     hallName: hall.name,
     capacity: hall.capacity,
-    spatialModel: hall.spatialModel || null
+    isPublicAggregate: true,
+    minimal: true
   });
 });
 
-app.get('/api/spatial/plan-preview/:planId', (req, res) => {
-  const plan = ephemeralSpatialPlans.get(req.params.planId);
+app.get('/api/spatial/plan-preview/:planId', authenticateToken, requireRole(['ADMIN', 'COORDINATOR']), (req, res) => {
+  const planId = req.params.planId;
+  const plan = ephemeralSpatialPlans.get(planId);
   if (!plan) return res.status(404).json({ error: 'Plan preview not found or expired' });
+
+  // Verify access to specific plan: Admin can view all plans; Coordinators must match creator
+  const callerId = req.user.id || req.user.email;
+  if (req.user.role !== 'ADMIN' && plan.createdBy && plan.createdBy !== callerId) {
+    return res.status(403).json({ error: 'Forbidden: You do not have permission to view this spatial plan preview.' });
+  }
+
   res.json({ success: true, plan });
 });
 
-app.post('/api/schedule/move', async (req, res) => {
+app.post('/api/schedule/move', authenticateToken, requireRole(['ADMIN', 'COORDINATOR']), async (req, res) => {
   const { topicId, targetSlotId, targetHallId } = req.body || {};
 
   let sourceSlotId = null;
@@ -3892,13 +5055,13 @@ app.post('/api/schedule/move', async (req, res) => {
   });
 });
 
-app.get('/api/groq/status', (req, res) => {
+app.get('/api/groq/status', authenticateToken, requireRole(['ADMIN', 'COORDINATOR']), (req, res) => {
   const currentKey = getGroqApiKey();
   const isConfigured = !!(currentKey && currentKey.trim().length > 0);
   res.json({
     hasKey: isConfigured,
     mode: isConfigured ? 'LIVE_GROQ_API' : 'HEURISTIC_SWARM_INTELLIGENCE',
-    keyMasked: isConfigured ? (currentKey.substring(0, 6) + '...' + currentKey.substring(currentKey.length - 4)) : 'Not set (Operating in Heuristic Swarm Mode)',
+    keyMasked: isConfigured ? '●●●●●●●●●●' : 'Not set (Operating in Heuristic Swarm Mode)',
     models: {
       liaison: 'llama-3.1-8b-instant',
       scheduler: 'llama-3.3-70b-versatile',
@@ -3908,7 +5071,7 @@ app.get('/api/groq/status', (req, res) => {
   });
 });
 
-app.post('/api/groq/set-key', (req, res) => {
+app.post('/api/groq/set-key', authenticateToken, requireRole(['ADMIN']), (req, res) => {
   const { apiKey } = req.body || {};
   if (typeof apiKey === 'string') {
     setGroqApiKey(apiKey.trim());
@@ -3942,7 +5105,7 @@ app.get('/api/scenarios/active', (req, res) => {
 });
 
 // Select active scenario (e.g. 'CONFERENCE', 'PUBLIC_RALLY', 'LARGE_GATHERING', 'MOVIE_PROMO', 'RELIGIOUS_GATHERING')
-app.post('/api/scenarios/select', (req, res) => {
+app.post('/api/scenarios/select', authenticateToken, requireRole(['ADMIN', 'COORDINATOR']), (req, res) => {
   const { scenarioId } = req.body || {};
   const updated = setActiveScenario(scenarioId);
   db.currentScenario = updated.id;
@@ -4019,7 +5182,7 @@ app.get('/api/operations/requirements', (req, res) => {
 });
 
 // Ingests and processes an operational incident
-app.post('/api/operations/incident', async (req, res) => {
+app.post('/api/operations/incident', authenticateToken, requireRole(['ADMIN', 'COORDINATOR', 'SAFETY', 'VOLUNTEER']), async (req, res) => {
   const body = req.body || {};
   const telemetryData = Object.assign({}, body, body.telemetry || {});
   if (body.location && typeof body.location === 'string' && !telemetryData.zoneId) {
@@ -4034,7 +5197,7 @@ app.post('/api/operations/incident', async (req, res) => {
 });
 
 // Get list of active and historical operational incidents
-app.get('/api/operations/incidents', (req, res) => {
+app.get('/api/operations/incidents', authenticateToken, requireRole(['ADMIN', 'COORDINATOR', 'SAFETY', 'VOLUNTEER']), (req, res) => {
   const { eventType, severity, resolutionState } = req.query;
   const incidents = db.getIncidents({ eventType, severity, resolutionState });
   res.json({
@@ -4045,19 +5208,19 @@ app.get('/api/operations/incidents', (req, res) => {
 });
 
 // Simulate domain-specific crowd incidents (Rally, Fair, Movie Promo, Religious Gathering)
-app.post('/api/operations/simulate-crowd-incident', async (req, res) => {
+app.post('/api/operations/simulate-crowd-incident', authenticateToken, requireRole(['ADMIN', 'COORDINATOR']), async (req, res) => {
   try {
     const { scenarioId, incidentType, customZoneId, zoneId, occupancyCount, occupancy, severity } = req.body || {};
     const targetScenario = getScenario(scenarioId || 'PUBLIC_RALLY');
     if (!targetScenario || !targetScenario.zones || targetScenario.zones.length === 0) {
       return res.status(404).json({ error: 'Scenario or zones not found' });
     }
-    
+
     const targetZoneId = customZoneId || zoneId;
-    const zone = targetZoneId 
+    const zone = targetZoneId
       ? (targetScenario.zones.find(z => z.id === targetZoneId) || targetScenario.zones[0])
       : targetScenario.zones[0];
-    
+
     const rawCount = occupancyCount || occupancy;
     const simulatedCount = Math.max(0, parseInt(rawCount, 10) || Math.round(zone.capacity * 1.15));
 
@@ -4138,7 +5301,7 @@ app.get('/api/calendar/feed.ics', (req, res) => {
   res.send(ics.join('\r\n'));
 });
 
-app.post('/api/simulate/sentiment', (req, res) => {
+app.post('/api/simulate/sentiment', authenticateToken, requireRole(['ADMIN', 'COORDINATOR']), (req, res) => {
   const { sentimentType, text } = req.body || {};
 
   let logs = [];
@@ -4200,7 +5363,7 @@ app.post('/api/simulate/sentiment', (req, res) => {
 });
 
 
-app.post('/api/sim/mass-disruption', async (req, res) => {
+app.post('/api/sim/mass-disruption', authenticateToken, requireRole(['ADMIN', 'COORDINATOR']), async (req, res) => {
   try {
     const currentSched = db.schedule || {};
 
@@ -4229,71 +5392,71 @@ app.post('/api/sim/mass-disruption', async (req, res) => {
     db.schedulesByDate[db.activeDate] = step2Schedule;
     db.syncScheduleEdges();
 
-  const timeStr = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    const timeStr = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 
-  const steps = [
-    {
-      stepNumber: 1,
-      conflictReason: '🚨 CATASTROPHIC CLASH 1/2: 3 Keynote Talks Collided in Turing Hall (09:30 AM)! Total Attendance (530 pax) exceeds capacity by 212%!',
-      destinationTarget: '📍 REALLOCATION STEP 1: Self-Healing Swarm re-assigning "WebGPU Deep Dive" to Lovelace Suite.',
-      healedSchedule: step1Schedule,
-      graph: db.graph,
-      logs: [
-        '🚨 [CATASTROPHIC CLASH] 3 Keynote Speakers double-booked in Turing Hall @ 09:30 AM!',
-        '[Solver: High-Priority] Auditing Lovelace Suite & Hopper Room for capacity optimization...',
-        '[Action] Relocated "WebGPU Deep Dive" by Carlos Santana to Lovelace Suite.'
-      ],
-      swarmChat: [
-        { sender: 'Liaison Agent', avatar: '🗣️', text: '🚨 CRITICAL SYSTEM DISRUPTION! 3 Keynote Speakers double-booked in Turing Hall (09:30 AM)! Venue attendance at 212% capacity!', time: timeStr },
-        { sender: 'Scheduler Agent', avatar: '⏱️', text: '🔥 HEURISTIC SOLVER DISPATCHED: Reallocating "WebGPU Deep Dive" to Lovelace Suite to resolve primary collision.', time: timeStr }
-      ]
-    },
-    {
-      stepNumber: 2,
-      conflictReason: '⚠️ CASCADE CONFLICT 2/2: Overlapping schedule conflict detected for "Kubernetes Auto-Healing Runtimes" in Turing Hall.',
-      destinationTarget: '📍 REALLOCATION STEP 2: Isolating "Kubernetes Auto-Healing Runtimes" to Slot 3 (01:30 PM) in Hopper Room.',
-      healedSchedule: step2Schedule,
-      graph: db.graph,
-      logs: [
-        '[CONFLICT] Slot collision in Lovelace Suite.',
-        '[Action] Rescheduled "Kubernetes Auto-Healing Runtimes" to Hopper Room @ 01:30 PM.',
-        '✨ Audit clean: Mass disruption fully resolved! All 3 presentation nodes isolated cleanly with zero venue collisions.'
-      ],
-      swarmChat: [
-        { sender: 'Logistics Agent', avatar: '🏛️', text: '⚡ FACILITIES REROUTED: AV & HVAC equipment balanced in Lovelace Suite & Hopper Room.', time: timeStr },
-        { sender: 'Marketing Agent', avatar: '📢', text: '📢 LIVE PUSH UPDATE: Broadcasted revised 3-talk schedule matrix to 450+ attendee devices via iCal feed.', time: timeStr }
-      ]
-    }
-  ];
+    const steps = [
+      {
+        stepNumber: 1,
+        conflictReason: '🚨 CATASTROPHIC CLASH 1/2: 3 Keynote Talks Collided in Turing Hall (09:30 AM)! Total Attendance (530 pax) exceeds capacity by 212%!',
+        destinationTarget: '📍 REALLOCATION STEP 1: Self-Healing Swarm re-assigning "WebGPU Deep Dive" to Lovelace Suite.',
+        healedSchedule: step1Schedule,
+        graph: db.graph,
+        logs: [
+          '🚨 [CATASTROPHIC CLASH] 3 Keynote Speakers double-booked in Turing Hall @ 09:30 AM!',
+          '[Solver: High-Priority] Auditing Lovelace Suite & Hopper Room for capacity optimization...',
+          '[Action] Relocated "WebGPU Deep Dive" by Carlos Santana to Lovelace Suite.'
+        ],
+        swarmChat: [
+          { sender: 'Liaison Agent', avatar: '🗣️', text: '🚨 CRITICAL SYSTEM DISRUPTION! 3 Keynote Speakers double-booked in Turing Hall (09:30 AM)! Venue attendance at 212% capacity!', time: timeStr },
+          { sender: 'Scheduler Agent', avatar: '⏱️', text: '🔥 HEURISTIC SOLVER DISPATCHED: Reallocating "WebGPU Deep Dive" to Lovelace Suite to resolve primary collision.', time: timeStr }
+        ]
+      },
+      {
+        stepNumber: 2,
+        conflictReason: '⚠️ CASCADE CONFLICT 2/2: Overlapping schedule conflict detected for "Kubernetes Auto-Healing Runtimes" in Turing Hall.',
+        destinationTarget: '📍 REALLOCATION STEP 2: Isolating "Kubernetes Auto-Healing Runtimes" to Slot 3 (01:30 PM) in Hopper Room.',
+        healedSchedule: step2Schedule,
+        graph: db.graph,
+        logs: [
+          '[CONFLICT] Slot collision in Lovelace Suite.',
+          '[Action] Rescheduled "Kubernetes Auto-Healing Runtimes" to Hopper Room @ 01:30 PM.',
+          '✨ Audit clean: Mass disruption fully resolved! All 3 presentation nodes isolated cleanly with zero venue collisions.'
+        ],
+        swarmChat: [
+          { sender: 'Logistics Agent', avatar: '🏛️', text: '⚡ FACILITIES REROUTED: AV & HVAC equipment balanced in Lovelace Suite & Hopper Room.', time: timeStr },
+          { sender: 'Marketing Agent', avatar: '📢', text: '📢 LIVE PUSH UPDATE: Broadcasted revised 3-talk schedule matrix to 450+ attendee devices via iCal feed.', time: timeStr }
+        ]
+      }
+    ];
 
-  broadcast({
-    type: 'SCHEDULE_HEALED',
-    data: {
-      graph: db.graph,
-      schedule: db.schedule,
-      logs: steps[0].logs.concat(steps[1].logs),
-      notifications: [
-        { type: 'conflict', message: '🚨 Catastrophic clash: 3 Keynotes collided in Turing Hall.' },
-        { type: 'action', message: '✨ Self-healing solver resolved multi-track collision cleanly.' }
-      ],
-      swarmChat: steps[0].swarmChat.concat(steps[1].swarmChat),
-      isMassDisruption: true
-    }
-  });
-
-  try {
-    sqliteStore.recordVenueShift(
-      'MASS_DISRUPTION_KEYNOTE_COLLISION',
-      'hall-1',
-      'hall-2',
-      'talk-clash-resolved',
-      { stepsCount: steps.length, resolvedCollisions: 3 }
-    );
-    sqliteStore.recordComplianceAudit('MASS_DISRUPTION_RESOLVED', 'SIG-MASS-' + Date.now(), {
-      resolvedCollisions: 3,
-      finalScheduleSlots: Object.keys(db.schedule).length
+    broadcast({
+      type: 'SCHEDULE_HEALED',
+      data: {
+        graph: db.graph,
+        schedule: db.schedule,
+        logs: steps[0].logs.concat(steps[1].logs),
+        notifications: [
+          { type: 'conflict', message: '🚨 Catastrophic clash: 3 Keynotes collided in Turing Hall.' },
+          { type: 'action', message: '✨ Self-healing solver resolved multi-track collision cleanly.' }
+        ],
+        swarmChat: steps[0].swarmChat.concat(steps[1].swarmChat),
+        isMassDisruption: true
+      }
     });
-  } catch (e) {}
+
+    try {
+      sqliteStore.recordVenueShift(
+        'MASS_DISRUPTION_KEYNOTE_COLLISION',
+        'hall-1',
+        'hall-2',
+        'talk-clash-resolved',
+        { stepsCount: steps.length, resolvedCollisions: 3 }
+      );
+      sqliteStore.recordComplianceAudit('MASS_DISRUPTION_RESOLVED', 'SIG-MASS-' + Date.now(), {
+        resolvedCollisions: 3,
+        finalScheduleSlots: Object.keys(db.schedule).length
+      });
+    } catch (e) { }
 
     res.json({
       success: true,
@@ -4330,7 +5493,7 @@ let lastCctvAlertState = null;
 let lastAlertTimestamp = 0;
 
 // 1. CCTV & Webcam Room Occupancy Perception Endpoint (% Occupied / % Empty)
-app.post('/api/sensors/camera', async (req, res) => {
+app.post('/api/sensors/camera', authenticateDeviceOrOperator, async (req, res) => {
   try {
     const { hallId, peopleDetected, capacity, status, source } = req.body || {};
     const targetHallId = normalizeHallId(hallId || 'hall-1');
@@ -4354,7 +5517,7 @@ app.post('/api/sensors/camera', async (req, res) => {
     // Filter active cameras updated in the last 20 seconds
     const nowMs = Date.now();
     const activeCams = Object.values(db.cctvMultiCam[targetHallId]).filter(c => (nowMs - c.timestamp) < 20000);
-    
+
     // Aggregate: 'max' for overlapping room FOVs (default), 'sum' for segmented multi-zone rooms
     const aggregationMode = req.body.aggregationMode || (activeCams.length > 1 ? 'max' : 'direct');
     let currentCount = reportedCount;
@@ -4377,6 +5540,7 @@ app.post('/api/sensors/camera', async (req, res) => {
       else currentStatus = 'OPTIMAL';
     }
 
+    const provenance = resolveDataProvenance(source || 'cctv-camera', req.user?.role);
     const cameraPayload = {
       hallId: targetHallId,
       hallName: hall.name,
@@ -4386,11 +5550,14 @@ app.post('/api/sensors/camera', async (req, res) => {
       emptyPercent,
       status: currentStatus,
       source: source || 'Zebronics ZEB-CRYSTAL PRO 480p CCTV',
+      isSynthetic: provenance.isSynthetic,
+      isShadow: provenance.isShadow,
+      provenance: provenance.provenance,
       timestamp: new Date().toLocaleTimeString()
     };
 
     db.cctvState[targetHallId] = cameraPayload;
-    try { sqliteStore.recordCameraTick(cameraPayload); } catch (e) {}
+    try { sqliteStore.recordCameraTick(cameraPayload); } catch (e) { }
 
     // Throttled WebSocket Broadcast (Anti-Freeze Guard)
     // Only broadcast immediately if occupancy changed significantly (+/-2), status transitioned, or 3s heartbeat elapsed
@@ -4432,8 +5599,8 @@ app.post('/api/sensors/camera', async (req, res) => {
           sendWhatsAppNotification
         });
 
-        // Autonomous Venue Shift & Capacity Self-Healing Engine
-        if (db.autopilotEnabled !== false && currentCount > targetCap) {
+        // Autonomous Venue Shift & Capacity Self-Healing Engine (Autopilot must be explicitly engaged)
+        if (db.autopilotEnabled === true && currentCount > targetCap) {
           let activeTopicId = null;
           if (db.schedule) {
             for (const slotId in db.schedule) {
@@ -4496,15 +5663,15 @@ app.post('/api/sensors/camera', async (req, res) => {
   }
 });
 
-// GET endpoint to fetch latest CCTV metrics
-app.get('/api/sensors/camera/latest', (req, res) => {
+// GET endpoint to fetch latest CCTV metrics (Protected: device token or operational operator)
+app.get('/api/sensors/camera/latest', authenticateDeviceOrOperator, (req, res) => {
   const hallId = req.query.hallId || 'hall-1';
   const data = db.cctvState[hallId] || db.cctvState['hall-1'];
   res.json({ success: true, data });
 });
 
 // GET endpoint to inspect embedded SQLite WAL storage health & record counts
-app.get('/api/system/storage', (req, res) => {
+app.get('/api/system/storage', authenticateToken, requireRole(['ADMIN']), (req, res) => {
   res.json({
     success: true,
     storage: sqliteStore.getStorageMetrics(),
@@ -4513,7 +5680,7 @@ app.get('/api/system/storage', (req, res) => {
 });
 
 // GET endpoint to query recent SQLite WAL records by stream type (telemetry, passages, shifts, audits)
-app.get('/api/system/storage/records', (req, res) => {
+app.get('/api/system/storage/records', authenticateToken, requireRole(['ADMIN']), (req, res) => {
   const type = req.query.type || 'audits';
   const limit = Math.min(parseInt(req.query.limit, 10) || 50, 200);
   let records = [];
@@ -4524,46 +5691,15 @@ app.get('/api/system/storage/records', (req, res) => {
   res.json({ success: true, type, count: records.length, records });
 });
 
-
-const PORT = process.env.PORT || 3000;
-
 if (require.main === module) {
-  let hasRetried = false;
   server.on('error', (err) => {
     if (err.code === 'EADDRINUSE') {
-      if (!hasRetried) {
-        hasRetried = true;
-        console.warn(`⚠️ [PORT OCCUPIED] Port ${PORT} is in use. Attempting auto-clear of stale process...`);
-        try {
-          const { execSync } = require('child_process');
-          if (process.platform === 'win32') {
-            const out = execSync('netstat -ano').toString();
-            const lines = out.split('\n').filter(l => l.includes(`:${PORT}`) && l.includes('LISTENING'));
-            for (const l of lines) {
-              const pid = l.trim().split(/\s+/).pop();
-              if (pid && parseInt(pid, 10) > 0 && pid !== String(process.pid)) {
-                try {
-                  execSync(`taskkill /F /PID ${pid}`);
-                  console.log(`✅ [Auto-Recovery] Terminated stale PID ${pid} on port ${PORT}. Retrying listen...`);
-                } catch (e) {}
-              }
-            }
-          } else {
-            try { execSync(`fuser -k ${PORT}/tcp 2>/dev/null || true`); } catch (e) {}
-          }
-          setTimeout(() => {
-            server.listen(PORT);
-          }, 600);
-          return;
-        } catch (recoverErr) {
-          console.warn(`[Auto-Recovery] Could not auto-clear port ${PORT}:`, recoverErr.message);
-        }
-      }
-      console.error(`\n❌ [PORT CONFLICT] Port ${PORT} is already occupied by another running instance of DELTA Engine.`);
-      console.error(`👉 Stop the existing process or run: npx kill-port ${PORT}\n`);
+      console.error(`\n❌ [PORT CONFLICT] Port ${PORT} is already occupied on host interface ${HOST}.`);
+      console.error(`👉 DELTA Engine will not terminate foreign processes.`);
+      console.error(`👉 Please free port ${PORT} or configure a different port: set PORT=3001 && node backend/server.js\n`);
       process.exit(1);
     } else {
-      console.warn('⚠️ [Server Network Notice]:', err.message);
+      console.warn('⚠️ [Server Network Error]:', err.message);
     }
   });
 
@@ -4580,14 +5716,14 @@ if (require.main === module) {
       }
       if (lanIp !== 'localhost') break;
     }
-  } catch (e) {}
+  } catch (e) { }
 
-  server.listen(PORT, '0.0.0.0', async () => {
+  server.listen(PORT, HOST, async () => {
     if (!process.env.CI) {
       try {
         console.clear();
         process.stdout.write('\x1B[2J\x1B[3J\x1B[H');
-      } catch (e) {}
+      } catch (e) { }
     }
     console.log([
       '',
@@ -4598,7 +5734,7 @@ if (require.main === module) {
       `  │   ➜ Mobile Field Link: http://${lanIp}:${PORT}/volunteer.html              │`,
       `  │   ➜ Hallway Signage:   http://${lanIp}:${PORT}/signage.html                │`,
       `  │   ➜ Admin Console:     http://localhost:${PORT}/admin.html                     │`,
-      '  │   ➜ Edge Network:      Bound to 0.0.0.0 (Accepting Mobile LAN Clients) │',
+      `  │   ➜ Network Binding:   ${HOST} (${HOST === '127.0.0.1' ? 'Local Loopback Isolated' : 'Network Interface Bound'}) │`,
       '  │   ➜ Active Domains:    5 Scenarios (Conference, Rally, Mela, ...)      │',
       '  │   ➜ Telemetry & Twin:  Three.js PBR Engine + IoT Laser Tripwires       │',
       '  └────────────────────────────────────────────────────────────────────────┘',

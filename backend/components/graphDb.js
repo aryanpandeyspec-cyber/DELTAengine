@@ -124,7 +124,8 @@ const db = {
     llmLimiter: false,
     dbLimiter: false
   },
-  autopilotEnabled: true, // Tesla Autonomous Zero-Touch Self-Healing mode
+  autopilotEnabled: false, // Safe default: Human-in-the-Loop Recommendation Mode (explicit admin activation required)
+  scheduleProposals: [],
   schedulesByDate: {
     [todayDateStr]: {
       'slot-1': { 'hall-1': 'topic-1', 'hall-2': null, 'hall-3': null },
@@ -392,6 +393,8 @@ const db = {
       }
     ];
 
+    this.autopilotEnabled = false;
+    this.scheduleProposals = [];
     this.syncScheduleEdges();
     clearPersistentState();
   }
@@ -399,6 +402,7 @@ const db = {
 
 db.syncScheduleEdges();
 hydrateStateFromDisk(db);
+db.autopilotEnabled = false; // Safe default: Human-in-the-loop manual co-pilot required
 db.persist = () => persistStateDebounced(db);
 
 module.exports = db;

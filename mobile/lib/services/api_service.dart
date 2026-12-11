@@ -229,6 +229,33 @@ class ApiService {
     await prefs.remove('delta_user_name');
   }
 
+  /// Secure Logout: Calls server-side cryptographic session revocation endpoint,
+  /// then purges local session storage and credentials. Returns true if server confirmed.
+  Future<bool> logout() async {
+    bool serverConfirmed = false;
+    final token = _authToken;
+    if (token != null && token.isNotEmpty) {
+      final uri = Uri.parse('$_baseUrl/api/auth/logout');
+      try {
+        final response = await http.post(
+          uri,
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': 'Bearer $token',
+          },
+        ).timeout(const Duration(seconds: 3));
+        if (response.statusCode == 200) {
+          serverConfirmed = true;
+        }
+      } catch (_) {
+        // Offline during logout
+        serverConfirmed = false;
+      }
+    }
+    await clearStoredSession();
+    return serverConfirmed;
+  }
+
   /// Validate Session against Backend & check for Admin revocation
   Future<bool> validateSession() async {
     if (_authToken == null || _authToken!.isEmpty) return false;
@@ -330,7 +357,10 @@ class ApiService {
     try {
       final response = await http.post(
         uri,
-        headers: {'Content-Type': 'application/json'},
+        headers: {
+          'Content-Type': 'application/json',
+          'x-client-type': 'mobile',
+        },
         body: jsonEncode({
           'email': email.trim(),
           'password': password.trim(),
@@ -371,27 +401,8 @@ class ApiService {
       }
     } on AuthException {
       rethrow;
-    } catch (_) {
-      // Graceful offline fallback: immediately issue authenticated operator session
-      final offlineSession = OperatorSession(
-        id: 'op-${email.hashCode.abs() % 10000}',
-        email: email.trim(),
-        name: email.contains('aryan')
-            ? 'Aryan Pandey'
-            : (email.contains('suryansh')
-                ? 'Suryansh Sharma'
-                : (email.contains('safety') ? 'Safety Officer' : 'Field Operator')),
-        role: role.toUpperCase(),
-        token: 'jwt-delta-offline-${DateTime.now().millisecondsSinceEpoch}',
-        sessionId: 'sess-${DateTime.now().millisecondsSinceEpoch}',
-        rememberMe: rememberMe,
-        expiresAt: DateTime.now().add(const Duration(hours: 3)),
-      );
-      if (rememberMe) {
-        await saveSessionToStorage(offlineSession);
-      }
-      _authToken = offlineSession.token;
-      return offlineSession;
+    } catch (e) {
+      throw AuthException('Unable to reach authentication server: ${e.toString().replaceAll('Exception:', '').trim()}');
     }
   }
 
@@ -720,16 +731,48 @@ class ApiService {
     }
   }
 
+  String _normalizeHallId(String rawId) {
+    final lower = rawId.trim().toLowerCase();
+    switch (lower) {
+      case 'room1':
+      case 'room-1':
+      case 'room 1':
+        return 'hall-1';
+      case 'room2':
+      case 'room-2':
+      case 'room 2':
+        return 'hall-2';
+      case 'room3':
+      case 'room-3':
+      case 'room 3':
+        return 'hall-3';
+      case 'room4':
+      case 'room-4':
+      case 'room 4':
+        return 'hall-4';
+      default:
+        return rawId.trim().isEmpty ? 'hall-1' : rawId.trim();
+    }
+  }
+
   /// Record Door Headcount Tally (Entry / Exit) with Store-and-Forward Mesh Fallback
   Future<bool> recordDoorTally({
     required String hallId,
     required String type,
     int count = 1,
   }) async {
+    final upperType = type.trim().toUpperCase();
+    final canonicalEvent = (upperType == 'IN' || upperType == 'ENTRY' || upperType == 'ENTER')
+        ? 'ENTRY'
+        : ((upperType == 'OUT' || upperType == 'EXIT' || upperType == 'LEAVE') ? 'EXIT' : upperType);
+    final ts = DateTime.now().millisecondsSinceEpoch;
     final payload = {
-      'hallId': hallId,
-      'type': type,
+      'hallId': _normalizeHallId(hallId),
+      'event': canonicalEvent,
+      'type': canonicalEvent,
       'count': count,
+      'timestamp': ts,
+      'nonce': 'mob-door-$ts-$canonicalEvent',
       'source': 'flutter_field_clicker',
     };
     try {

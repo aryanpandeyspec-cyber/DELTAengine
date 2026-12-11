@@ -1,0 +1,38 @@
+{
+  "timestamp": "2026-11-21T14:55:46.283Z",
+  "benchmarkConfig": {
+    "totalTicks": 1000,
+    "hallId": "hall-1",
+    "capacity": 250,
+    "groundTruthRange": {
+      "min": 1,
+      "max": 205
+    }
+  },
+  "latencyMetrics": {
+    "targetMs": 12,
+    "minMs": 0.21,
+    "meanMs": 0.424,
+    "p50Ms": 0.311,
+    "p90Ms": 0.611,
+    "p95Ms": 0.749,
+    "p99Ms": 1.383,
+    "maxMs": 15.425,
+    "targetMet": true
+  },
+  "accuracyMetrics": {
+    "meanAbsoluteErrorPax": 0.846,
+    "weightedAbsolutePercentageError": 0.68,
+    "operationalMAPE": 1.02,
+    "rootMeanSquareErrorPax": 1.474,
+    "peakCountDiscrepancyPax": 7,
+    "accuracyTargetMet": true
+  },
+  "safetyAndProvenance": {
+    "provenanceGovernedByServer": true,
+    "emergencyReleaseDecoupled": true,
+    "actuationDisabled": true,
+    "advisoryOnly": true
+  },
+  "verdict": "PASS"
+}

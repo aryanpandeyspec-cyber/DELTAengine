@@ -2,11 +2,16 @@
 const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
+const sqliteStore = require('./sqliteStore');
 
 function getOrGenerateJwtSecret() {
   if (process.env.JWT_SECRET) return process.env.JWT_SECRET;
   const secretPath = path.join(__dirname, '../data/.jwt_secret');
   try {
+    const dataDir = path.dirname(secretPath);
+    if (!fs.existsSync(dataDir)) {
+      try { fs.mkdirSync(dataDir, { recursive: true }); } catch (_) {}
+    }
     if (fs.existsSync(secretPath)) {
       const saved = fs.readFileSync(secretPath, 'utf8').trim();
       if (saved.length >= 32) return saved;
@@ -17,7 +22,8 @@ function getOrGenerateJwtSecret() {
     } catch (_) {}
     return generated;
   } catch (_) {
-    return 'delta-engine-enterprise-secure-jwt-secret-key-2025';
+    // Generate an ephemeral cryptographically random secret in memory rather than using a static constant
+    return crypto.randomBytes(32).toString('hex');
   }
 }
 const JWT_SECRET = getOrGenerateJwtSecret();
@@ -132,6 +138,7 @@ const SESSION_DURATION_SECONDS = 3 * 60 * 60; // 10,800 seconds = 3 Hours Sessio
 
 const activeSessions = new Map();
 const revokedSessionIds = new Set();
+const revokedTokenSignatures = new Set();
 
 function registerActiveSession(user, req, customSessionId = null) {
   const sessionId = customSessionId || `sess_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
@@ -171,17 +178,74 @@ function touchActiveSession(sessionId) {
 }
 
 function revokeActiveSession(sessionId, revokedBy = 'Super Admin', reason = 'Administrative Revocation') {
-  if (!sessionId) return false;
+  if (!sessionId) return { success: false, error: 'SESSION_ID_REQUIRED' };
   revokedSessionIds.add(sessionId);
+  // Persist session revocation to SQLite WAL to survive daemon restarts and multi-process architecture
+  const expiresAt = Date.now() + (SESSION_DURATION_SECONDS * 1000);
+  const writeRes = sqliteStore.recordRevokedToken(sessionId, 'SESSION_ID', expiresAt, revokedBy, reason);
+  if (!writeRes || !writeRes.success) {
+    console.warn('[Security] SQLite session revocation persistence error:', writeRes?.error);
+    return { success: false, error: writeRes?.error || 'SQLITE_SESSION_WRITE_FAILED' };
+  }
+
   const s = activeSessions.get(sessionId);
   if (s) {
     s.status = 'REVOKED';
     s.revokedAt = new Date().toISOString();
     s.revokedBy = revokedBy;
     s.revocationReason = reason;
-    return s;
+    return { success: true, session: s };
   }
-  return false;
+  return { success: true };
+}
+
+/**
+ * Revokes a specific JWT token and associated session upon user logout.
+ * Ensures the token cannot be reused even if presented by client cache or replay.
+ * Persists revocation into SQLite WAL with bounded expiration.
+ * @param {string} token - The raw JWT token string
+ * @param {string} revokedBy - Actor initiating revocation
+ * @param {string} reason - Cause of revocation
+ * @returns {{ success: boolean, error?: string, signature?: string, sessionId?: string }}
+ */
+function revokeToken(token, revokedBy = 'Self (Logout)', reason = 'User Logged Out') {
+  if (!token || typeof token !== 'string') return { success: false, error: 'INVALID_TOKEN' };
+  const parts = token.split('.');
+  if (parts.length !== 3) return { success: false, error: 'INVALID_TOKEN_FORMAT' };
+
+  const signature = parts[2];
+  revokedTokenSignatures.add(signature);
+
+  let expiresAt = Date.now() + (SESSION_DURATION_SECONDS * 1000);
+  let sessionId = null;
+
+  try {
+    const payload = JSON.parse(base64UrlDecode(parts[1]));
+    if (payload) {
+      if (payload.exp) expiresAt = payload.exp * 1000;
+      if (payload.sessionId) sessionId = payload.sessionId;
+    }
+  } catch (_) {}
+
+  // Persist token signature revocation to SQLite WAL
+  const writeRes = sqliteStore.recordRevokedToken(signature, 'TOKEN_SIGNATURE', expiresAt, revokedBy, reason);
+  if (!writeRes || !writeRes.success) {
+    console.warn('[Security] SQLite token signature revocation error:', writeRes?.error);
+    return { success: false, error: writeRes?.error || 'SQLITE_TOKEN_WRITE_FAILED' };
+  }
+
+  // Also cascade session revocation if bound to a sessionId
+  if (sessionId) {
+    revokeActiveSession(sessionId, revokedBy, reason);
+    const s = activeSessions.get(sessionId);
+    if (s) {
+      s.status = 'LOGGED_OUT';
+      s.revokedAt = new Date().toISOString();
+      s.revokedBy = revokedBy;
+      s.revocationReason = reason;
+    }
+  }
+  return { success: true, signature, sessionId };
 }
 
 function getActiveSessions() {
@@ -318,6 +382,8 @@ function extractToken(req) {
   if (cookies['delta_session_token']) {
     return cookies['delta_session_token'];
   }
+  // Query-string token extraction has been removed to prevent exposing bearer tokens
+  // in server access logs, reverse proxy logs, browser history, or monitoring URLs.
   return null;
 }
 
@@ -347,26 +413,44 @@ function generateJwt(payload, expiresInSeconds = SESSION_DURATION_SECONDS) {
 
 /**
  * Refreshes an active session token for another 3 hours without requiring password re-entry.
+ * Rotates the token cryptographically and revokes the predecessor token.
  * @param {string} token Current valid JWT token
  * @param {number} expiresInSeconds New lifetime in seconds (default 3 hours)
  * @returns {string|null} Refreshed JWT token or null if current token is invalid
  */
 function refreshJwt(token, expiresInSeconds = SESSION_DURATION_SECONDS) {
   const verified = verifyJwt(token);
-  if (!verified) return null;
+  if (!verified || verified.isRevoked) return null;
   const cleanPayload = {
     id: verified.id,
     name: verified.name,
     role: verified.role,
     title: verified.title,
     email: verified.email,
-    authProvider: verified.authProvider
+    authProvider: verified.authProvider,
+    sessionId: verified.sessionId || `sess_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`
   };
-  return generateJwt(cleanPayload, expiresInSeconds);
+  const newToken = generateJwt(cleanPayload, expiresInSeconds);
+
+  // Rotate token: revoke old token signature after 30-second rollover grace period
+  if (token && typeof token === 'string') {
+    const oldParts = token.split('.');
+    if (oldParts.length === 3) {
+      setTimeout(() => {
+        try {
+          sqliteStore.recordRevokedToken(oldParts[2], 'TOKEN_ROTATED', Date.now() + 60000, 'System', 'Token Rotation Refresh');
+          revokedTokenSignatures.add(oldParts[2]);
+        } catch (_) {}
+      }, 30000);
+    }
+  }
+
+  return newToken;
 }
 
 /**
  * Verifies an RFC-7519 JWT signature and expiration.
+ * Validates against both in-memory cache and persistent SQLite WAL revocation store.
  */
 function verifyJwt(token) {
   if (!token || typeof token !== 'string') return null;
@@ -384,8 +468,26 @@ function verifyJwt(token) {
     .replace(/\+/g, '-')
     .replace(/\//g, '_');
 
-  if (signature !== expectedSignature) {
+  // Constant-time comparison to prevent timing side-channel attacks
+  const sigBuf = Buffer.from(signature);
+  const expBuf = Buffer.from(expectedSignature);
+  if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
     return null; // Signature mismatch!
+  }
+
+  // Fast in-memory check
+  if (revokedTokenSignatures.has(signature)) {
+    return { isRevoked: true, reason: 'TOKEN_REVOKED_LOGOUT' };
+  }
+
+  // Persistent SQLite WAL revocation check (survives daemon/server restarts)
+  const tokenStatus = sqliteStore.checkRevocationStatus(signature);
+  if (tokenStatus.storageError) {
+    return { isRevoked: true, storageError: true, reason: 'REVOCATION_STORE_ERROR' };
+  }
+  if (tokenStatus.revoked) {
+    revokedTokenSignatures.add(signature);
+    return { isRevoked: true, reason: 'TOKEN_REVOKED_PERSISTENT' };
   }
 
   try {
@@ -394,8 +496,18 @@ function verifyJwt(token) {
     if (payload.exp && payload.exp < now) {
       return null; // Expired token!
     }
-    if (payload.sessionId && revokedSessionIds.has(payload.sessionId)) {
-      return { ...payload, isRevoked: true }; // Flag revoked session
+    if (payload.sessionId) {
+      if (revokedSessionIds.has(payload.sessionId)) {
+        return { ...payload, isRevoked: true, reason: 'SESSION_REVOKED' };
+      }
+      const sessionStatus = sqliteStore.checkRevocationStatus(payload.sessionId);
+      if (sessionStatus.storageError) {
+        return { ...payload, isRevoked: true, storageError: true, reason: 'REVOCATION_STORE_ERROR' };
+      }
+      if (sessionStatus.revoked) {
+        revokedSessionIds.add(payload.sessionId);
+        return { ...payload, isRevoked: true, reason: 'SESSION_REVOKED_PERSISTENT' };
+      }
     }
     return payload;
   } catch (e) {
@@ -403,17 +515,227 @@ function verifyJwt(token) {
   }
 }
 
+/**
+ * Builds standard secure Set-Cookie header for session token.
+ * Matches domain and path attributes for reliable creation and deletion.
+ */
+function generateCsrfToken() {
+  return crypto.randomBytes(32).toString('hex');
+}
+
+function parseCookieHeader(cookieHeader = '') {
+  const cookies = {};
+  if (!cookieHeader || typeof cookieHeader !== 'string') return cookies;
+  for (const part of cookieHeader.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx > 0) {
+      const k = part.slice(0, idx).trim();
+      const v = part.slice(idx + 1).trim();
+      if (k) cookies[k] = v;
+    }
+  }
+  return cookies;
+}
+
+function buildSessionCookieHeader(token, maxAgeSeconds = SESSION_DURATION_SECONDS, req = null) {
+  const isSecure = (req && (req.secure || req.headers?.['x-forwarded-proto'] === 'https' || (typeof req.get === 'function' && req.get('x-forwarded-proto') === 'https'))) || process.env.NODE_ENV === 'production';
+  let cookieStr = `delta_session_token=${token}; Path=/; Max-Age=${maxAgeSeconds}; SameSite=Lax; HttpOnly`;
+  if (isSecure) {
+    cookieStr += '; Secure';
+  }
+  return cookieStr;
+}
+
+function buildCsrfCookieHeader(csrfToken = generateCsrfToken(), maxAgeSeconds = SESSION_DURATION_SECONDS, req = null) {
+  const isSecure = (req && (req.secure || req.headers?.['x-forwarded-proto'] === 'https' || (typeof req.get === 'function' && req.get('x-forwarded-proto') === 'https'))) || process.env.NODE_ENV === 'production';
+  let cookieStr = `delta_csrf_token=${csrfToken}; Path=/; Max-Age=${maxAgeSeconds}; SameSite=Lax`;
+  if (isSecure) {
+    cookieStr += '; Secure';
+  }
+  return cookieStr;
+}
+
+function clearCsrfCookieHeader(req = null) {
+  const isSecure = (req && (req.secure || req.headers?.['x-forwarded-proto'] === 'https' || (typeof req.get === 'function' && req.get('x-forwarded-proto') === 'https'))) || process.env.NODE_ENV === 'production';
+  let cookieStr = 'delta_csrf_token=; Path=/; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT; SameSite=Lax';
+  if (isSecure) {
+    cookieStr += '; Secure';
+  }
+  return cookieStr;
+}
+
+function buildAuthCookieHeaders(token, maxAgeSeconds = SESSION_DURATION_SECONDS, req = null, csrfToken = null) {
+  const csrf = csrfToken || generateCsrfToken();
+  return [
+    buildSessionCookieHeader(token, maxAgeSeconds, req),
+    buildCsrfCookieHeader(csrf, maxAgeSeconds, req)
+  ];
+}
+
+function clearAuthCookieHeaders(req = null) {
+  return [
+    clearSessionCookieHeader(req),
+    clearCsrfCookieHeader(req)
+  ];
+}
+
+/**
+ * Builds clear Set-Cookie header with identical path and security attributes.
+ */
+function clearSessionCookieHeader(req = null) {
+  const isSecure = (req && (req.secure || req.headers?.['x-forwarded-proto'] === 'https' || (typeof req.get === 'function' && req.get('x-forwarded-proto') === 'https'))) || process.env.NODE_ENV === 'production';
+  let cookieStr = 'delta_session_token=; Path=/; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT; SameSite=Lax; HttpOnly';
+  if (isSecure) {
+    cookieStr += '; Secure';
+  }
+  return cookieStr;
+}
+
+/**
+ * Validates Origin/Referer for state-changing requests authenticated solely via cookies.
+ */
+function validateCsrfForCookieAuth(req) {
+  const authHeader = req.headers?.['authorization'] || req.headers?.['x-access-token'];
+  if (authHeader) return true; // Bearer token authorization header is immune to CSRF
+
+  const method = (req.method || '').toUpperCase();
+  if (['GET', 'HEAD', 'OPTIONS'].includes(method)) return true;
+
+  const secFetchSite = String(req.headers?.['sec-fetch-site'] || '').toLowerCase();
+  if (secFetchSite === 'cross-site') return false;
+
+  const cookies = parseCookieHeader(req.headers?.cookie || '');
+  const csrfCookie = cookies.delta_csrf_token;
+  const csrfHeader = req.headers?.['x-csrf-token'];
+  const isExplicitCookieTransport = req.headers?.['x-auth-transport'] === 'cookie';
+
+  // Enforce double-submit CSRF validation whenever CSRF cookie or cookie transport is active
+  if (csrfCookie || csrfHeader || isExplicitCookieTransport) {
+    if (!csrfCookie || !csrfHeader || typeof csrfHeader !== 'string') {
+      return false;
+    }
+    const cookieBuf = Buffer.from(csrfCookie, 'utf8');
+    const headerBuf = Buffer.from(csrfHeader.trim(), 'utf8');
+    if (cookieBuf.length === 0 || cookieBuf.length !== headerBuf.length || !crypto.timingSafeEqual(cookieBuf, headerBuf)) {
+      return false;
+    }
+  }
+
+  const origin = req.headers?.origin;
+  const referer = req.headers?.referer;
+  const host = req.headers?.host;
+
+  if (!origin && !referer) {
+    return false; // State-changing cookie request with missing origin/referer
+  }
+
+  const targetUrl = origin || referer;
+  try {
+    const parsed = new URL(targetUrl);
+    const isLoopback = ['localhost', '127.0.0.1'].includes(parsed.hostname);
+    const matchesHost = host && (parsed.host === host || parsed.hostname === host.split(':')[0]);
+    const allowedCustom = process.env.ALLOWED_ORIGINS ? process.env.ALLOWED_ORIGINS.split(',').map(s => s.trim()) : [];
+    const isAllowedCustom = allowedCustom.includes(parsed.origin) || allowedCustom.includes(parsed.hostname);
+
+    return isLoopback || matchesHost || isAllowedCustom;
+  } catch (e) {
+    return false;
+  }
+}
+
+// In-memory Brute-Force Rate Limiter for Login Attempts
+const loginFailuresMap = new Map();
+const MAX_CONSECUTIVE_LOGIN_FAILURES = 5;
+const LOGIN_LOCKOUT_MS = 15 * 60 * 1000; // 15-minute lockout
+
+function recordLoginFailure(ip, username) {
+  const key = `${ip || '127.0.0.1'}_${(username || 'anon').toLowerCase().trim()}`;
+  const now = Date.now();
+  const entry = loginFailuresMap.get(key) || { count: 0, lockedUntil: 0 };
+  if (entry.lockedUntil > now) {
+    return entry;
+  }
+  entry.count++;
+  if (entry.count >= MAX_CONSECUTIVE_LOGIN_FAILURES) {
+    entry.lockedUntil = now + LOGIN_LOCKOUT_MS;
+  }
+  loginFailuresMap.set(key, entry);
+  return entry;
+}
+
+function isLoginThrottled(ip, username) {
+  const key = `${ip || '127.0.0.1'}_${(username || 'anon').toLowerCase().trim()}`;
+  const entry = loginFailuresMap.get(key);
+  if (!entry) return false;
+  if (entry.lockedUntil > Date.now()) {
+    return true;
+  }
+  if (entry.lockedUntil > 0 && entry.lockedUntil <= Date.now()) {
+    loginFailuresMap.delete(key);
+  }
+  return false;
+}
+
+function clearLoginFailures(ip, username) {
+  const key = `${ip || '127.0.0.1'}_${(username || 'anon').toLowerCase().trim()}`;
+  loginFailuresMap.delete(key);
+}
+
+// Periodic cleanup of expired revocations from SQLite WAL
+setInterval(() => {
+  try {
+    sqliteStore.purgeExpiredRevocations();
+  } catch (_) {}
+}, 30 * 60 * 1000);
+
 // Pre-seeded authorized operator accounts for live enterprise access
+// Passwords MUST be provided via environment variables (ADMIN_PASSWORD / OPERATOR_PASSWORD).
+// If unset, passwords return null, which disables local emergency fallback login for that account.
 const OPERATOR_CREDENTIALS = {
-  'admin_marcus': { id: 'usr_admin', name: 'Super Administrator', role: 'ADMIN', title: 'Super Admin & Systems Commander', password: process.env.ADMIN_PASSWORD || 'deltaAdmin2026!' },
-  'admin': { id: 'usr_admin', name: 'Super Administrator', role: 'ADMIN', title: 'Super Admin & Systems Commander', password: process.env.ADMIN_PASSWORD || 'deltaAdmin2026!' },
-  'aryan': { id: 'usr_aryan', name: 'Aryan Pandey', role: 'ADMIN', title: 'Super Admin & Systems Commander', password: process.env.ADMIN_PASSWORD || 'deltaAdmin2026!' },
-  'aryan.pandey777hyd@gmail.com': { id: 'usr_aryan_email', name: 'Aryan Pandey', role: 'ADMIN', title: 'Super Admin & Systems Commander', password: process.env.ADMIN_PASSWORD || 'deltaAdmin2026!' },
-  'aryan.pandey.spec@gmail.com': { id: 'usr_aryan_spec', name: 'Aryan Pandey', role: 'ADMIN', title: 'Super Admin & Systems Commander', password: process.env.ADMIN_PASSWORD || 'deltaAdmin2026!' },
-  'Suryansh': { id: 'usr_coord', name: 'Operations Coordinator', role: 'COORDINATOR', title: 'Lead Operations Coordinator', password: process.env.OPERATOR_PASSWORD || 'delta2026' },
-  'Aryan': { id: 'usr_safety', name: 'Aryan Pandey', role: 'ADMIN', title: 'Super Admin & Systems Commander', password: process.env.OPERATOR_PASSWORD || 'delta2026' },
-  'Shahid': { id: 'usr_ops', name: 'Operations Lead', role: 'COORDINATOR', title: 'Stage & Operations Coordinator', password: process.env.OPERATOR_PASSWORD || 'delta2026' },
-  'Volunteer': { id: 'usr_field', name: 'Field Marshal', role: 'VOLUNTEER', title: 'On-Ground Crowd Marshal', password: process.env.OPERATOR_PASSWORD || 'delta2026' }
+  'admin_marcus': {
+    id: 'usr_admin', name: 'Super Administrator', role: 'ADMIN', title: 'Super Admin & Systems Commander',
+    get password() { return process.env.ADMIN_PASSWORD || null; }
+  },
+  'admin': {
+    id: 'usr_admin', name: 'Super Administrator', role: 'ADMIN', title: 'Super Admin & Systems Commander',
+    get password() { return process.env.ADMIN_PASSWORD || null; }
+  },
+  'aryan': {
+    id: 'usr_aryan', name: 'Aryan Pandey', role: 'ADMIN', title: 'Super Admin & Systems Commander',
+    get password() { return process.env.ADMIN_PASSWORD || null; }
+  },
+  'aryan.pandey777hyd@gmail.com': {
+    id: 'usr_aryan_email', name: 'Aryan Pandey', role: 'ADMIN', title: 'Super Admin & Systems Commander',
+    get password() { return process.env.ADMIN_PASSWORD || null; }
+  },
+  'aryan.pandey.spec@gmail.com': {
+    id: 'usr_aryan_spec', name: 'Aryan Pandey', role: 'ADMIN', title: 'Super Admin & Systems Commander',
+    get password() { return process.env.ADMIN_PASSWORD || null; }
+  },
+  'Suryansh': {
+    id: 'usr_coord', name: 'Operations Coordinator', role: 'COORDINATOR', title: 'Lead Operations Coordinator',
+    get password() { return process.env.OPERATOR_PASSWORD || null; }
+  },
+  'coordinator@delta-engine.in': {
+    id: 'usr_coord', name: 'Operations Coordinator', role: 'COORDINATOR', title: 'Lead Operations Coordinator',
+    get password() { return process.env.OPERATOR_PASSWORD || null; }
+  },
+  'safety@delta-engine.in': {
+    id: 'usr_safety', name: 'Safety Officer', role: 'SAFETY_DIRECTOR', title: 'Life Safety Director',
+    get password() { return process.env.OPERATOR_PASSWORD || null; }
+  },
+  'Aryan': {
+    id: 'usr_safety', name: 'Aryan Pandey', role: 'ADMIN', title: 'Super Admin & Systems Commander',
+    get password() { return process.env.OPERATOR_PASSWORD || null; }
+  },
+  'Shahid': {
+    id: 'usr_ops', name: 'Operations Lead', role: 'COORDINATOR', title: 'Stage & Operations Coordinator',
+    get password() { return process.env.OPERATOR_PASSWORD || null; }
+  },
+  'Volunteer': {
+    id: 'usr_field', name: 'Field Marshal', role: 'VOLUNTEER', title: 'On-Ground Crowd Marshal',
+    get password() { return process.env.OPERATOR_PASSWORD || null; }
+  }
 };
 
 /**
@@ -426,13 +748,32 @@ function authenticateToken(req, res, next) {
   if (token) {
     const verified = verifyJwt(token);
     if (verified) {
+      if (verified.storageError) {
+        return res.status(503).json({
+          success: false,
+          error: 'SECURITY_STORE_UNAVAILABLE',
+          message: 'Security revocation authority is temporarily unreachable. Access denied.'
+        });
+      }
+
       if (verified.isRevoked) {
         return res.status(401).json({
           success: false,
           error: 'SESSION_REVOKED',
-          message: 'Your active session has been terminated by an Administrator.'
+          message: 'Your active session has been terminated or logged out.'
         });
       }
+
+      // If authenticated strictly via cookie on a state-changing request, perform CSRF Origin check
+      const authHeader = req.headers?.['authorization'] || req.headers?.['x-access-token'];
+      if (!authHeader && !validateCsrfForCookieAuth(req)) {
+        return res.status(403).json({
+          success: false,
+          error: 'CSRF_VALIDATION_FAILED',
+          message: 'State-changing request authenticated via cookie failed origin verification.'
+        });
+      }
+
       if (verified.sessionId) {
         touchActiveSession(verified.sessionId);
       }
@@ -466,6 +807,15 @@ function requireRole(allowedRoles = []) {
 
     const userRole = String(req.user.role || '').toUpperCase();
 
+    // Deny access if user has no assigned operational role
+    if (!userRole || userRole === 'UNASSIGNED' || userRole === 'DENIED') {
+      return res.status(403).json({
+        success: false,
+        error: 'ACCESS_DENIED_UNASSIGNED_ROLE',
+        message: 'Your account has been authenticated, but has not been assigned an operational role by a system administrator.'
+      });
+    }
+
     // ADMIN has universal permission override
     if (userRole === 'ADMIN' || userRole === 'SUPER_ADMIN' || normalizedAllowed.includes(userRole)) {
       return next();
@@ -477,6 +827,155 @@ function requireRole(allowedRoles = []) {
       message: `Role "${req.user.role}" does not have sufficient clearance. Required roles: ${allowedRoles.join(', ')}.`
     });
   };
+}
+
+// In-memory sliding window replay cache for sensor packets (cleans up entries older than 90 seconds)
+const sensorReplayCache = new Map();
+const SENSOR_MAX_CLOCK_DRIFT_MS = 60 * 1000; // 60 seconds allowable clock drift
+
+function cleanupSensorReplayCache() {
+  const now = Date.now();
+  for (const [nonce, expiresAt] of sensorReplayCache.entries()) {
+    if (now > expiresAt) sensorReplayCache.delete(nonce);
+  }
+  try { sqliteStore.purgeExpiredNonces(); } catch (_) {}
+}
+setInterval(cleanupSensorReplayCache, 30000);
+
+/**
+ * Express Middleware: authenticateDeviceOrOperator
+ * Closes the sensor intake gap by requiring:
+ * 1. Device credential:
+ *    - 'x-device-token', 'x-sensor-key', 'x-api-key' header or req.body.deviceKey
+ *      matching SENSOR_API_KEY / DEVICE_SECRET / 'delta-sensor-device-key-2026',
+ *    - OR an operator Bearer JWT with role ADMIN, COORDINATOR, SAFETY, or VOLUNTEER.
+ * 2. Replay Protection:
+ *    - Timestamp verification: x-timestamp header or req.body.timestamp / req.body.ts
+ *      within SENSOR_MAX_CLOCK_DRIFT_MS (60s) of server clock.
+ *    - Nonce verification: x-nonce header or req.body.nonce / packetId / msgId
+ *      checked against sliding window cache to block duplicate packets.
+ */
+function authenticateDeviceOrOperator(req, res, next) {
+  // 1. Authenticate identity (Device Key or Operator JWT)
+  const deviceToken = req.headers['x-device-token'] || req.headers['x-sensor-key'] || req.headers['x-api-key'] || req.body?.deviceKey;
+  const configuredDeviceKey = process.env.SENSOR_API_KEY || process.env.DEVICE_SECRET || 'delta-sensor-device-key-2026';
+
+  let isAuthenticated = false;
+  let callerType = 'UNAUTHENTICATED';
+
+  if (deviceToken && deviceToken === configuredDeviceKey) {
+    isAuthenticated = true;
+    callerType = 'DEVICE';
+    req.sensorDevice = {
+      id: req.headers['x-device-id'] || req.body?.deviceId || req.body?.gateId || req.body?.source || 'iot-sensor-node',
+      type: 'HARDWARE_DEVICE'
+    };
+  } else {
+    // Check if operator Bearer token or cookie session is provided
+    const hasHeaderToken = !!(req.headers?.['authorization'] || req.headers?.['x-access-token']);
+    const token = extractToken(req);
+    if (token) {
+      if (!hasHeaderToken && !validateCsrfForCookieAuth(req)) {
+        return res.status(403).json({
+          success: false,
+          error: 'CSRF_VALIDATION_FAILED',
+          message: 'Cross-site or unverified CSRF token rejected for cookie-authenticated telemetry.'
+        });
+      }
+      const verified = verifyJwt(token);
+      if (verified && !verified.isRevoked && ['ADMIN', 'COORDINATOR', 'SAFETY', 'VOLUNTEER', 'DEVICE'].includes(String(verified.role).toUpperCase())) {
+        isAuthenticated = true;
+        callerType = 'OPERATOR';
+        req.user = verified;
+      }
+    }
+  }
+
+  if (!isAuthenticated) {
+    return res.status(401).json({
+      success: false,
+      error: 'UNAUTHORIZED_SENSOR_INGRESS',
+      message: 'Access denied: Valid sensor device key (x-device-token) or operator authorization token required.'
+    });
+  }
+
+  // 2. Replay & Timestamp Verification
+  const rawTimestamp = req.headers['x-timestamp'] || req.body?.timestamp || req.body?.ts;
+  let parsedTimestamp = null;
+
+  if (rawTimestamp !== undefined && rawTimestamp !== null) {
+    if (typeof rawTimestamp === 'number') {
+      parsedTimestamp = rawTimestamp;
+    } else if (!isNaN(Number(rawTimestamp))) {
+      parsedTimestamp = Number(rawTimestamp);
+    } else {
+      parsedTimestamp = Date.parse(rawTimestamp);
+    }
+  }
+
+  const now = Date.now();
+  let operationalMode = 'DEMO_MODE';
+  try {
+    const { getOperationalMode } = require('./egressPolicy');
+    operationalMode = getOperationalMode();
+  } catch (_) {
+    operationalMode = process.env.DELTA_MODE || 'DEMO_MODE';
+  }
+
+  if (!parsedTimestamp || isNaN(parsedTimestamp)) {
+    if (operationalMode === 'OPERATIONAL' || operationalMode === 'SHADOW_MODE') {
+      return res.status(403).json({
+        success: false,
+        error: 'MISSING_SENSOR_TIMESTAMP',
+        message: 'Sensor packet rejected: x-timestamp header or timestamp body property required for replay prevention.'
+      });
+    }
+    parsedTimestamp = now;
+  }
+
+  const clockDrift = Math.abs(now - parsedTimestamp);
+  if (clockDrift > SENSOR_MAX_CLOCK_DRIFT_MS) {
+    return res.status(403).json({
+      success: false,
+      error: 'CLOCK_DRIFT_EXCESSIVE',
+      message: `Sensor packet rejected: timestamp clock drift ${clockDrift}ms exceeds max permitted ${SENSOR_MAX_CLOCK_DRIFT_MS}ms.`
+    });
+  }
+
+  // Check Nonce / Message Deduplication
+  const nonce = req.headers['x-nonce'] || req.body?.nonce || req.body?.packetId || req.body?.msgId;
+  if (nonce) {
+    const nonceStr = String(nonce);
+    const expiresAt = now + 90000;
+
+    // 1. Fast in-memory sliding window check
+    if (sensorReplayCache.has(nonceStr)) {
+      return res.status(409).json({
+        success: false,
+        error: 'REPLAY_ATTACK_DETECTED',
+        message: `Sensor packet with nonce "${nonceStr}" already processed within replay window.`
+      });
+    }
+
+    // 2. Persistent SQLite check (guarantees anti-replay defense survives server restart)
+    try {
+      const recorded = sqliteStore.checkAndRecordNonce(nonceStr, expiresAt);
+      if (recorded === false) {
+        sensorReplayCache.set(nonceStr, expiresAt);
+        return res.status(409).json({
+          success: false,
+          error: 'REPLAY_ATTACK_DETECTED',
+          message: `Sensor packet with nonce "${nonceStr}" already processed in persistent store. Replay defense triggered.`
+        });
+      }
+    } catch (_) {}
+
+    // Store in memory cache expiring in 90 seconds
+    sensorReplayCache.set(nonceStr, expiresAt);
+  }
+
+  req.sensorCallerType = callerType;
+  next();
 }
 
 // =========================================================================
@@ -528,6 +1027,67 @@ function getForensicAuditLogs(limit = 100) {
   return forensicAuditTrail.slice(-limit).reverse();
 }
 
+/**
+ * Strictly authoritative server-side role resolver.
+ * Rejects client-supplied user_metadata.role for ADMIN elevation.
+ * Eliminates substring email matching vulnerabilities (e.g. aryan_attacker@gmail.com).
+ * Uses SQLite WAL authorized_roles and immutable Supabase UID or canonical email.
+ * @param {object} userObject - Supabase user, local operator, or token payload
+ * @param {string} fallbackEmail - Optional email parameter
+ * @returns {{ role: string, title: string, isAuthoritative: boolean, source: string }}
+ */
+function resolveAuthoritativeRole(userObject, fallbackEmail = null) {
+  const uid = userObject?.id || null;
+  const email = (userObject?.email || fallbackEmail || '').trim().toLowerCase();
+  const meta = userObject?.user_metadata || {};
+  const appMeta = userObject?.app_metadata || {};
+
+  // 1. Check authoritative server store (SQLite WAL + explicit env whitelist)
+  const authRecord = sqliteStore.getAuthoritativeRole(uid, email);
+  if (authRecord) {
+    return {
+      role: authRecord.role,
+      title: authRecord.title || (authRecord.role === 'ADMIN' ? 'Super Admin & Systems Commander' : 'Lead Operations Coordinator'),
+      isAuthoritative: true,
+      source: authRecord.source
+    };
+  }
+
+  // 2. Check Supabase app_metadata (Server-controlled via service role only; users cannot edit this)
+  if (appMeta.role && typeof appMeta.role === 'string') {
+    const appRole = appMeta.role.toUpperCase();
+    const VALID_ROLES = ['ADMIN', 'COORDINATOR', 'SAFETY_DIRECTOR', 'VOLUNTEER'];
+    if (VALID_ROLES.includes(appRole)) {
+      return {
+        role: appRole,
+        title: appMeta.title || (appRole === 'ADMIN' ? 'Super Admin & Systems Commander' : 'Authorized Personnel'),
+        isAuthoritative: true,
+        source: 'SUPABASE_APP_METADATA'
+      };
+    }
+  }
+
+  // 3. User-editable user_metadata is NEVER trusted for authorization (Supabase official guidance)
+  // Treat user_metadata strictly as untrusted display data
+  if (meta.role) {
+    appendForensicAuditLog('UNAUTHORIZED_USER_METADATA_ROLE_IGNORED', email || uid || 'Unknown', 'UNASSIGNED', 'SECURITY_GUARD', {
+      reason: 'CLIENT_USER_METADATA_CANNOT_GRANT_ROLES',
+      ignoredRoleClaim: meta.role,
+      uid,
+      email
+    });
+    console.warn(`[Security Alert] Client-supplied user_metadata.role ("${meta.role}") ignored for identity ${email || uid}. Requires authoritative server mapping.`);
+  }
+
+  // 4. Identities without an authoritative mapping default strictly to UNASSIGNED state with zero operational clearance
+  return {
+    role: 'UNASSIGNED',
+    title: 'Unassigned Account (Pending Admin Clearance)',
+    isAuthoritative: false,
+    source: 'DEFAULT_UNASSIGNED'
+  };
+}
+
 module.exports = {
   escapeHtml,
   rateLimiter,
@@ -541,11 +1101,24 @@ module.exports = {
   OPERATOR_CREDENTIALS,
   authenticateToken,
   requireRole,
+  authenticateDeviceOrOperator,
   appendForensicAuditLog,
   getForensicAuditLogs,
   registerActiveSession,
   touchActiveSession,
   revokeActiveSession,
+  revokeToken,
   getActiveSessions,
-  detectSecurityDiscrepancies
+  detectSecurityDiscrepancies,
+  buildSessionCookieHeader,
+  clearSessionCookieHeader,
+  buildCsrfCookieHeader,
+  clearCsrfCookieHeader,
+  buildAuthCookieHeaders,
+  clearAuthCookieHeaders,
+  validateCsrfForCookieAuth,
+  recordLoginFailure,
+  isLoginThrottled,
+  clearLoginFailures,
+  resolveAuthoritativeRole
 };

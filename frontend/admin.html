@@ -17,29 +17,30 @@
   <script src="components/customCursor.js"></script>
   <script>
     // Immediate Synchronous Client-Side Administrator Authentication Gate
-    (function enforceAdminAuthentication() {
-      var token = null;
-      try { token = localStorage.getItem('delta_auth_token'); } catch (e) {}
-      if (!token) {
-        window.location.replace('login.html?redirect=admin.html');
-        return;
-      }
+    function enforceAdminAuthentication() {
+      try { localStorage.removeItem('delta_auth_token'); } catch (e) {}
+      document.documentElement.style.visibility = 'hidden';
+
       fetch('/api/auth/me', {
-        headers: { 'Authorization': 'Bearer ' + token }
+        credentials: 'same-origin',
+        cache: 'no-store'
       }).then(function (res) {
         if (!res.ok) throw new Error('Unauthorized');
         return res.json();
       }).then(function (data) {
         if (!data || !data.success || !data.user || String(data.user.role).toUpperCase() !== 'ADMIN') {
           alert('Access Denied: Super Admin role clearance is required.');
+          document.documentElement.style.visibility = 'visible';
+          document.documentElement.innerHTML = '<div style="background:#0f172a;color:#ffffff;min-height:100vh;display:flex;align-items:center;justify-content:center;font-family:sans-serif;font-weight:700;">Access Denied. Redirecting...</div>';
           window.location.replace('index.html?error=unauthorized');
         } else {
+          document.documentElement.style.visibility = 'visible';
           var nameEl = document.getElementById('admin-user-name');
           if (nameEl && data.user.name) nameEl.textContent = data.user.name;
 
           // Dynamically fetch and display real active sessions count
           fetch('/api/admin/sessions', {
-            headers: { 'Authorization': 'Bearer ' + token }
+            credentials: 'same-origin'
           }).then(function(r) { return r.ok ? r.json() : null; })
             .then(function(sData) {
               if (sData && typeof sData.activeCount === 'number') {
@@ -53,10 +54,23 @@
           localStorage.removeItem('delta_auth_token');
           localStorage.removeItem('delta_user_role');
           localStorage.removeItem('delta_user_name');
+          localStorage.removeItem('delta_session_id');
+          localStorage.removeItem('delta_user_session');
+          localStorage.removeItem('delta_user_email');
         } catch (e) {}
+        document.documentElement.style.visibility = 'visible';
+        document.documentElement.innerHTML = '<div style="background:#0f172a;color:#ffffff;min-height:100vh;display:flex;align-items:center;justify-content:center;font-family:sans-serif;font-weight:700;">Session Expired. Redirecting to Login...</div>';
         window.location.replace('login.html?redirect=admin.html&expired=true');
       });
-    })();
+    }
+
+    // Execute immediately on document parse
+    enforceAdminAuthentication();
+
+    // Intercept back-button bfcache restoration
+    window.addEventListener('pageshow', function (event) {
+      enforceAdminAuthentication();
+    });
   </script>
 </head>
 
@@ -70,6 +84,19 @@
     <img src="doodles/5003155.png" class="doodle-img doodle-500" alt="Doodle 5003155">
     <img src="doodles/2057748.png" class="doodle-img doodle-205" alt="Doodle 2057748">
     <img src="doodles/15711543.png" class="doodle-img doodle-157" alt="Doodle 15711543">
+  </div>
+
+  <!-- GLOBAL OPERATING MODE & DATA SOURCE PROVENANCE NEUBRUTALIST BANNER -->
+  <div id="delta-mode-banner" class="delta-mode-banner mode-demo" style="background:#fee2e2; border-bottom:3px solid #000; padding:8px 16px; font-family:'Space Grotesk',sans-serif; font-size:12px; font-weight:800; display:flex; justify-content:space-between; align-items:center; z-index:9999; flex-wrap:wrap; gap:8px;">
+    <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+      <span class="delta-mode-badge" style="background:#ef4444; color:#fff; padding:3px 10px; border:2px solid #000; box-shadow:2px 2px 0px #000; border-radius:6px; letter-spacing:0.5px;">MODE: DEMO_MODE</span>
+      <span class="delta-provenance-badge" style="background:#fef08a; color:#854d0e; padding:3px 10px; border:2px solid #000; box-shadow:2px 2px 0px #000; border-radius:6px;">SOURCE: SYNTHETIC SIMULATION</span>
+      <span class="delta-egress-badge" style="background:#fff; color:#000; padding:3px 10px; border:2px solid #000; border-radius:6px;">CLOUD EGRESS: 100% BLOCKED</span>
+    </div>
+    <div style="display:flex; align-items:center; gap:10px;">
+      <span style="font-size:11px; color:#374151; font-weight:700;">DECISION SUPPORT ONLY • ZERO PHYSICAL ACTUATION</span>
+      <span id="socket-conn-pill" style="background:#22c55e; color:#000; padding:2px 8px; border:2px solid #000; border-radius:4px; font-size:11px; font-weight:800;">● LIVE SOCKET</span>
+    </div>
   </div>
 
   <div class="container" style="padding-top: 24px;">
@@ -99,7 +126,7 @@
           <a href="signage.html" target="_blank" class="btn btn-sm btn-yellow" style="font-weight:700; text-decoration:none;" title="Open Dynamic Hallway TV Signage Display Portal">📺 Signage TV</a>
           <a href="index.html" class="btn btn-sm btn-blue" style="font-weight:700; text-decoration:none;">💻 OS
             Dashboard</a>
-          <a href="login.html" class="btn btn-sm btn-white" style="font-weight:700; text-decoration:none;">🚪 Logout</a>
+          <a href="#" id="btn-admin-logout" class="btn btn-sm btn-white btn-logout-trigger" onclick="if(window.logoutUser){window.logoutUser();}return false;" style="font-weight:700; text-decoration:none;">🚪 Logout</a>
         </div>
       </div>
 

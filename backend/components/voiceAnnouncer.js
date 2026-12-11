@@ -5,6 +5,7 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const { isCloudEgressPermitted } = require('./egressPolicy');
 
 const ELEVENLABS_API_KEY = process.env.ELEVENLABS_API_KEY || '';
 // Nico Robin Persona: Mature, confident, reassuring female voice ('EXAVITQu4vr4xnSDxMaL' - Sarah)
@@ -36,15 +37,23 @@ async function generateVenueVoiceAnnouncement(announcementText, customVoiceId) {
     };
   }
 
-  // If no API key configured, instantly return dedicated audio
-  if (!apiKey) {
-    console.log('[Voice Announcer] Serving dedicated Nico Robin audio announcement (cache_8ee777a0eb60.mp3).');
+  // Check Global Cloud Egress Policy (Blocked in DEMO_MODE and SHADOW_MODE)
+  const egress = isCloudEgressPermitted('ElevenLabs');
+  if (!egress.permitted || !apiKey) {
+    if (!egress.permitted) {
+      console.log(`[Voice Announcer] ${egress.reason} Serving dedicated local Nico Robin audio.`);
+    } else {
+      console.log('[Voice Announcer] Serving dedicated Nico Robin audio announcement (cache_8ee777a0eb60.mp3).');
+    }
     return {
       success: true,
       audioUrl: 'audio_announcements/cache_8ee777a0eb60.mp3',
       text: cleanText,
       timestamp: new Date().toLocaleTimeString(),
-      voice: 'Nico Robin (Calm & Elegant)'
+      voice: 'Nico Robin (Calm & Elegant)',
+      isSynthetic: egress.mode === 'DEMO_MODE',
+      isShadow: egress.mode === 'SHADOW_MODE',
+      note: egress.permitted ? 'Local audio cache engaged' : egress.reason
     };
   }
 

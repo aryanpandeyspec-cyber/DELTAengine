@@ -104,6 +104,83 @@ function initSqliteStore() {
       );
     `);
 
+    // 8. Schema: Persistent Nonces for Sensor Anti-Replay Defense
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS sensor_nonces (
+        nonce TEXT PRIMARY KEY,
+        received_at INTEGER NOT NULL,
+        expires_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_sensor_nonces_expires ON sensor_nonces(expires_at);
+    `);
+
+    // 9. Schema: Persistent Cryptographic Token & Session Revocations
+    // Survives process crashes and daemon restarts across all server instances.
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS revoked_tokens (
+        identifier TEXT PRIMARY KEY, -- Token signature or sessionId
+        type TEXT NOT NULL,         -- 'TOKEN_SIGNATURE' or 'SESSION_ID'
+        revoked_at INTEGER NOT NULL,
+        expires_at INTEGER NOT NULL,
+        revoked_by TEXT,
+        reason TEXT
+      );
+      CREATE INDEX IF NOT EXISTS idx_revoked_tokens_expires ON revoked_tokens(expires_at);
+    `);
+
+    // 10. Schema: Authoritative Role Hierarchy & Identity Mappings
+    // Authoritative server-controlled role resolution (rejects client-supplied user_metadata tampering)
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS authorized_roles (
+        identity_key TEXT PRIMARY KEY, -- Immutable Supabase UID, username, or canonical email
+        role TEXT NOT NULL,           -- 'ADMIN', 'COORDINATOR', 'SAFETY_DIRECTOR', etc.
+        title TEXT,
+        source TEXT NOT NULL,         -- 'SYSTEM_SEED', 'ADMIN_CONSOLE', 'ENV_CONFIG'
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_authorized_roles_role ON authorized_roles(role);
+    `);
+
+    const defaultAuthorized = [
+      { key: 'admin@delta-engine.in', role: 'ADMIN', title: 'Super Admin & Systems Commander', source: 'SYSTEM_SEED' },
+      { key: 'aryan.pandey777hyd@gmail.com', role: 'ADMIN', title: 'Lead Architect & Systems Commander', source: 'SYSTEM_SEED' },
+      { key: 'aryan.pandey.spec@gmail.com', role: 'ADMIN', title: 'Lead Architect & Systems Commander', source: 'SYSTEM_SEED' },
+      { key: 'usr_admin', role: 'ADMIN', title: 'Super Administrator', source: 'SYSTEM_SEED' },
+      { key: 'usr_aryan', role: 'ADMIN', title: 'Lead Architect', source: 'SYSTEM_SEED' },
+      { key: 'admin', role: 'ADMIN', title: 'Super Admin & Systems Commander', source: 'SYSTEM_SEED' },
+      { key: 'admin_marcus', role: 'ADMIN', title: 'Super Administrator', source: 'SYSTEM_SEED' },
+      { key: 'aryan', role: 'ADMIN', title: 'Lead Architect & Systems Commander', source: 'SYSTEM_SEED' },
+      { key: 'suryansh', role: 'COORDINATOR', title: 'Lead Operations Coordinator', source: 'SYSTEM_SEED' },
+      { key: 'coordinator@delta-engine.in', role: 'COORDINATOR', title: 'Lead Operations Coordinator', source: 'SYSTEM_SEED' },
+      { key: 'usr_coord', role: 'COORDINATOR', title: 'Lead Operations Coordinator', source: 'SYSTEM_SEED' },
+      { key: 'shahid', role: 'COORDINATOR', title: 'Stage & Operations Coordinator', source: 'SYSTEM_SEED' },
+      { key: 'shahid@delta-engine.in', role: 'COORDINATOR', title: 'Stage & Operations Coordinator', source: 'SYSTEM_SEED' },
+      { key: 'ops@delta-engine.in', role: 'COORDINATOR', title: 'Stage & Operations Coordinator', source: 'SYSTEM_SEED' },
+      { key: 'usr_ops', role: 'COORDINATOR', title: 'Stage & Operations Coordinator', source: 'SYSTEM_SEED' },
+      { key: 'safety', role: 'SAFETY_DIRECTOR', title: 'Life Safety Director', source: 'SYSTEM_SEED' },
+      { key: 'safety@delta-engine.in', role: 'SAFETY_DIRECTOR', title: 'Life Safety Director', source: 'SYSTEM_SEED' },
+      { key: 'volunteer', role: 'VOLUNTEER', title: 'Event Volunteer & Field Marshal', source: 'SYSTEM_SEED' },
+      { key: 'volunteer@delta-engine.in', role: 'VOLUNTEER', title: 'Event Volunteer & Field Marshal', source: 'SYSTEM_SEED' },
+      { key: 'usr_field', role: 'VOLUNTEER', title: 'On-Ground Crowd Marshal', source: 'SYSTEM_SEED' }
+    ];
+
+    const seedStmt = db.prepare(`
+      INSERT INTO authorized_roles (identity_key, role, title, source, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?)
+      ON CONFLICT(identity_key) DO UPDATE SET
+        role = excluded.role,
+        title = excluded.title,
+        updated_at = excluded.updated_at
+    `);
+
+    const now = Date.now();
+    for (const entry of defaultAuthorized) {
+      try {
+        seedStmt.run(entry.key.toLowerCase(), entry.role, entry.title, entry.source, now, now);
+      } catch (_) {}
+    }
+
     isInitialized = true;
     console.log('🏛️ [SQLite WAL Engine] Initialized embedded ACID storage:', DB_FILE);
     return db;
@@ -364,6 +441,219 @@ function getPersistedTasks() {
   }
 }
 
+/**
+ * Checks and atomically records a sensor nonce.
+ * Returns true if new nonce recorded successfully.
+ * Returns false if duplicate nonce detected (replay attempt).
+ * Returns null if database is unavailable.
+ */
+function checkAndRecordNonce(nonce, expiresAt) {
+  if (!db && !initSqliteStore()) return null;
+  const now = Date.now();
+  try {
+    const stmt = db.prepare(`
+      INSERT INTO sensor_nonces (nonce, received_at, expires_at)
+      VALUES (?, ?, ?)
+    `);
+    stmt.run(String(nonce), now, expiresAt);
+    return true;
+  } catch (err) {
+    if (err.message && (err.message.includes('UNIQUE constraint failed') || err.message.includes('PRIMARY KEY'))) {
+      return false; // Replay attack detected!
+    }
+    console.warn('[SQLite] checkAndRecordNonce error:', err.message);
+    return null;
+  }
+}
+
+/**
+ * Purges expired nonces from SQLite to maintain slim footprint.
+ */
+function purgeExpiredNonces() {
+  if (!db && !initSqliteStore()) return 0;
+  try {
+    const stmt = db.prepare('DELETE FROM sensor_nonces WHERE expires_at < ?');
+    const result = stmt.run(Date.now());
+    return result?.changes || 0;
+  } catch (err) {
+    return 0;
+  }
+}
+
+/**
+ * Persists a cryptographically revoked token signature or session ID to SQLite WAL.
+ * Ensures revocation survives server process restarts and cluster restarts.
+ * Returns an object with explicit success flag and error details.
+ */
+function recordRevokedToken(identifier, type, expiresAt, revokedBy = 'System', reason = 'User Logout') {
+  if (!identifier) return { success: false, error: 'IDENTIFIER_REQUIRED' };
+  if (!db && !initSqliteStore()) return { success: false, error: 'SQLITE_STORE_UNAVAILABLE' };
+  try {
+    const stmt = db.prepare(`
+      INSERT INTO revoked_tokens (identifier, type, revoked_at, expires_at, revoked_by, reason)
+      VALUES (?, ?, ?, ?, ?, ?)
+      ON CONFLICT(identifier) DO UPDATE SET
+        revoked_at = excluded.revoked_at,
+        expires_at = excluded.expires_at,
+        revoked_by = excluded.revoked_by,
+        reason = excluded.reason
+    `);
+    const result = stmt.run(String(identifier), type, Date.now(), Number(expiresAt) || (Date.now() + 14400000), revokedBy, reason);
+    if (!result || (result.changes === 0 && result.lastInsertRowid === 0)) {
+      return { success: false, error: 'NO_ROWS_MODIFIED' };
+    }
+    return { success: true };
+  } catch (err) {
+    console.warn('[SQLite] recordRevokedToken error:', err.message);
+    return { success: false, error: err.message };
+  }
+}
+
+/**
+ * Checks whether a token signature or sessionId has been revoked in persistent SQLite WAL.
+ * Returns explicit status object including storageError flag for fail-closed handling.
+ */
+function checkRevocationStatus(identifier) {
+  if (!identifier) return { revoked: false };
+  if (!db && !initSqliteStore()) {
+    return { revoked: true, storageError: true, error: 'SQLITE_STORE_UNAVAILABLE' };
+  }
+  try {
+    const stmt = db.prepare(`
+      SELECT 1 FROM revoked_tokens 
+      WHERE identifier = ? AND expires_at > ?
+      LIMIT 1
+    `);
+    const row = stmt.get(String(identifier), Date.now());
+    return { revoked: !!row, storageError: false };
+  } catch (err) {
+    console.warn('[SQLite] checkRevocationStatus error:', err.message);
+    // Fail-closed: storage failure is treated as potentially revoked to prevent security bypass
+    return { revoked: true, storageError: true, error: err.message };
+  }
+}
+
+/**
+ * Convenience boolean check that fails closed (returns true if revoked or store error).
+ */
+function isTokenOrSessionRevoked(identifier) {
+  const status = checkRevocationStatus(identifier);
+  return status.revoked;
+}
+
+/**
+ * Resolves authoritative role and title from SQLite store or environment whitelist.
+ * NEVER trusts client-supplied user_metadata or email substring!
+ * @param {string} identityKey - Supabase UID, username, or email
+ * @param {string} email - Optional fallback email
+ * @returns {{ role: string, title?: string, isAuthoritative: boolean, source: string } | null}
+ */
+function getAuthoritativeRole(identityKey, email = null) {
+  if (!db && !initSqliteStore()) {
+    // If SQLite is completely down, check emergency hardcoded whitelist to avoid total system lock-out
+    const fallbackAdmins = new Set([
+      'admin@delta-engine.in',
+      'aryan.pandey777hyd@gmail.com',
+      'aryan.pandey.spec@gmail.com',
+      'admin',
+      'aryan'
+    ]);
+    const keysToCheck = [identityKey, email].filter(Boolean).map(k => String(k).trim().toLowerCase());
+    for (const k of keysToCheck) {
+      if (fallbackAdmins.has(k)) {
+        return { role: 'ADMIN', title: 'Super Admin & Systems Commander', isAuthoritative: true, source: 'EMERGENCY_WHITELIST' };
+      }
+    }
+    return null;
+  }
+
+  // Check explicit environment variables if configured
+  const envAdminEmails = (process.env.DELTA_ADMIN_EMAILS || process.env.ADMIN_EMAILS || '')
+    .split(',')
+    .map(e => e.trim().toLowerCase())
+    .filter(Boolean);
+  const envAdminUids = (process.env.DELTA_ADMIN_UIDS || process.env.ADMIN_SUPABASE_UIDS || '')
+    .split(',')
+    .map(u => u.trim())
+    .filter(Boolean);
+
+  const keysToCheck = [identityKey, email].filter(Boolean).map(k => String(k).trim().toLowerCase());
+  for (const k of keysToCheck) {
+    if (envAdminEmails.includes(k) || envAdminUids.includes(k)) {
+      return { role: 'ADMIN', title: 'System Administrator (ENV)', isAuthoritative: true, source: 'ENV_CONFIG' };
+    }
+  }
+
+  try {
+    const stmt = db.prepare(`
+      SELECT role, title, source FROM authorized_roles
+      WHERE identity_key = ?
+      LIMIT 1
+    `);
+
+    for (const k of keysToCheck) {
+      const row = stmt.get(k);
+      if (row) {
+        return { role: row.role, title: row.title, isAuthoritative: true, source: row.source };
+      }
+    }
+  } catch (err) {
+    console.warn('[SQLite] getAuthoritativeRole error:', err.message);
+  }
+
+  return null;
+}
+
+/**
+ * Assigns or updates an authoritative role mapping in SQLite WAL.
+ * Only callable by authenticated server-side administrative procedures.
+ */
+function setAuthoritativeRole(identityKey, role, title = null, source = 'ADMIN_CONSOLE') {
+  if (!identityKey || !role) return false;
+  if (!db && !initSqliteStore()) return false;
+  try {
+    const stmt = db.prepare(`
+      INSERT INTO authorized_roles (identity_key, role, title, source, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?)
+      ON CONFLICT(identity_key) DO UPDATE SET
+        role = excluded.role,
+        title = excluded.title,
+        source = excluded.source,
+        updated_at = excluded.updated_at
+    `);
+    const now = Date.now();
+    stmt.run(String(identityKey).trim().toLowerCase(), String(role).toUpperCase(), title, source, now, now);
+    return true;
+  } catch (err) {
+    console.warn('[SQLite] setAuthoritativeRole error:', err.message);
+    return false;
+  }
+}
+
+/**
+ * Bounded storage maintenance: purges naturally expired revocations from SQLite.
+ * Tokens expired naturally are rejected anyway, so storage remains bounded.
+ */
+function purgeExpiredRevocations() {
+  if (!db && !initSqliteStore()) return 0;
+  try {
+    const stmt = db.prepare('DELETE FROM revoked_tokens WHERE expires_at <= ?');
+    const result = stmt.run(Date.now());
+    return result?.changes || 0;
+  } catch (err) {
+    return 0;
+  }
+}
+
+/**
+ * Test helper for fault injection: overrides or restores the underlying SQLite db instance.
+ */
+function _setDbForTesting(overrideDb) {
+  const prev = db;
+  db = overrideDb;
+  return prev;
+}
+
 module.exports = {
   recordTask,
   getPersistedTasks,
@@ -378,6 +668,15 @@ module.exports = {
   getRecentVenueShifts,
   getStorageMetrics,
   getSyncCursor,
-  setSyncCursor
+  setSyncCursor,
+  checkAndRecordNonce,
+  purgeExpiredNonces,
+  recordRevokedToken,
+  checkRevocationStatus,
+  isTokenOrSessionRevoked,
+  getAuthoritativeRole,
+  setAuthoritativeRole,
+  purgeExpiredRevocations,
+  _setDbForTesting
 };
 

@@ -146,8 +146,59 @@ async function runSelfHealingAgent(eventDescription, db, broadcast, options = {}
     }
   }
 
-  // AUTOMATIC EMAIL DISPATCH: Self-Healing Engine automatically composes & sends email to all personnel
-  if (notifications.length > 0) {
+  const conflictLog = logs.find(l => l.includes('[CONFLICT]') || l.includes('exceeds') || l.includes('Capacity'));
+  const actionLog = logs.find(l => l.includes('[Action') || l.includes('Moved') || l.includes('Relocated') || l.includes('Swapped') || l.includes('shifted') || l.includes('rescheduled') || l.includes('Spillover'));
+
+  const wasHealed = !!(conflictLog || actionLog || notifications.length > 0);
+  const conflictReason = conflictLog ? conflictLog.replace(/\[.*?\]/g, '').trim() : (notifications[0]?.message || '⚠️ Operational constraint violation detected.');
+  const destinationTarget = actionLog ? actionLog.replace(/\[.*?\]/g, '').trim() : '📍 Optimization Solver reallocating talk node to viable venue position.';
+
+  // HUMAN-IN-THE-LOOP SAFETY ARCHITECTURE:
+  // When Autopilot is PAUSED / disabled (db.autopilotEnabled === false) and this is an autonomous trigger (not explicit manual solver):
+  // Prevent zero-touch mutation of production schedule and defer external notices until human coordinator approval!
+  let isPendingApproval = false;
+  let stagedProposal = null;
+  if (wasHealed && db.autopilotEnabled === false && !options.isManual) {
+    isPendingApproval = true;
+    stagedProposal = {
+      id: 'prop_' + Date.now() + '_' + Math.floor(Math.random() * 1000),
+      timestamp: new Date().toISOString(),
+      eventDescription,
+      conflictReason,
+      destinationTarget,
+      proposedSchedule: JSON.parse(JSON.stringify(schedule)),
+      initialSchedule: JSON.parse(JSON.stringify(initialSchedule)),
+      notifications: JSON.parse(JSON.stringify(notifications)),
+      logs: [...logs],
+      status: 'PENDING_APPROVAL',
+      requiresApproval: true
+    };
+    if (!db.scheduleProposals) db.scheduleProposals = [];
+    db.scheduleProposals.unshift(stagedProposal);
+    if (db.scheduleProposals.length > 50) db.scheduleProposals.pop();
+
+    // Preserve live in-memory timetable until an authorized human coordinator signs off
+    for (const sId in initialSchedule) {
+      schedule[sId] = JSON.parse(JSON.stringify(initialSchedule[sId]));
+    }
+    db.schedule = schedule;
+    if (typeof db.syncScheduleEdges === 'function') db.syncScheduleEdges();
+
+    logs.push(`[Manual Co-Pilot] 🛡️ Autonomous mutation paused. Recommendation proposal ${stagedProposal.id} staged for Human Coordinator sign-off.`);
+
+    if (typeof appendForensicAuditLog === 'function') {
+      appendForensicAuditLog(
+        'SCHEDULE_PROPOSAL_STAGED',
+        'Human-in-the-Loop Recommender',
+        'SYSTEM_SOLVER',
+        destinationTarget,
+        { proposalId: stagedProposal.id, eventDescription, conflictReason }
+      );
+    }
+  }
+
+  // AUTOMATIC EMAIL & PA DISPATCH: Dispatched ONLY when approved or running in full Autopilot mode
+  if (notifications.length > 0 && !isPendingApproval) {
     const firstNotif = notifications[0];
     const healedTopicId = firstNotif.topicId;
     const healedTopic = healedTopicId ? graph.topics[healedTopicId] : null;
@@ -211,14 +262,7 @@ async function runSelfHealingAgent(eventDescription, db, broadcast, options = {}
     }).catch(err => console.warn('[SelfHealing Voice Notice]:', err.message));
   }
 
-  const conflictLog = logs.find(l => l.includes('[CONFLICT]') || l.includes('exceeds') || l.includes('Capacity'));
-  const actionLog = logs.find(l => l.includes('[Action') || l.includes('Moved') || l.includes('Relocated') || l.includes('Swapped') || l.includes('shifted') || l.includes('rescheduled') || l.includes('Spillover'));
-
-  const wasHealed = !!(conflictLog || actionLog || notifications.length > 0);
-  const conflictReason = conflictLog ? conflictLog.replace(/\[.*?\]/g, '').trim() : (notifications[0]?.message || '⚠️ Operational constraint violation detected.');
-  const destinationTarget = actionLog ? actionLog.replace(/\[.*?\]/g, '').trim() : '📍 Optimization Solver reallocating talk node to viable venue position.';
-
-  if (wasHealed && typeof appendForensicAuditLog === 'function') {
+  if (wasHealed && !isPendingApproval && typeof appendForensicAuditLog === 'function') {
     appendForensicAuditLog(
       'SCHEDULE_AUTONOMOUS_HEALED',
       'Deterministic Safety Engine',
@@ -228,11 +272,11 @@ async function runSelfHealingAgent(eventDescription, db, broadcast, options = {}
     );
   }
 
-  if (wasHealed && typeof db.persist === 'function') {
+  if (wasHealed && !isPendingApproval && typeof db.persist === 'function') {
     db.persist();
   }
 
-  if (wasHealed) {
+  if (wasHealed && !isPendingApproval) {
     try {
       sqliteStore.recordVenueShift(
         conflictReason || 'CAPACITY_CONFLICT',
@@ -250,7 +294,7 @@ async function runSelfHealingAgent(eventDescription, db, broadcast, options = {}
   }
 
   const updatePayload = {
-    type: 'SCHEDULE_HEALED',
+    type: isPendingApproval ? 'SCHEDULE_PROPOSAL_STAGED' : 'SCHEDULE_HEALED',
     data: {
       graph,
       schedule,
@@ -263,12 +307,26 @@ async function runSelfHealingAgent(eventDescription, db, broadcast, options = {}
       hasConflict: wasHealed,
       conflictReason,
       destinationTarget,
-      autopilotEnabled: db.autopilotEnabled !== false
+      autopilotEnabled: db.autopilotEnabled !== false,
+      isPendingApproval,
+      proposal: stagedProposal
     }
   };
   broadcast(updatePayload);
 
-  return { schedule, initialSchedule, logs, notifications, swarmChat, hasConflict: wasHealed, conflictReason, destinationTarget, autopilotEnabled: db.autopilotEnabled !== false };
+  return {
+    schedule,
+    initialSchedule,
+    logs,
+    notifications,
+    swarmChat,
+    hasConflict: wasHealed,
+    conflictReason,
+    destinationTarget,
+    autopilotEnabled: db.autopilotEnabled !== false,
+    isPendingApproval,
+    proposal: stagedProposal
+  };
 }
 
 function formatHour(hourDec) {

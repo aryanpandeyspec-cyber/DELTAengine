@@ -15,9 +15,9 @@ class LoginScreen extends StatefulWidget {
 }
 
 class _LoginScreenState extends State<LoginScreen> with SingleTickerProviderStateMixin {
-  final _nameController = TextEditingController(text: 'Aryan Pandey');
-  final _emailController = TextEditingController(text: 'aryan.pandey777hyd@gmail.com');
-  final _passwordController = TextEditingController(text: 'deltaAdmin2026!');
+  final _nameController = TextEditingController();
+  final _emailController = TextEditingController();
+  final _passwordController = TextEditingController();
   final _api = ApiService();
 
   bool _isLoading = false;
@@ -36,7 +36,6 @@ class _LoginScreenState extends State<LoginScreen> with SingleTickerProviderStat
       'title': 'Super Admin',
       'name': 'Aryan Pandey',
       'email': 'aryan.pandey777hyd@gmail.com',
-      'pass': 'deltaAdmin2026!',
       'icon': Icons.admin_panel_settings,
       'color': DeltaColors.mustard,
       'tag': 'SUPER ADMIN',
@@ -48,7 +47,6 @@ class _LoginScreenState extends State<LoginScreen> with SingleTickerProviderStat
       'title': 'Lead Ops',
       'name': 'Suryansh Sharma',
       'email': 'coordinator@delta-engine.in',
-      'pass': 'delta2026',
       'icon': Icons.alt_route,
       'color': DeltaColors.skyAqua,
       'tag': 'OPS LEAD',
@@ -60,7 +58,6 @@ class _LoginScreenState extends State<LoginScreen> with SingleTickerProviderStat
       'title': 'NFPA Marshal',
       'name': 'Safety Officer',
       'email': 'safety@delta-engine.in',
-      'pass': 'delta2026',
       'icon': Icons.local_police,
       'color': DeltaColors.coralRed,
       'tag': 'FIRE MARSHAL',
@@ -72,7 +69,6 @@ class _LoginScreenState extends State<LoginScreen> with SingleTickerProviderStat
       'title': 'Field Marshal',
       'name': 'Shahid',
       'email': 'volunteer@delta-engine.in',
-      'pass': 'delta2026',
       'icon': Icons.how_to_reg,
       'color': DeltaColors.neonCyan,
       'tag': 'FIELD DESK',
@@ -172,32 +168,11 @@ class _LoginScreenState extends State<LoginScreen> with SingleTickerProviderStat
   }
 
   void _handleInstantDemoBypass() {
-    HapticFeedback.heavyImpact();
-    WebSocketService().connect();
-
-    final activePreset = _rolePresets.firstWhere(
-      (r) => r['id'] == _selectedRole,
-      orElse: () => _rolePresets[0],
-    );
-
-    final demoSession = OperatorSession(
-      id: 'field-${DateTime.now().millisecondsSinceEpoch % 10000}',
-      name: _nameController.text.trim().isNotEmpty ? _nameController.text.trim() : activePreset['name'] as String,
-      email: _emailController.text.trim().isNotEmpty ? _emailController.text.trim() : activePreset['email'] as String,
-      role: _selectedRole.toUpperCase(),
-      token: 'jwt-delta-enterprise-field-pass',
-      sessionId: 'sess-field-${DateTime.now().millisecondsSinceEpoch}',
-      expiresAt: DateTime.now().add(const Duration(hours: 3)),
-      rememberMe: _rememberMe,
-    );
-
-    if (_rememberMe) {
-      _api.saveSessionToStorage(demoSession);
-    }
-
-    Navigator.of(context).pushReplacement(
-      MaterialPageRoute(
-        builder: (_) => CockpitScreen(session: demoSession),
+    HapticFeedback.lightImpact();
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text('Unauthenticated demo bypass is disabled. Please sign in with your authorized credentials.', style: GoogleFonts.spaceGrotesk()),
+        backgroundColor: DeltaColors.coralRed,
       ),
     );
   }
@@ -612,7 +587,7 @@ class _LoginScreenState extends State<LoginScreen> with SingleTickerProviderStat
                                 _selectedRole = role['id'] as String;
                                 _nameController.text = role['name'] as String;
                                 _emailController.text = role['email'] as String;
-                                _passwordController.text = role['pass'] as String;
+                                _passwordController.clear();
                               });
                             },
                             child: AnimatedContainer(

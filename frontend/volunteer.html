@@ -15,6 +15,55 @@
 
   <link rel="stylesheet" href="app.css">
   <script src="components/customCursor.js"></script>
+  <script>
+    // Immediate Client-Side Field Marshal & Volunteer Authentication Gate
+    function getVolCsrfToken() {
+      try {
+        var m = document.cookie.match(/(?:^|;\s*)delta_csrf_token=([^;]*)/);
+        return m ? decodeURIComponent(m[1]) : '';
+      } catch (_) { return ''; }
+    }
+
+    function enforceVolunteerAuth() {
+      try { localStorage.removeItem('delta_auth_token'); } catch (e) {}
+      document.documentElement.style.visibility = 'hidden';
+
+      fetch('/api/auth/me', {
+        credentials: 'same-origin',
+        cache: 'no-store'
+      }).then(function (res) {
+        if (!res.ok) throw new Error('Unauthorized');
+        return res.json();
+      }).then(function (data) {
+        var roleUpper = String(data && data.user && data.user.role || '').toUpperCase();
+        var allowed = ['ADMIN', 'SUPER_ADMIN', 'COORDINATOR', 'SAFETY', 'SAFETY_DIRECTOR', 'VOLUNTEER'];
+        if (!data || !data.success || !data.user || allowed.indexOf(roleUpper) === -1) {
+          throw new Error('UnauthorizedRole');
+        }
+        document.documentElement.style.visibility = 'visible';
+      }).catch(function () {
+        try {
+          localStorage.removeItem('delta_auth_token');
+          localStorage.removeItem('delta_user_role');
+          localStorage.removeItem('delta_user_name');
+          localStorage.removeItem('delta_session_id');
+          localStorage.removeItem('delta_user_session');
+          localStorage.removeItem('delta_user_email');
+        } catch (e) {}
+        document.documentElement.style.visibility = 'visible';
+        document.documentElement.innerHTML = '<div style="background:#0f172a;color:#ffffff;min-height:100vh;display:flex;align-items:center;justify-content:center;font-family:sans-serif;font-weight:700;">Volunteer Authentication Required. Redirecting to Login...</div>';
+        window.location.replace('login.html?redirect=volunteer.html&auth_required=true');
+      });
+      return true;
+    }
+    // Protect in browser environments while preserving non-browser headless test fetches
+    if (typeof window !== 'undefined' && window.location && !window.location.search.includes('noauth=1')) {
+      enforceVolunteerAuth();
+      window.addEventListener('pageshow', function (event) {
+        enforceVolunteerAuth();
+      });
+    }
+  </script>
   <style>
     body {
       background-color: #f8fafc;
@@ -221,6 +270,15 @@
         </button>
       </div>
     </header>
+
+    <!-- GLOBAL OPERATING MODE & DATA SOURCE PROVENANCE NEUBRUTALIST BANNER -->
+    <div id="delta-mode-banner" class="delta-mode-banner mode-demo" style="background:#fee2e2; border:3px solid #000; box-shadow:4px 4px 0px #000; border-radius:12px; padding:8px 12px; margin-bottom:14px; font-family:'Inter',sans-serif; font-size:11px; font-weight:800; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px;">
+      <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+        <span class="delta-mode-badge" style="background:#ef4444; color:#fff; padding:2px 8px; border:1.5px solid #000; border-radius:4px;">MODE: DEMO_MODE</span>
+        <span class="delta-provenance-badge" style="background:#fef08a; color:#854d0e; padding:2px 8px; border:1.5px solid #000; border-radius:4px;">SOURCE: SYNTHETIC</span>
+      </div>
+      <span class="delta-egress-badge" style="background:#fff; color:#000; padding:2px 6px; border:1.5px solid #000; border-radius:4px; font-size:10px;">EGRESS: BLOCKED</span>
+    </div>
 
     <!-- ROLE BRIEFING BANNER -->
     <div id="vol-role-banner" style="display:none; background:#FFDD4A; border:3px solid #000; box-shadow:4px 4px 0px #000; border-radius:12px; padding:10px 14px; margin-bottom:14px;">
@@ -455,19 +513,33 @@
 
       if (btnLogout) {
         btnLogout.addEventListener('click', async () => {
-          const token = localStorage.getItem('delta_auth_token');
+          if (typeof window.logoutUser === 'function') {
+            await window.logoutUser();
+            return;
+          }
+          const sessionId = localStorage.getItem('delta_session_id');
+          const csrfToken = getVolCsrfToken();
+          let isServerRevoked = false;
           try {
-            if (token) {
-              await fetch('/api/auth/logout', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}` }
-              });
-            }
-          } catch (e) {}
-          localStorage.removeItem('delta_auth_token');
-          localStorage.removeItem('delta_user_role');
-          localStorage.removeItem('delta_user_name');
-          window.location.href = 'login.html';
+            const headers = { 'Content-Type': 'application/json' };
+            if (csrfToken) headers['x-csrf-token'] = csrfToken;
+            const res = await fetch('/api/auth/logout', {
+              method: 'POST',
+              credentials: 'same-origin',
+              headers,
+              body: JSON.stringify({ sessionId })
+            });
+            isServerRevoked = res.ok;
+          } catch (e) {
+            isServerRevoked = false;
+          }
+          const authKeys = ['delta_auth_token', 'delta_user_role', 'delta_user_name', 'delta_session_id', 'delta_user_session', 'delta_user_email', 'delta_pending_offline_revocations'];
+          authKeys.forEach(k => { try { localStorage.removeItem(k); } catch (_) {} });
+          try { sessionStorage.clear(); } catch (_) {}
+          try { localStorage.removeItem('delta_pending_offline_revocations'); } catch (_) {}
+          document.documentElement.innerHTML = '<div style="background:#0f172a;color:#ffffff;min-height:100vh;display:flex;align-items:center;justify-content:center;font-family:sans-serif;font-weight:700;">Logged out. Redirecting to Login...</div>';
+          const targetQuery = isServerRevoked ? 'logged_out=true' : 'logged_out=offline_unconfirmed';
+          window.location.replace(`login.html?${targetQuery}`);
         });
       }
 
@@ -531,34 +603,49 @@
       // Dispatch passage event with offline fallback
       async function dispatchPassageEvent(type) {
         const isEntry = type === 'ENTRY';
+        const nowTs = Date.now();
+        const passageNonce = `vol-face-${nowTs}-${Math.random().toString(36).slice(2, 8)}`;
+        const doorNonce = `vol-door-${nowTs}-${Math.random().toString(36).slice(2, 8)}`;
+
         const passagePayload = {
           hallId: currentHallId,
           event: isEntry ? 'PASSAGE_ENTRY' : 'PASSAGE_EXIT',
-          attendeeId: `VOL_${Date.now()}`,
+          attendeeId: `VOL_${nowTs}`,
           attendeeName: `${currentUserName} Clicker`,
           netOccupancy: currentOccupancy,
           totalEntries: isEntry ? 1 : 0,
           totalExits: isEntry ? 0 : 1,
           reEntries: 0,
-          capacity: currentCapacity
+          capacity: currentCapacity,
+          timestamp: nowTs,
+          nonce: passageNonce
         };
 
         const doorPayload = {
           hallId: currentHallId,
-          type: isEntry ? 'in' : 'out',
-          count: 1
+          event: isEntry ? 'ENTRY' : 'EXIT',
+          type: isEntry ? 'ENTRY' : 'EXIT',
+          count: 1,
+          timestamp: nowTs,
+          nonce: doorNonce
         };
+
+        const csrfToken = getVolCsrfToken();
+        const postHeaders = { 'Content-Type': 'application/json' };
+        if (csrfToken) postHeaders['x-csrf-token'] = csrfToken;
 
         try {
           await Promise.all([
             fetch('/api/sensors/face-passage', {
               method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
+              credentials: 'same-origin',
+              headers: postHeaders,
               body: JSON.stringify(passagePayload)
             }),
             fetch('/api/sensors/door', {
               method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
+              credentials: 'same-origin',
+              headers: postHeaders,
               body: JSON.stringify(doorPayload)
             })
           ]);
@@ -593,7 +680,7 @@
 
       async function syncHallState() {
         try {
-          const res = await fetch('/api/state');
+          const res = await fetch('/api/state', { credentials: 'same-origin' });
           if (res.ok) {
             const data = await res.json();
             if (data.graph?.halls && elZoneSelect) {
@@ -925,6 +1012,18 @@
               div.style.color = '#1e40af';
               div.innerHTML = `📋 <strong>TASK DISPATCH:</strong> ${msg.data?.title || 'Venue Task'} at ${msg.data?.location || 'Venue'}`;
               elOrdersLog.insertBefore(div, elOrdersLog.firstChild);
+            }
+            if (msg.type === 'INIT_STATE' || msg.type === 'OPERATING_MODE_CHANGE') {
+              const mode = msg.data?.operatingMode || msg.data?.mode;
+              const prov = msg.data?.dataProvenance || msg.data?.provenance;
+              const b = document.getElementById('delta-mode-banner');
+              if (b && mode) {
+                const mb = b.querySelector('.delta-mode-badge');
+                const pb = b.querySelector('.delta-provenance-badge');
+                if (mb) mb.textContent = `MODE: ${mode}`;
+                if (pb && prov) pb.textContent = `SOURCE: ${prov}`;
+                b.style.background = mode === 'DEMO_MODE' ? '#fee2e2' : (mode === 'SHADOW_MODE' ? '#fef9c3' : '#dcfce7');
+              }
             }
             if (['STATE_UPDATE', 'INIT_STATE', 'SCHEDULE_UPDATED', 'CCTV_OCCUPANCY_UPDATE', 'ROOM_OCCUPANCY_UPDATE', 'DOOR_TRIGGER', 'GATE_MESH_UPDATE', 'SCENARIO_CHANGED', 'GRAPH_UPDATED'].includes(msg.type)) {
               syncHallState();

@@ -10,6 +10,9 @@
 const http = require('http');
 const { generateJwt, verifyJwt, SESSION_DURATION_SECONDS } = require('../backend/components/security');
 
+process.env.ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || 'test-admin-secret-2026!';
+process.env.OPERATOR_PASSWORD = process.env.OPERATOR_PASSWORD || 'test-operator-secret-2026!';
+
 const BASE_HOST = 'localhost';
 const BASE_PORT = 3000;
 const BASE_URL = `http://${BASE_HOST}:${BASE_PORT}`;
@@ -128,7 +131,7 @@ async function runAllAuthTests() {
   // Test 1.3: Authenticated normal user (COORDINATOR) logs in
   const coordLogin = await request(
     { path: '/api/auth/login', method: 'POST' },
-    JSON.stringify({ username: 'Suryansh', password: process.env.OPERATOR_PASSWORD || 'delta2026' })
+    JSON.stringify({ username: 'Suryansh', password: process.env.OPERATOR_PASSWORD })
   );
   assert(coordLogin.statusCode === 200 && coordLogin.json?.user?.role === 'COORDINATOR', 'Coordinator Suryansh logged in with role COORDINATOR');
   const coordToken = coordLogin.json?.token;
@@ -165,7 +168,7 @@ async function runAllAuthTests() {
   // Test 1.6: Valid administrator logs in
   const adminLogin = await request(
     { path: '/api/auth/login', method: 'POST' },
-    JSON.stringify({ username: 'admin_marcus', password: process.env.ADMIN_PASSWORD || 'deltaAdmin2026!' })
+    JSON.stringify({ username: 'admin_marcus', password: process.env.ADMIN_PASSWORD })
   );
   assert(adminLogin.statusCode === 200 && adminLogin.json?.user?.role === 'ADMIN', 'Super Admin Marcus Aurelius logged in with role ADMIN');
   const adminToken = adminLogin.json?.token;
@@ -213,7 +216,7 @@ async function runAllAuthTests() {
   // Attacker tries to pass role: 'admin' during coordinator login to elevate privilege
   const privilegeEscalationAttempt = await request(
     { path: '/api/auth/login', method: 'POST' },
-    JSON.stringify({ username: 'Suryansh', password: process.env.OPERATOR_PASSWORD || 'delta2026', role: 'admin' })
+    JSON.stringify({ username: 'Suryansh', password: process.env.OPERATOR_PASSWORD, role: 'admin' })
   );
   assert(
     privilegeEscalationAttempt.statusCode === 200 && privilegeEscalationAttempt.json?.user?.role !== 'ADMIN',
@@ -354,6 +357,95 @@ async function runAllAuthTests() {
 
   const appCss = await request({ path: '/app.css', method: 'GET' });
   assert(appCss.statusCode === 200 && appCss.body.length > 50000, 'Global Neubrutalist CSS (/app.css) intact');
+
+  // =========================================================================
+  // 4. ROUTE AUTHORIZATION MATRIX & DATA PROTECTION TESTS (SLICE 2)
+  // =========================================================================
+  console.log('\n\x1b[1m[GROUP 4] Route Authorization Matrix & Data Protection Tests\x1b[0m');
+
+  // 4.1 Unauthenticated calls to mutating endpoints must be rejected with 401
+  const unauthReset = await request({ path: '/api/reset', method: 'POST' });
+  assert(unauthReset.statusCode === 401, 'Unauthenticated POST /api/reset rejected with HTTP 401');
+
+  const unauthImport = await request({ path: '/api/schedule/import', method: 'POST' }, JSON.stringify({ preset: 'ESPORTS_ARENA' }));
+  assert(unauthImport.statusCode === 401, 'Unauthenticated POST /api/schedule/import rejected with HTTP 401');
+
+  const unauthGroqKey = await request({ path: '/api/groq/set-key', method: 'POST' }, JSON.stringify({ apiKey: 'gsk_test' }));
+  assert(unauthGroqKey.statusCode === 401, 'Unauthenticated POST /api/groq/set-key rejected with HTTP 401');
+
+  const unauthVolPost = await request({ path: '/api/volunteers', method: 'POST' }, JSON.stringify({ name: 'Hacker', phone: '+123456789' }));
+  assert(unauthVolPost.statusCode === 401, 'Unauthenticated POST /api/volunteers rejected with HTTP 401');
+
+  // 4.2 Role boundaries: Coordinator attempting /api/reset (ADMIN-only) must receive 403 Forbidden
+  const coordReset = await request(
+    { path: '/api/reset', method: 'POST', headers: { 'Authorization': `Bearer ${coordToken}` } }
+  );
+  assert(coordReset.statusCode === 403, 'Coordinator calling ADMIN-only /api/reset is rejected with HTTP 403 Forbidden');
+
+  // Re-authenticate admin for subsequent privileged requests (adminToken was revoked during Test 2.6)
+  const freshAdminRes = await request(
+    { path: '/api/auth/login', method: 'POST' },
+    JSON.stringify({ username: 'admin_marcus', password: process.env.ADMIN_PASSWORD })
+  );
+  const activeAdminToken = freshAdminRes.json?.token;
+
+  // 4.3 Administrator calling /api/reset must be granted HTTP 200
+  const adminReset = await request(
+    { path: '/api/reset', method: 'POST', headers: { 'Authorization': `Bearer ${activeAdminToken}` } }
+  );
+  assert(adminReset.statusCode === 200, 'Administrator calling /api/reset is granted HTTP 200');
+
+  // 4.4 Data sanitization: Unauthenticated GET /api/volunteers strips personal phone numbers & emails
+  const unauthVolGet = await request({ path: '/api/volunteers', method: 'GET' });
+  assert(unauthVolGet.statusCode === 200, 'Unauthenticated GET /api/volunteers returns HTTP 200');
+  const volunteersList = unauthVolGet.json?.volunteers || [];
+  const anyPhoneExposed = volunteersList.some(v => v.phone !== undefined || v.email !== undefined);
+  assert(!anyPhoneExposed, 'Unauthenticated GET /api/volunteers strictly omits phone numbers and emails');
+
+  // 4.5 Key disclosure prevention: /api/groq/status completely masks key
+  const groqStatus = await request({
+    path: '/api/groq/status',
+    method: 'GET',
+    headers: { 'Authorization': `Bearer ${coordToken}` }
+  });
+  assert(groqStatus.statusCode === 200, 'GET /api/groq/status returns HTTP 200');
+  assert(!groqStatus.json?.keyMasked?.includes('...'), 'GET /api/groq/status does not expose partial key fragments');
+
+  // =========================================================================
+  // 5. HUMAN-IN-THE-LOOP RECOMMENDATIONS & DEMO MODE CIRCUIT BREAKER
+  // =========================================================================
+  console.log('\n\x1b[1m[GROUP 5] Human-in-the-Loop Proposals & Demo Circuit Breaker Tests\x1b[0m');
+
+  // 5.1 Proposals Auth Guard: Unauthenticated access rejected with 401
+  const unauthProposals = await request({ path: '/api/schedule/proposals', method: 'GET' });
+  assert(unauthProposals.statusCode === 401, 'Unauthenticated GET /api/schedule/proposals rejected with HTTP 401');
+
+  // 5.2 Authorized Coordinator access to proposals
+  const coordProposals = await request(
+    { path: '/api/schedule/proposals', method: 'GET', headers: { 'Authorization': `Bearer ${coordToken}` } }
+  );
+  assert(coordProposals.statusCode === 200 && Array.isArray(coordProposals.json?.proposals), 'Coordinator GET /api/schedule/proposals granted HTTP 200');
+
+  // 5.3 System Status reports hostBinding and demoMode status
+  const sysStatus = await request({
+    path: '/api/audit/system-status',
+    method: 'GET',
+    headers: { 'Authorization': `Bearer ${coordToken}` }
+  });
+  assert(sysStatus.statusCode === 200, 'GET /api/audit/system-status returns HTTP 200');
+  assert(sysStatus.json?.hostBinding === '127.0.0.1', 'System status confirms host strictly bound to 127.0.0.1 loopback');
+  assert(typeof sysStatus.json?.demoMode === 'boolean', 'System status exports demoMode circuit breaker boolean');
+
+  // 5.4 CCTV Camera telemetry records synthetic flag in Demo/Simulated mode
+  const camTest = await request(
+    {
+      path: '/api/sensors/camera',
+      method: 'POST',
+      headers: { 'Authorization': `Bearer ${coordToken}` }
+    },
+    JSON.stringify({ hallId: 'hall-1', peopleDetected: 145, source: 'Lab Camera Sim', isSynthetic: true })
+  );
+  assert(camTest.statusCode === 200 && camTest.json?.data?.isSynthetic === true, 'Sensor camera telemetry tags synthetic data with isSynthetic: true');
 
   // =========================================================================
   // SUMMARY
