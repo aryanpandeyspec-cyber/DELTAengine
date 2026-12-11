@@ -870,6 +870,7 @@ app.get('/api/auth/provider-status', (req, res) => {
   });
 
   probeReq.on('error', (err) => {
+    if (res.headersSent) return;
     res.json({
       success: false,
       provider,
@@ -878,14 +879,16 @@ app.get('/api/auth/provider-status', (req, res) => {
     });
   });
 
-  probeReq.setTimeout(4000, () => {
+  probeReq.setTimeout(8000, () => {
+    if (!res.headersSent) {
+      res.json({
+        success: true,
+        provider,
+        enabled: false,
+        error: 'Supabase provider probe timeout'
+      });
+    }
     probeReq.destroy();
-    res.json({
-      success: true,
-      provider,
-      enabled: false,
-      error: 'Supabase provider probe timeout'
-    });
   });
 });
 
