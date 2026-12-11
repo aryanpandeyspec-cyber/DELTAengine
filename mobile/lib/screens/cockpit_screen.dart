@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
@@ -1636,13 +1637,14 @@ class _CockpitScreenState extends State<CockpitScreen> with TickerProviderStateM
     final roleColor = _getRoleColor(widget.session.role);
 
     return Scaffold(
+      backgroundColor: DeltaColors.canvas,
       appBar: AppBar(
-        backgroundColor: const Color(0xFF0C1019),
+        backgroundColor: DeltaColors.canvas,
         elevation: 0,
         titleSpacing: 10,
         toolbarHeight: 62,
         shape: const Border(
-          bottom: BorderSide(color: Color(0xFF1E283D), width: 1.0),
+          bottom: BorderSide(color: DeltaColors.cardBorder, width: 1.0),
         ),
         title: Row(
           children: [
@@ -1651,13 +1653,9 @@ class _CockpitScreenState extends State<CockpitScreen> with TickerProviderStateM
               height: 34,
               padding: const EdgeInsets.all(4),
               decoration: BoxDecoration(
-                gradient: const LinearGradient(
-                  colors: [Color(0xFF1E283E), Color(0xFF101625)],
-                  begin: Alignment.topLeft,
-                  end: Alignment.bottomRight,
-                ),
-                borderRadius: BorderRadius.circular(9),
-                border: Border.all(color: const Color(0xFF38BDF8).withValues(alpha: 0.35), width: 1.0),
+                color: DeltaColors.subcard,
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(color: DeltaColors.voltLime.withValues(alpha: 0.35), width: 1.0),
               ),
               child: Image.asset(
                 'assets/images/delta_emblem.png',
@@ -1672,11 +1670,11 @@ class _CockpitScreenState extends State<CockpitScreen> with TickerProviderStateM
                 children: [
                   Text(
                     'DELTA ENGINE',
-                    style: GoogleFonts.outfit(
+                    style: GoogleFonts.inter(
                       fontSize: 15.5,
-                      fontWeight: FontWeight.w900,
-                      color: Colors.white,
-                      letterSpacing: 0.4,
+                      fontWeight: FontWeight.w800,
+                      color: DeltaColors.textLight,
+                      letterSpacing: 0.3,
                     ),
                     overflow: TextOverflow.ellipsis,
                   ),
@@ -1686,13 +1684,13 @@ class _CockpitScreenState extends State<CockpitScreen> with TickerProviderStateM
                       Container(
                         padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
                         decoration: BoxDecoration(
-                          color: roleColor.withValues(alpha: 0.18),
+                          color: DeltaColors.subcard,
                           borderRadius: BorderRadius.circular(4),
-                          border: Border.all(color: roleColor.withValues(alpha: 0.4), width: 0.7),
+                          border: Border.all(color: DeltaColors.cardBorder, width: 0.8),
                         ),
                         child: Text(
                           (widget.session.role.trim().isNotEmpty ? widget.session.role.trim() : 'OPERATOR').toUpperCase(),
-                          style: GoogleFonts.spaceGrotesk(
+                          style: DeltaTypography.kvMono(
                             fontSize: 8.5,
                             fontWeight: FontWeight.w800,
                             color: roleColor,
@@ -1703,10 +1701,10 @@ class _CockpitScreenState extends State<CockpitScreen> with TickerProviderStateM
                       Flexible(
                         child: Text(
                           widget.session.name,
-                          style: GoogleFonts.spaceGrotesk(
+                          style: GoogleFonts.inter(
                             fontSize: 10.5,
-                            color: const Color(0xFF94A3B8),
-                            fontWeight: FontWeight.w600,
+                            color: DeltaColors.textMuted,
+                            fontWeight: FontWeight.w500,
                           ),
                           overflow: TextOverflow.ellipsis,
                         ),
@@ -1719,39 +1717,34 @@ class _CockpitScreenState extends State<CockpitScreen> with TickerProviderStateM
           ],
         ),
         actions: [
-          // Unified Operational Status Pill (Telemetry & 4h Window)
+          // Unified Operational Status Pill (Muted dark pill: bg-white/[0.05] border-white/10)
           Tooltip(
             message: 'Operational Session & Telemetry Status',
             child: InkWell(
-              borderRadius: BorderRadius.circular(16),
+              borderRadius: BorderRadius.circular(999),
               onTap: _showNetworkDiagnosticsModal,
               child: Container(
                 margin: const EdgeInsets.symmetric(vertical: 16, horizontal: 3),
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3.5),
+                padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3.5),
                 decoration: BoxDecoration(
-                  color: const Color(0xFF111726),
-                  borderRadius: BorderRadius.circular(16),
-                  border: Border.all(
-                    color: _isWsConnected
-                        ? DeltaColors.successGreen.withValues(alpha: 0.5)
-                        : DeltaColors.dangerRed.withValues(alpha: 0.5),
-                    width: 1.0,
-                  ),
+                  color: DeltaColors.pillBg,
+                  borderRadius: BorderRadius.circular(999),
+                  border: Border.all(color: DeltaColors.pillBorder, width: 1.0),
                 ),
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     PulsingDot(
-                      color: _isWsConnected ? DeltaColors.successGreen : DeltaColors.dangerRed,
+                      color: _isWsConnected ? DeltaColors.nominal : DeltaColors.textMuted,
                       size: 6,
                     ),
                     const SizedBox(width: 5),
                     Text(
                       _isWsConnected ? widget.session.remainingDurationFormatted : 'OFFLINE',
-                      style: GoogleFonts.spaceGrotesk(
+                      style: DeltaTypography.kvMono(
                         fontSize: 9.5,
-                        fontWeight: FontWeight.w800,
-                        color: _isWsConnected ? Colors.white : DeltaColors.dangerRed,
+                        fontWeight: FontWeight.w700,
+                        color: _isWsConnected ? DeltaColors.textLight : DeltaColors.textMuted,
                       ),
                     ),
                   ],
@@ -1760,22 +1753,17 @@ class _CockpitScreenState extends State<CockpitScreen> with TickerProviderStateM
             ),
           ),
 
-          // High-Priority Emergency SOS Button
+          // High-Priority Emergency SOS Button (#FF453A)
           Padding(
             padding: const EdgeInsets.symmetric(vertical: 16, horizontal: 2),
             child: InkWell(
               onTap: _showSosConfirmationDialog,
-              borderRadius: BorderRadius.circular(7),
+              borderRadius: BorderRadius.circular(6),
               child: Container(
                 padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3.5),
                 decoration: BoxDecoration(
-                  gradient: const LinearGradient(
-                    colors: [Color(0xFFDC2626), Color(0xFF991B1B)],
-                  ),
-                  borderRadius: BorderRadius.circular(7),
-                  boxShadow: [
-                    BoxShadow(color: DeltaColors.dangerRed.withValues(alpha: 0.35), blurRadius: 6),
-                  ],
+                  color: DeltaColors.critical,
+                  borderRadius: BorderRadius.circular(6),
                 ),
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
@@ -1784,7 +1772,11 @@ class _CockpitScreenState extends State<CockpitScreen> with TickerProviderStateM
                     const SizedBox(width: 3),
                     Text(
                       'SOS',
-                      style: GoogleFonts.spaceGrotesk(fontSize: 10, fontWeight: FontWeight.w900, color: Colors.white),
+                      style: DeltaTypography.kvMono(
+                        fontSize: 10,
+                        fontWeight: FontWeight.w800,
+                        color: Colors.white,
+                      ),
                     ),
                   ],
                 ),
@@ -1794,13 +1786,13 @@ class _CockpitScreenState extends State<CockpitScreen> with TickerProviderStateM
 
           // Operations Overflow Menu
           PopupMenuButton<String>(
-            icon: const Icon(Icons.more_vert, color: Color(0xFF94A3B8), size: 19),
+            icon: const Icon(Icons.more_vert, color: DeltaColors.textMuted, size: 19),
             padding: EdgeInsets.zero,
             constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
-            color: const Color(0xFF101726),
+            color: DeltaColors.card,
             shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(12),
-              side: const BorderSide(color: Color(0xFF222F47), width: 1.0),
+              borderRadius: BorderRadius.circular(8),
+              side: const BorderSide(color: DeltaColors.cardBorder, width: 1.0),
             ),
             onSelected: (val) {
               if (val == 'session') _showSessionDetailsDialog();
@@ -1814,12 +1806,12 @@ class _CockpitScreenState extends State<CockpitScreen> with TickerProviderStateM
                 value: 'session',
                 child: Row(
                   children: [
-                    const Icon(Icons.access_time, size: 15, color: DeltaColors.skyAqua),
+                    const Icon(Icons.access_time, size: 15, color: DeltaColors.voltLime),
                     const SizedBox(width: 10),
                     Expanded(
                       child: Text(
                         'Session (${widget.session.remainingDurationFormatted})',
-                        style: GoogleFonts.spaceGrotesk(fontSize: 12, color: Colors.white),
+                        style: DeltaTypography.kvMono(fontSize: 12, color: DeltaColors.textLight),
                       ),
                     ),
                   ],
@@ -1829,9 +1821,9 @@ class _CockpitScreenState extends State<CockpitScreen> with TickerProviderStateM
                 value: 'roster',
                 child: Row(
                   children: [
-                    const Icon(Icons.groups_outlined, size: 15, color: DeltaColors.mustard),
+                    const Icon(Icons.groups_outlined, size: 15, color: DeltaColors.voltLime),
                     const SizedBox(width: 10),
-                    Text('Team Contacts', style: GoogleFonts.spaceGrotesk(fontSize: 12, color: Colors.white)),
+                    Text('Team Contacts', style: GoogleFonts.inter(fontSize: 12, color: DeltaColors.textLight)),
                   ],
                 ),
               ),
@@ -1839,9 +1831,9 @@ class _CockpitScreenState extends State<CockpitScreen> with TickerProviderStateM
                 value: 'diag',
                 child: Row(
                   children: [
-                    const Icon(Icons.hub_outlined, size: 15, color: DeltaColors.neonCyan),
+                    const Icon(Icons.hub_outlined, size: 15, color: DeltaColors.nominal),
                     const SizedBox(width: 10),
-                    Text('Engine Telemetry', style: GoogleFonts.spaceGrotesk(fontSize: 12, color: Colors.white)),
+                    Text('Engine Telemetry', style: GoogleFonts.inter(fontSize: 12, color: DeltaColors.textLight)),
                   ],
                 ),
               ),
@@ -1849,9 +1841,9 @@ class _CockpitScreenState extends State<CockpitScreen> with TickerProviderStateM
                 value: 'host',
                 child: Row(
                   children: [
-                    const Icon(Icons.dns_outlined, size: 15, color: DeltaColors.skyAqua),
+                    const Icon(Icons.dns_outlined, size: 15, color: DeltaColors.textMuted),
                     const SizedBox(width: 10),
-                    Text('Host IP Config', style: GoogleFonts.spaceGrotesk(fontSize: 12, color: Colors.white)),
+                    Text('Host IP Config', style: GoogleFonts.inter(fontSize: 12, color: DeltaColors.textLight)),
                   ],
                 ),
               ),
@@ -1860,9 +1852,9 @@ class _CockpitScreenState extends State<CockpitScreen> with TickerProviderStateM
                 value: 'logout',
                 child: Row(
                   children: [
-                    const Icon(Icons.logout, size: 15, color: DeltaColors.dangerRed),
+                    const Icon(Icons.logout, size: 15, color: DeltaColors.critical),
                     const SizedBox(width: 10),
-                    Text('Logout Terminal', style: GoogleFonts.spaceGrotesk(fontSize: 12, color: DeltaColors.dangerRed, fontWeight: FontWeight.bold)),
+                    Text('Logout Terminal', style: GoogleFonts.inter(fontSize: 12, color: DeltaColors.critical, fontWeight: FontWeight.w700)),
                   ],
                 ),
               ),
@@ -1872,7 +1864,7 @@ class _CockpitScreenState extends State<CockpitScreen> with TickerProviderStateM
         ],
       ),
       body: (_isLoading && _rooms.isEmpty)
-          ? const Center(child: CircularProgressIndicator(color: DeltaColors.skyAqua))
+          ? const Center(child: CircularProgressIndicator(color: DeltaColors.voltLime))
           : IndexedStack(
               index: _currentTabIndex.clamp(0, widget.session.isAdmin ? 4 : 3),
               children: [
@@ -1885,55 +1877,61 @@ class _CockpitScreenState extends State<CockpitScreen> with TickerProviderStateM
               ],
             ),
       bottomNavigationBar: Container(
-        decoration: BoxDecoration(
-          color: const Color(0xFF0C1019),
-          border: const Border(top: BorderSide(color: Color(0xFF1E283D), width: 1.0)),
-          boxShadow: [
-            BoxShadow(
-              color: Colors.black.withValues(alpha: 0.4),
-              blurRadius: 10,
-              offset: const Offset(0, -2),
-            ),
-          ],
+        decoration: const BoxDecoration(
+          color: DeltaColors.canvas,
+          border: Border(top: BorderSide(color: DeltaColors.cardBorder, width: 1.0)),
         ),
-        child: BottomNavigationBar(
-          currentIndex: _currentTabIndex.clamp(0, widget.session.isAdmin ? 4 : 3),
-          onTap: (index) => setState(() => _currentTabIndex = index),
-          backgroundColor: Colors.transparent,
-          elevation: 0,
-          type: BottomNavigationBarType.fixed,
-          selectedItemColor: DeltaColors.mustard,
-          unselectedItemColor: const Color(0xFF64748B),
-          selectedLabelStyle: GoogleFonts.spaceGrotesk(fontSize: 9.5, fontWeight: FontWeight.w800, letterSpacing: 0.5),
-          unselectedLabelStyle: GoogleFonts.spaceGrotesk(fontSize: 9, fontWeight: FontWeight.w600, letterSpacing: 0.3),
-          items: [
-            const BottomNavigationBarItem(
-              icon: Icon(Icons.dashboard_outlined),
-              activeIcon: Icon(Icons.dashboard),
-              label: 'RADAR',
-            ),
-            const BottomNavigationBarItem(
-              icon: Icon(Icons.assignment_outlined),
-              activeIcon: Icon(Icons.assignment),
-              label: 'TASKS',
-            ),
-            const BottomNavigationBarItem(
-              icon: Icon(Icons.radio_outlined),
-              activeIcon: Icon(Icons.radio),
-              label: 'COMMS',
-            ),
-            const BottomNavigationBarItem(
-              icon: Icon(Icons.qr_code_scanner_outlined),
-              activeIcon: Icon(Icons.qr_code_scanner),
-              label: 'SCAN',
-            ),
-            if (widget.session.isAdmin)
-              const BottomNavigationBarItem(
-                icon: Icon(Icons.admin_panel_settings_outlined),
-                activeIcon: Icon(Icons.admin_panel_settings),
-                label: 'ADMIN',
+        child: SafeArea(
+          top: false,
+          child: Row(
+            children: [
+              _buildKineticNavItem(0, Icons.dashboard_outlined, Icons.dashboard, 'RADAR'),
+              _buildKineticNavItem(1, Icons.assignment_outlined, Icons.assignment, 'TASKS'),
+              _buildKineticNavItem(2, Icons.radio_outlined, Icons.radio, 'COMMS'),
+              _buildKineticNavItem(3, Icons.qr_code_scanner_outlined, Icons.qr_code_scanner, 'SCAN'),
+              if (widget.session.isAdmin)
+                _buildKineticNavItem(4, Icons.admin_panel_settings_outlined, Icons.admin_panel_settings, 'ADMIN'),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildKineticNavItem(int index, IconData icon, IconData activeIcon, String label) {
+    final activeIndex = _currentTabIndex.clamp(0, widget.session.isAdmin ? 4 : 3);
+    final isSelected = activeIndex == index;
+    final color = isSelected ? DeltaColors.voltLime : DeltaColors.textDim;
+
+    return Expanded(
+      child: InkWell(
+        onTap: () => setState(() => _currentTabIndex = index),
+        child: Container(
+          padding: const EdgeInsets.symmetric(vertical: 9),
+          decoration: BoxDecoration(
+            border: Border(
+              top: BorderSide(
+                color: isSelected ? DeltaColors.voltLime : Colors.transparent,
+                width: 2.0,
               ),
-          ],
+            ),
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(isSelected ? activeIcon : icon, color: color, size: 22),
+              const SizedBox(height: 3),
+              Text(
+                label,
+                style: DeltaTypography.kvMono(
+                  fontSize: 9.5,
+                  fontWeight: isSelected ? FontWeight.w800 : FontWeight.w600,
+                  color: color,
+                  letterSpacing: 0.5,
+                ),
+              ),
+            ],
+          ),
         ),
       ),
     );
@@ -2053,41 +2051,56 @@ class _CockpitScreenState extends State<CockpitScreen> with TickerProviderStateM
                   style: DeltaTypography.bodyMuted(fontSize: 11.5),
                 ),
                 const SizedBox(height: 12),
+                // Hairline 4-column metric grid (divide-x divide-white/[0.08] bg-[#19191E] rounded-md)
                 Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
                   decoration: BoxDecoration(
-                    color: Colors.black.withValues(alpha: 0.35),
-                    borderRadius: BorderRadius.circular(8),
+                    color: DeltaColors.subcard,
+                    borderRadius: BorderRadius.circular(6),
                     border: Border.all(color: DeltaColors.cardBorder, width: 1.0),
                   ),
-                  child: Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      _buildMicroStat('⚡ FLOW', '+${(totalIn / 60).clamp(18, 95).round()} pax/m'),
-                      _buildMicroStat('🛡️ CHOKEPOINTS', hasCriticalSurge ? '1 Active' : '0 Clear'),
-                      _buildMicroStat('📶 MESH', '5 Nodes'),
-                      _buildMicroStat('⏱️ SLA', '1.2ms SLA'),
-                    ],
+                  child: IntrinsicHeight(
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: _buildHairlineStat(
+                            'FLOW',
+                            '+${(totalIn / 60).clamp(18, 95).round()} pax/m',
+                          ),
+                        ),
+                        const VerticalDivider(width: 1, thickness: 1, color: DeltaColors.cardBorder),
+                        Expanded(
+                          child: _buildHairlineStat(
+                            'CHOKEPOINTS',
+                            hasCriticalSurge ? '1 Active' : '0 Clear',
+                            valueColor: hasCriticalSurge ? DeltaColors.critical : DeltaColors.nominal,
+                          ),
+                        ),
+                        const VerticalDivider(width: 1, thickness: 1, color: DeltaColors.cardBorder),
+                        Expanded(
+                          child: _buildHairlineStat('MESH', '5 Nodes'),
+                        ),
+                        const VerticalDivider(width: 1, thickness: 1, color: DeltaColors.cardBorder),
+                        Expanded(
+                          child: _buildHairlineStat('SLA', '1.2ms', valueColor: DeltaColors.voltLime),
+                        ),
+                      ],
+                    ),
                   ),
                 ),
                 const SizedBox(height: 12),
                 Row(
                   children: [
                     Expanded(
-                      child: NeubrutalistButton(
-                        label: hasCriticalSurge ? 'EXECUTE CORRIDOR RELIEF' : '⚡ REBALANCE INGRESS GATES',
-                        height: 36,
-                        fontSize: 11,
-                        backgroundColor: hasCriticalSurge ? DeltaColors.dangerRed : DeltaColors.mustard,
-                        textColor: hasCriticalSurge ? Colors.white : Colors.black,
-                        onPressed: () async {
+                      child: InkWell(
+                        borderRadius: BorderRadius.circular(6),
+                        onTap: () async {
                           HapticFeedback.heavyImpact();
                           await _api.triggerTacticalAction('gate_release');
                           if (mounted) {
                             ScaffoldMessenger.of(context).hideCurrentSnackBar();
                             ScaffoldMessenger.of(context).showSnackBar(
                               SnackBar(
-                                backgroundColor: DeltaColors.yaleBlue,
+                                backgroundColor: DeltaColors.card,
                                 content: Text(
                                   '⚡ Edge Gate Reroute Executed: Secondary ingress corridors opened.',
                                   style: DeltaTypography.bodyBold(color: Colors.white, fontSize: 12),
@@ -2096,17 +2109,36 @@ class _CockpitScreenState extends State<CockpitScreen> with TickerProviderStateM
                             );
                           }
                         },
+                        child: Container(
+                          height: 38,
+                          padding: const EdgeInsets.symmetric(horizontal: 10),
+                          decoration: BoxDecoration(
+                            color: DeltaColors.voltLime,
+                            borderRadius: BorderRadius.circular(6),
+                          ),
+                          child: Center(
+                            child: FittedBox(
+                              fit: BoxFit.scaleDown,
+                              child: Text(
+                                (hasCriticalSurge ? 'EXECUTE CORRIDOR RELIEF' : 'REBALANCE INGRESS GATES').toUpperCase(),
+                                maxLines: 1,
+                                style: DeltaTypography.kvMono(
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w800,
+                                  color: DeltaColors.voltDarkText,
+                                  letterSpacing: 0.4,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
                       ),
                     ),
                     const SizedBox(width: 8),
                     Expanded(
-                      child: NeubrutalistButton(
-                        label: 'CALIBRATE SENSORS',
-                        height: 36,
-                        fontSize: 11,
-                        backgroundColor: DeltaColors.surfaceElevated,
-                        textColor: Colors.white,
-                        onPressed: () async {
+                      child: InkWell(
+                        borderRadius: BorderRadius.circular(6),
+                        onTap: () async {
                           HapticFeedback.lightImpact();
                           await _loadInitialData();
                           if (mounted) {
@@ -2122,6 +2154,33 @@ class _CockpitScreenState extends State<CockpitScreen> with TickerProviderStateM
                             );
                           }
                         },
+                        child: Container(
+                          height: 38,
+                          padding: const EdgeInsets.symmetric(horizontal: 10),
+                          decoration: BoxDecoration(
+                            color: DeltaColors.subcard,
+                            borderRadius: BorderRadius.circular(6),
+                            border: Border.all(
+                              color: Colors.white.withValues(alpha: 0.15),
+                              width: 1.0,
+                            ),
+                          ),
+                          child: Center(
+                            child: FittedBox(
+                              fit: BoxFit.scaleDown,
+                              child: Text(
+                                'CALIBRATE SENSORS',
+                                maxLines: 1,
+                                style: DeltaTypography.kvMono(
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w700,
+                                  color: const Color(0xFFFAFAFA),
+                                  letterSpacing: 0.4,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
                       ),
                     ),
                   ],
@@ -2133,7 +2192,8 @@ class _CockpitScreenState extends State<CockpitScreen> with TickerProviderStateM
 
           // Venue Global Pressure Index Card
           NeubrutalistCard(
-            backgroundColor: DeltaColors.yaleBlue,
+            backgroundColor: DeltaColors.card,
+            radius: 8,
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
@@ -2143,7 +2203,7 @@ class _CockpitScreenState extends State<CockpitScreen> with TickerProviderStateM
                     Expanded(
                       child: Row(
                         children: [
-                          const Icon(Icons.hub_outlined, color: DeltaColors.neonCyan, size: 18),
+                          const Icon(Icons.hub_outlined, color: DeltaColors.voltLime, size: 18),
                           const SizedBox(width: 8),
                           Flexible(
                             child: Text(
@@ -2160,8 +2220,8 @@ class _CockpitScreenState extends State<CockpitScreen> with TickerProviderStateM
                     const SizedBox(width: 8),
                     NeubrutalistBadge(
                       label: avgDensity >= 80 ? 'HIGH SURGE' : avgDensity >= 60 ? 'ELEVATED' : 'NOMINAL',
-                      backgroundColor: avgDensity >= 80 ? DeltaColors.dangerRed : avgDensity >= 60 ? DeltaColors.mustard : DeltaColors.neonCyan,
-                      textColor: Colors.black,
+                      backgroundColor: avgDensity >= 80 ? DeltaColors.critical : avgDensity >= 60 ? DeltaColors.voltLime : DeltaColors.nominal,
+                      textColor: avgDensity >= 80 ? Colors.white : DeltaColors.voltDarkText,
                     ),
                   ],
                 ),
@@ -2172,7 +2232,7 @@ class _CockpitScreenState extends State<CockpitScreen> with TickerProviderStateM
                     Text(
                       '$avgDensity%',
                       style: DeltaTypography.monoHero(
-                        color: avgDensity >= 80 ? DeltaColors.dangerRed : (avgDensity >= 60 ? DeltaColors.mustard : DeltaColors.skyAqua),
+                        color: avgDensity >= 80 ? DeltaColors.critical : (avgDensity >= 60 ? DeltaColors.voltLime : DeltaColors.nominal),
                       ),
                     ),
                     const SizedBox(width: 14),
@@ -2182,7 +2242,7 @@ class _CockpitScreenState extends State<CockpitScreen> with TickerProviderStateM
                         children: [
                           Text(
                             '$totalOccupancy / $totalCapacity Attendees',
-                            style: DeltaTypography.monoStat(
+                            style: DeltaTypography.kvMono(
                               fontSize: 12.5,
                               color: Colors.white,
                             ),
@@ -2190,9 +2250,10 @@ class _CockpitScreenState extends State<CockpitScreen> with TickerProviderStateM
                           const SizedBox(height: 2),
                           Text(
                             'Turnstile Mesh: +$totalIn IN / -$totalOut OUT',
-                            style: DeltaTypography.monoLabel(
+                            style: DeltaTypography.kvMono(
                               fontSize: 11,
-                              color: DeltaColors.skyAqua,
+                              fontWeight: FontWeight.w600,
+                              color: DeltaColors.textMuted,
                             ),
                           ),
                         ],
@@ -2202,11 +2263,11 @@ class _CockpitScreenState extends State<CockpitScreen> with TickerProviderStateM
                 ),
                 const SizedBox(height: 12),
 
-                // Animated Tactical Capacity Gauge
-                TacticalProgressBar(
+                // Kinetic Volt Segmented Progress Gauge (.kv-segmented-track / .kv-segmented-fill)
+                KvSegmentedGauge(
                   value: avgDensity / 100.0,
-                  height: 8,
-                  showSegments: true,
+                  segments: 20,
+                  height: 10,
                 ),
                 const SizedBox(height: 14),
 
@@ -2214,8 +2275,8 @@ class _CockpitScreenState extends State<CockpitScreen> with TickerProviderStateM
                 Container(
                   padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
                   decoration: BoxDecoration(
-                    color: Colors.black.withValues(alpha: 0.35),
-                    borderRadius: BorderRadius.circular(8),
+                    color: DeltaColors.subcard,
+                    borderRadius: BorderRadius.circular(6),
                     border: Border.all(color: DeltaColors.cardBorder, width: 1.0),
                   ),
                   child: Row(
@@ -2551,108 +2612,153 @@ class _CockpitScreenState extends State<CockpitScreen> with TickerProviderStateM
     );
   }
 
-  // TACTICAL VENUE BLUEPRINT: Interactive Venue Blueprint Floorplan
+  // TACTICAL VENUE BLUEPRINT: Interactive Venue Blueprint Floorplan + 60fps Isometric Radar Canvas
   Widget _buildInteractiveBlueprintFloorplan() {
-    return NeubrutalistCard(
-      backgroundColor: DeltaColors.surface,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Container(
+          height: 224, // h-56
+          decoration: BoxDecoration(
+            color: DeltaColors.card,
+            borderRadius: BorderRadius.circular(8),
+            border: Border.all(color: DeltaColors.cardBorder, width: 1.0),
+          ),
+          clipBehavior: Clip.antiAlias,
+          child: Stack(
             children: [
-              Expanded(
-                child: Row(
+              // Pointer-events-none 60fps Isometric Wireframe + Pulsing Zones + Volt-Lime Swarm Arrows
+              Positioned.fill(
+                child: IgnorePointer(
+                  child: RepaintBoundary(
+                    child: _KineticRadarCanvas(rooms: _rooms),
+                  ),
+                ),
+              ),
+              Padding(
+                padding: const EdgeInsets.all(12),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    const Icon(Icons.map_outlined, color: DeltaColors.skyAqua, size: 18),
-                    const SizedBox(width: 8),
-                    Flexible(
-                      child: Text(
-                        'VENUE BLUEPRINT',
-                        style: GoogleFonts.outfit(fontSize: 14, fontWeight: FontWeight.w900, color: Colors.white),
-                        overflow: TextOverflow.ellipsis,
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Expanded(
+                          child: Row(
+                            children: [
+                              const Icon(Icons.radar_rounded, color: DeltaColors.voltLime, size: 17),
+                              const SizedBox(width: 7),
+                              Flexible(
+                                child: Text(
+                                  'VENUE BLUEPRINT',
+                                  style: GoogleFonts.inter(
+                                    fontSize: 13.5,
+                                    fontWeight: FontWeight.w800,
+                                    color: DeltaColors.textLight,
+                                    letterSpacing: 0.3,
+                                  ),
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+                          decoration: BoxDecoration(
+                            color: DeltaColors.pillBg,
+                            borderRadius: BorderRadius.circular(999),
+                            border: Border.all(color: DeltaColors.pillBorder, width: 1.0),
+                          ),
+                          child: Text(
+                            'FLOOR 1 • 60FPS',
+                            style: DeltaTypography.kvMono(
+                              fontSize: 9,
+                              fontWeight: FontWeight.w700,
+                              color: DeltaColors.voltLime,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
+                    Expanded(
+                      child: Column(
+                        children: [
+                          Expanded(
+                            child: Row(
+                              children: [
+                                Expanded(
+                                  flex: 3,
+                                  child: _buildLiveBlueprintChamber('room1', 'TURING HALL'),
+                                ),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  flex: 2,
+                                  child: _buildLiveBlueprintChamber('room2', 'LOVELACE'),
+                                ),
+                              ],
+                            ),
+                          ),
+                          const SizedBox(height: 8),
+                          Expanded(
+                            child: Row(
+                              children: [
+                                Expanded(
+                                  child: _buildLiveBlueprintChamber('room3', 'HUB'),
+                                ),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: _buildLiveBlueprintChamber('room4', 'SHANNON'),
+                                ),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: _buildLiveBlueprintChamber('room5', 'PAVILION'),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
                       ),
                     ),
                   ],
                 ),
               ),
-              const SizedBox(width: 8),
-              NeubrutalistBadge(label: 'FLOOR 1', backgroundColor: DeltaColors.mustard, textColor: Colors.black),
             ],
           ),
-          const SizedBox(height: 12),
-
-          // Blueprint SVG-styled Grid Layout
-          Container(
-            padding: const EdgeInsets.all(10),
-            decoration: BoxDecoration(
-              color: const Color(0xFF07111E),
-              borderRadius: BorderRadius.circular(8),
-              border: Border.all(color: DeltaColors.balticBlue, width: 2),
-            ),
-            child: Column(
-              children: [
-                Row(
-                  children: [
-                    Expanded(
-                      flex: 3,
-                      child: _buildLiveBlueprintChamber('room1', 'TURING HALL'),
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      flex: 2,
-                      child: _buildLiveBlueprintChamber('room2', 'LOVELACE'),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 8),
-                Row(
-                  children: [
-                    Expanded(
-                      child: _buildLiveBlueprintChamber('room3', 'HUB'),
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: _buildLiveBlueprintChamber('room4', 'SHANNON'),
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: _buildLiveBlueprintChamber('room5', 'PAVILION'),
-                    ),
-                  ],
-                ),
-              ],
-            ),
-          ),
-          if (_selectedBlueprintRoomId != null) ...[
-            const SizedBox(height: 8),
-            Builder(builder: (_) {
-              final focusedRoom = _rooms.cast<RoomTelemetry?>().firstWhere(
-                (r) => r?.id == _selectedBlueprintRoomId,
-                orElse: () => _rooms.isNotEmpty ? _rooms.first : null,
-              );
-              return Container(
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                decoration: BoxDecoration(
-                  color: DeltaColors.surfaceLight,
-                  borderRadius: BorderRadius.circular(6),
-                  border: Border.all(color: DeltaColors.skyAqua, width: 1.5),
-                ),
-                child: Row(
-                  children: [
-                    const Icon(Icons.pin_drop, size: 14, color: DeltaColors.skyAqua),
-                    const SizedBox(width: 6),
-                    Text(
+        ),
+        if (_selectedBlueprintRoomId != null) ...[
+          const SizedBox(height: 8),
+          Builder(builder: (_) {
+            final focusedRoom = _rooms.cast<RoomTelemetry?>().firstWhere(
+              (r) => r?.id == _selectedBlueprintRoomId,
+              orElse: () => _rooms.isNotEmpty ? _rooms.first : null,
+            );
+            return Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+              decoration: BoxDecoration(
+                color: DeltaColors.subcard,
+                borderRadius: BorderRadius.circular(6),
+                border: Border.all(color: DeltaColors.voltLime, width: 1.0),
+              ),
+              child: Row(
+                children: [
+                  const Icon(Icons.pin_drop, size: 14, color: DeltaColors.voltLime),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
                       'Focused on ${focusedRoom?.name ?? _selectedBlueprintRoomId ?? "Zone"}',
-                      style: GoogleFonts.spaceGrotesk(fontSize: 11, fontWeight: FontWeight.bold, color: Colors.white),
+                      style: DeltaTypography.kvMono(fontSize: 11, fontWeight: FontWeight.w700, color: Colors.white),
+                      overflow: TextOverflow.ellipsis,
                     ),
-                  ],
-                ),
-              );
-            }),
-          ],
+                  ),
+                ],
+              ),
+            );
+          }),
         ],
-      ),
+      ],
     );
   }
 
@@ -2665,8 +2771,8 @@ class _CockpitScreenState extends State<CockpitScreen> with TickerProviderStateM
     final density = r?.currentDensity ?? 0.0;
     final densityStr = '${density.toStringAsFixed(0)}%';
     final heatColor = density >= 80
-        ? DeltaColors.dangerRed
-        : (density >= 60 ? DeltaColors.mustard : DeltaColors.neonCyan);
+        ? DeltaColors.critical
+        : (density >= 60 ? DeltaColors.voltLime : DeltaColors.nominal);
     return _buildBlueprintChamber(id, label, densityStr, heatColor);
   }
 
@@ -2682,41 +2788,39 @@ class _CockpitScreenState extends State<CockpitScreen> with TickerProviderStateM
       },
       child: AnimatedContainer(
         duration: const Duration(milliseconds: 160),
-        padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 8),
+        padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 8),
         decoration: BoxDecoration(
-          color: isSelected ? heatColor.withValues(alpha: 0.22) : const Color(0xFF0F1B2E),
-          borderRadius: BorderRadius.circular(8),
+          color: isSelected
+              ? heatColor.withValues(alpha: 0.22)
+              : DeltaColors.subcard.withValues(alpha: 0.78),
+          borderRadius: BorderRadius.circular(6),
           border: Border.all(
-            color: isSelected ? heatColor : const Color(0xFF1E2D4A),
-            width: isSelected ? 2.0 : 1.0,
+            color: isSelected ? heatColor : DeltaColors.cardBorder,
+            width: isSelected ? 1.5 : 1.0,
           ),
-          boxShadow: isSelected
-              ? [
-                  BoxShadow(
-                    color: heatColor.withValues(alpha: 0.3),
-                    blurRadius: 10,
-                    offset: const Offset(0, 3),
-                  ),
-                ]
-              : null,
         ),
         child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
           children: [
             Text(
               label,
-              style: DeltaTypography.microCaps(color: Colors.white, fontSize: 10),
+              style: DeltaTypography.microCaps(color: Colors.white, fontSize: 9.5),
               overflow: TextOverflow.ellipsis,
             ),
-            const SizedBox(height: 5),
+            const SizedBox(height: 4),
             Container(
-              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2.5),
+              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
               decoration: BoxDecoration(
                 color: heatColor,
-                borderRadius: BorderRadius.circular(5),
+                borderRadius: BorderRadius.circular(4),
               ),
               child: Text(
                 density,
-                style: DeltaTypography.monoBadge(fontSize: 9.5, color: Colors.black),
+                style: DeltaTypography.kvMono(
+                  fontSize: 9.5,
+                  fontWeight: FontWeight.w800,
+                  color: heatColor == DeltaColors.critical ? Colors.white : DeltaColors.voltDarkText,
+                ),
               ),
             ),
           ],
@@ -2787,6 +2891,34 @@ class _CockpitScreenState extends State<CockpitScreen> with TickerProviderStateM
                 'SYNC QUEUE',
                 style: DeltaTypography.monoBadge(fontSize: 10, color: DeltaColors.skyAqua),
               ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildHairlineStat(String label, String value, {Color valueColor = Colors.white}) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 8),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(
+            label,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: DeltaTypography.microCaps(fontSize: 8.5, color: DeltaColors.textMuted),
+          ),
+          const SizedBox(height: 2),
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            alignment: Alignment.centerLeft,
+            child: Text(
+              value,
+              maxLines: 1,
+              style: DeltaTypography.kvMono(fontSize: 11, fontWeight: FontWeight.w700, color: valueColor),
             ),
           ),
         ],
@@ -3337,8 +3469,8 @@ class _CockpitScreenState extends State<CockpitScreen> with TickerProviderStateM
             const SizedBox(width: 8),
             NeubrutalistBadge(
               label: 'MESH CH $_activeChannel',
-              backgroundColor: DeltaColors.neonCyan,
-              textColor: Colors.black,
+              backgroundColor: DeltaColors.voltLime,
+              textColor: DeltaColors.voltDarkText,
             ),
           ],
         ),
@@ -3346,11 +3478,12 @@ class _CockpitScreenState extends State<CockpitScreen> with TickerProviderStateM
 
         // Channel Selector
         NeubrutalistCard(
-          backgroundColor: DeltaColors.surface,
+          backgroundColor: DeltaColors.card,
+          radius: 8,
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text('ACTIVE RADIO CHANNEL:', style: DeltaTypography.microCaps(color: DeltaColors.mustard)),
+              Text('ACTIVE RADIO CHANNEL:', style: DeltaTypography.kvMono(fontSize: 10, fontWeight: FontWeight.w700, color: DeltaColors.textMuted)),
               const SizedBox(height: 8),
               Row(
                 children: [
@@ -3368,210 +3501,194 @@ class _CockpitScreenState extends State<CockpitScreen> with TickerProviderStateM
         ),
         const SizedBox(height: 18),
 
-        // PTT Big Broadcast Trigger Card
-        NeubrutalistCard(
-          backgroundColor: DeltaColors.yaleBlue,
-          padding: const EdgeInsets.symmetric(vertical: 24, horizontal: 20),
-          child: Column(
+        // PTT Big Broadcast Trigger Card (relative overflow-hidden bg-[#121215] border border-white/[0.08] rounded-lg)
+        Container(
+          decoration: BoxDecoration(
+            color: DeltaColors.card,
+            borderRadius: BorderRadius.circular(8),
+            border: Border.all(color: DeltaColors.cardBorder, width: 1.0),
+          ),
+          clipBehavior: Clip.antiAlias,
+          child: Stack(
             children: [
-              // 16-Band Waveform Visualizer
-              AudioWaveformVisualizer(
-                isBroadcasting: _isBroadcasting,
-                barColor: DeltaColors.neonCyan,
-              ),
-              const SizedBox(height: 20),
-
-              // Interactive PTT Mic Button with concentric acoustic pulse rings
-              AnimatedBuilder(
-                animation: _pttAnim,
-                builder: (context, child) {
-                  return Stack(
-                    alignment: Alignment.center,
-                    children: [
-                      if (_isBroadcasting) ...[
-                        // Outer pulse ring
-                        Container(
-                          width: 96 + (38 * _pttAnim.value),
-                          height: 96 + (38 * _pttAnim.value),
-                          decoration: BoxDecoration(
-                            shape: BoxShape.circle,
-                            border: Border.all(
-                              color: DeltaColors.dangerRed.withValues(alpha: (1.0 - _pttAnim.value).clamp(0.0, 1.0)),
-                              width: 2.5,
-                            ),
-                          ),
-                        ),
-                        // Inner pulse ring
-                        Container(
-                          width: 96 + (18 * _pttAnim.value),
-                          height: 96 + (18 * _pttAnim.value),
-                          decoration: BoxDecoration(
-                            shape: BoxShape.circle,
-                            border: Border.all(
-                              color: DeltaColors.dangerRed.withValues(alpha: (0.8 - 0.5 * _pttAnim.value).clamp(0.0, 1.0)),
-                              width: 1.5,
-                            ),
-                          ),
-                        ),
-                      ],
-                      child!,
-                    ],
-                  );
-                },
-                child: GestureDetector(
-                  onTapDown: (_) {
-                    HapticFeedback.heavyImpact();
-                    if (mounted) setState(() => _isBroadcasting = true);
-                  },
-                  onTapUp: (_) async {
-                    HapticFeedback.mediumImpact();
-                    if (mounted) setState(() => _isBroadcasting = false);
-                    try {
-                      await _api.broadcastVoice(
-                        sender: widget.session.name,
-                        channel: _activeChannel,
-                        text: 'Live radio transmission from ${widget.session.name}',
-                      );
-                    } catch (_) {
-                      if (mounted) {
-                        final localTransmission = VoiceTransmission(
-                          channel: _activeChannel,
-                          speaker: widget.session.name,
-                          message: 'Live radio transmission from ${widget.session.name} (Offline Mesh)',
-                          timestamp: DateTime.now(),
-                          waveform: [0.3, 0.7, 0.9, 0.4, 0.2, 0.8, 0.5, 0.3],
-                        );
-                        setState(() {
-                          _voiceTransmissions.insert(0, localTransmission);
-                          if (_voiceTransmissions.length > 50) _voiceTransmissions.removeLast();
-                        });
-                      }
-                    }
-                  },
-                  onTapCancel: () {
-                    if (mounted) setState(() => _isBroadcasting = false);
-                  },
-                  child: Container(
-                    width: 96,
-                    height: 96,
-                    decoration: BoxDecoration(
-                      gradient: _isBroadcasting
-                          ? const LinearGradient(
-                              colors: [Color(0xFFEF4444), Color(0xFFDC2626)],
-                              begin: Alignment.topCenter,
-                              end: Alignment.bottomCenter,
-                            )
-                          : const LinearGradient(
-                              colors: [Color(0xFFFBBF24), Color(0xFFF59E0B)],
-                              begin: Alignment.topCenter,
-                              end: Alignment.bottomCenter,
-                            ),
-                      shape: BoxShape.circle,
-                      border: Border.all(
-                        color: _isBroadcasting ? const Color(0xFFFCA5A5) : const Color(0xFFFDE68A),
-                        width: 2.5,
-                      ),
-                      boxShadow: [
-                        BoxShadow(
-                          color: (_isBroadcasting ? DeltaColors.dangerRed : DeltaColors.mustard).withValues(alpha: 0.45),
-                          blurRadius: 20,
-                          spreadRadius: 2,
-                        ),
-                      ],
-                    ),
-                    child: Icon(
-                      _isBroadcasting ? Icons.graphic_eq : Icons.mic,
-                      size: 46,
-                      color: Colors.black,
-                    ),
+              Positioned.fill(
+                child: IgnorePointer(
+                  child: RepaintBoundary(
+                    child: _KineticAcousticCanvas(isBroadcasting: _isBroadcasting),
                   ),
                 ),
               ),
-              const SizedBox(height: 16),
-              Text(
-                _isBroadcasting ? 'TRANSMITTING LIVE RADIO...' : 'HOLD / TAP TO BROADCAST',
-                style: DeltaTypography.titleMedium(
-                  color: _isBroadcasting ? DeltaColors.neonCyan : Colors.white,
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 24, horizontal: 20),
+                child: Column(
+                  children: [
+                    // 16-Band Waveform Visualizer
+                    AudioWaveformVisualizer(
+                      isBroadcasting: _isBroadcasting,
+                      barColor: _isBroadcasting ? DeltaColors.critical : DeltaColors.voltLime,
+                    ),
+                    const SizedBox(height: 20),
+
+                    // Interactive PTT Mic Button with tactile #BEF264 ring & scale-95 spring
+                    AnimatedBuilder(
+                      animation: _pttAnim,
+                      builder: (context, child) {
+                        return Stack(
+                          alignment: Alignment.center,
+                          children: [
+                            if (_isBroadcasting) ...[
+                              // Outer pulse ring
+                              Container(
+                                width: 98 + (38 * _pttAnim.value),
+                                height: 98 + (38 * _pttAnim.value),
+                                decoration: BoxDecoration(
+                                  shape: BoxShape.circle,
+                                  border: Border.all(
+                                    color: DeltaColors.voltLime.withValues(alpha: (1.0 - _pttAnim.value).clamp(0.0, 1.0)),
+                                    width: 2.0,
+                                  ),
+                                ),
+                              ),
+                              // Inner pulse ring
+                              Container(
+                                width: 98 + (18 * _pttAnim.value),
+                                height: 98 + (18 * _pttAnim.value),
+                                decoration: BoxDecoration(
+                                  shape: BoxShape.circle,
+                                  border: Border.all(
+                                    color: DeltaColors.critical.withValues(alpha: (0.85 - 0.5 * _pttAnim.value).clamp(0.0, 1.0)),
+                                    width: 1.5,
+                                  ),
+                                ),
+                              ),
+                            ],
+                            child!,
+                          ],
+                        );
+                      },
+                      child: GestureDetector(
+                        onTapDown: (_) {
+                          HapticFeedback.heavyImpact();
+                          if (mounted) setState(() => _isBroadcasting = true);
+                        },
+                        onTapUp: (_) async {
+                          HapticFeedback.mediumImpact();
+                          if (mounted) setState(() => _isBroadcasting = false);
+                          try {
+                            await _api.broadcastVoice(
+                              sender: widget.session.name,
+                              channel: _activeChannel,
+                              text: 'Live radio transmission from ${widget.session.name}',
+                            );
+                          } catch (_) {
+                            if (mounted) {
+                              final localTransmission = VoiceTransmission(
+                                channel: _activeChannel,
+                                speaker: widget.session.name,
+                                message: 'Live radio transmission from ${widget.session.name} (Offline Mesh)',
+                                timestamp: DateTime.now(),
+                                waveform: [0.3, 0.7, 0.9, 0.4, 0.2, 0.8, 0.5, 0.3],
+                              );
+                              setState(() {
+                                _voiceTransmissions.insert(0, localTransmission);
+                                if (_voiceTransmissions.length > 50) _voiceTransmissions.removeLast();
+                              });
+                            }
+                          }
+                        },
+                        onTapCancel: () {
+                          if (mounted) setState(() => _isBroadcasting = false);
+                        },
+                        child: AnimatedScale(
+                          scale: _isBroadcasting ? 0.95 : 1.0,
+                          duration: const Duration(milliseconds: 110),
+                          curve: Curves.easeOutBack,
+                          child: Container(
+                            width: 102,
+                            height: 102,
+                            padding: const EdgeInsets.all(5),
+                            decoration: BoxDecoration(
+                              shape: BoxShape.circle,
+                              color: DeltaColors.subcard,
+                              border: Border.all(
+                                color: _isBroadcasting ? DeltaColors.critical : DeltaColors.voltLime,
+                                width: 2.5,
+                              ),
+                              boxShadow: [
+                                BoxShadow(
+                                  color: (_isBroadcasting ? DeltaColors.critical : DeltaColors.voltLime).withValues(alpha: 0.28),
+                                  blurRadius: 18,
+                                  spreadRadius: 1,
+                                ),
+                              ],
+                            ),
+                            child: Container(
+                              decoration: BoxDecoration(
+                                shape: BoxShape.circle,
+                                color: _isBroadcasting ? DeltaColors.critical : DeltaColors.voltLime,
+                              ),
+                              child: Icon(
+                                _isBroadcasting ? Icons.graphic_eq : Icons.mic,
+                                size: 42,
+                                color: _isBroadcasting ? Colors.white : DeltaColors.voltDarkText,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 16),
+                    Text(
+                      _isBroadcasting ? 'TRANSMITTING LIVE RADIO...' : 'HOLD / TAP TO BROADCAST',
+                      style: DeltaTypography.kvMono(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w800,
+                        color: _isBroadcasting ? DeltaColors.voltLime : DeltaColors.textLight,
+                        letterSpacing: 0.5,
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      'Transmits encrypted voice burst to all channel $_activeChannel marshals',
+                      textAlign: TextAlign.center,
+                      style: GoogleFonts.inter(fontSize: 11, color: DeltaColors.textMuted),
+                    ),
+                  ],
                 ),
-              ),
-              const SizedBox(height: 4),
-              Text(
-                'Transmits encrypted voice burst to all channel $_activeChannel marshals',
-                style: DeltaTypography.bodyMuted(fontSize: 11, color: DeltaColors.skyAqua),
               ),
             ],
           ),
         ),
         const SizedBox(height: 18),
 
-        // Quick Tactical Voice Callouts
+        // Quick Tactical Voice Callouts (grid-cols-2 gap-2 with 01-04 monospace prefixes in #BEF264)
         Text(
           '1-TAP RADIO PHRASES:',
-          style: DeltaTypography.microCaps(color: DeltaColors.mustard),
+          style: DeltaTypography.kvMono(fontSize: 10, fontWeight: FontWeight.w700, color: DeltaColors.textMuted),
         ),
         const SizedBox(height: 8),
-        Wrap(
-          spacing: 8,
-          runSpacing: 8,
-          children: quickVoiceMessages.map((msg) => InkWell(
-            onTap: () async {
-              HapticFeedback.lightImpact();
-              try {
-                await _api.broadcastVoice(
-                  sender: widget.session.name,
-                  channel: _activeChannel,
-                  text: msg,
-                );
-              } catch (_) {
-                if (mounted) {
-                  final localTransmission = VoiceTransmission(
-                    channel: _activeChannel,
-                    speaker: widget.session.name,
-                    message: '$msg (Offline Mesh)',
-                    timestamp: DateTime.now(),
-                    waveform: [0.4, 0.8, 0.6, 0.5, 0.7],
-                  );
-                  setState(() {
-                    _voiceTransmissions.insert(0, localTransmission);
-                    if (_voiceTransmissions.length > 50) _voiceTransmissions.removeLast();
-                  });
-                }
-              }
-              if (mounted) {
-                ScaffoldMessenger.of(context).hideCurrentSnackBar();
-                ScaffoldMessenger.of(context).showSnackBar(
-                  SnackBar(
-                    backgroundColor: DeltaColors.yaleBlue,
-                    content: Text(
-                      '📻 Dispatched to Channel $_activeChannel: "$msg"',
-                      style: DeltaTypography.bodyBold(color: Colors.white, fontSize: 11.5),
-                    ),
-                    duration: const Duration(seconds: 2),
-                  ),
-                );
-              }
-            },
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
-              decoration: BoxDecoration(
-                color: DeltaColors.surface,
-                borderRadius: BorderRadius.circular(8),
-                border: Border.all(color: DeltaColors.cardBorder, width: 1.0),
-                boxShadow: const [
-                  BoxShadow(color: Color(0x38000000), offset: Offset(0, 2), blurRadius: 8),
+        for (int rowStart = 0; rowStart < quickVoiceMessages.length; rowStart += 2) ...[
+          if (rowStart > 0) const SizedBox(height: 8),
+          IntrinsicHeight(
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                for (int col = 0; col < 2; col++) ...[
+                  if (col > 0) const SizedBox(width: 8),
+                  if (rowStart + col < quickVoiceMessages.length)
+                    Expanded(
+                      child: _buildQuickPhraseTile(
+                        index: rowStart + col,
+                        msg: quickVoiceMessages[rowStart + col],
+                      ),
+                    )
+                  else
+                    const Expanded(child: SizedBox.shrink()),
                 ],
-              ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  const Icon(Icons.send, color: DeltaColors.skyAqua, size: 12),
-                  const SizedBox(width: 6),
-                  Text(msg, style: DeltaTypography.bodyBold(fontSize: 11.5, color: Colors.white)),
-                ],
-              ),
+              ],
             ),
-          )).toList(),
-        ),
+          ),
+        ],
         const SizedBox(height: 24),
 
         // Transmission Feed
@@ -3584,7 +3701,7 @@ class _CockpitScreenState extends State<CockpitScreen> with TickerProviderStateM
         if (_voiceTransmissions.isEmpty)
           Container(
             padding: const EdgeInsets.all(16),
-            decoration: Neubrutalism.boxDecoration(color: DeltaColors.surface, radius: 10),
+            decoration: Neubrutalism.boxDecoration(color: DeltaColors.card, radius: 8),
             child: Text(
               'No voice transmissions recorded yet. Tap microphone or select phrase above.',
               style: DeltaTypography.bodyMuted(fontSize: 12),
@@ -3594,17 +3711,17 @@ class _CockpitScreenState extends State<CockpitScreen> with TickerProviderStateM
           ..._voiceTransmissions.map((v) => Container(
                 margin: const EdgeInsets.only(bottom: 8),
                 padding: const EdgeInsets.all(12),
-                decoration: Neubrutalism.boxDecoration(color: DeltaColors.surface, radius: 10),
+                decoration: Neubrutalism.boxDecoration(color: DeltaColors.card, radius: 8),
                 child: Row(
                   children: [
                     Container(
                       padding: const EdgeInsets.all(7),
                       decoration: BoxDecoration(
-                        color: DeltaColors.skyAqua,
-                        borderRadius: BorderRadius.circular(7),
+                        color: DeltaColors.subcard,
+                        borderRadius: BorderRadius.circular(6),
                         border: Border.all(color: DeltaColors.cardBorder, width: 1.0),
                       ),
-                      child: const Icon(Icons.volume_up, color: Colors.black, size: 16),
+                      child: const Icon(Icons.volume_up, color: DeltaColors.voltLime, size: 16),
                     ),
                     const SizedBox(width: 10),
                     Expanded(
@@ -3616,11 +3733,11 @@ class _CockpitScreenState extends State<CockpitScreen> with TickerProviderStateM
                             children: [
                               Text(
                                 '${v.speaker} (CH ${v.channel})',
-                                style: DeltaTypography.monoBadge(fontSize: 11, color: DeltaColors.mustard),
+                                style: DeltaTypography.kvMono(fontSize: 11, fontWeight: FontWeight.w700, color: DeltaColors.voltLime),
                               ),
                               Text(
                                 '${v.timestamp.hour.toString().padLeft(2, '0')}:${v.timestamp.minute.toString().padLeft(2, '0')}',
-                                style: DeltaTypography.monoLabel(fontSize: 10),
+                                style: DeltaTypography.kvMono(fontSize: 10, fontWeight: FontWeight.w600, color: DeltaColors.textMuted),
                               ),
                             ],
                           ),
@@ -3636,6 +3753,89 @@ class _CockpitScreenState extends State<CockpitScreen> with TickerProviderStateM
     );
   }
 
+  Widget _buildQuickPhraseTile({required int index, required String msg}) {
+    final prefix = (index + 1).toString().padLeft(2, '0');
+    return InkWell(
+      borderRadius: BorderRadius.circular(6),
+      onTap: () async {
+        HapticFeedback.lightImpact();
+        try {
+          await _api.broadcastVoice(
+            sender: widget.session.name,
+            channel: _activeChannel,
+            text: msg,
+          );
+        } catch (_) {
+          if (mounted) {
+            final localTransmission = VoiceTransmission(
+              channel: _activeChannel,
+              speaker: widget.session.name,
+              message: '$msg (Offline Mesh)',
+              timestamp: DateTime.now(),
+              waveform: [0.4, 0.8, 0.6, 0.5, 0.7],
+            );
+            setState(() {
+              _voiceTransmissions.insert(0, localTransmission);
+              if (_voiceTransmissions.length > 50) _voiceTransmissions.removeLast();
+            });
+          }
+        }
+        if (mounted) {
+          ScaffoldMessenger.of(context).hideCurrentSnackBar();
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              backgroundColor: DeltaColors.card,
+              content: Text(
+                'Dispatched to Channel $_activeChannel: "$msg"',
+                style: DeltaTypography.bodyBold(color: Colors.white, fontSize: 11.5),
+              ),
+              duration: const Duration(seconds: 2),
+            ),
+          );
+        }
+      },
+      child: Container(
+        padding: const EdgeInsets.all(10),
+        decoration: BoxDecoration(
+          color: DeltaColors.subcard,
+          borderRadius: BorderRadius.circular(6),
+          border: Border.all(color: DeltaColors.cardBorder, width: 1.0),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Text(
+                  prefix,
+                  style: DeltaTypography.kvMono(
+                    fontSize: 10.5,
+                    fontWeight: FontWeight.w800,
+                    color: DeltaColors.voltLime,
+                  ),
+                ),
+                const Icon(Icons.north_east_rounded, color: DeltaColors.textDim, size: 12),
+              ],
+            ),
+            const SizedBox(height: 5),
+            Text(
+              msg,
+              maxLines: 3,
+              overflow: TextOverflow.ellipsis,
+              style: GoogleFonts.inter(
+                fontSize: 11.5,
+                fontWeight: FontWeight.w600,
+                color: DeltaColors.textLight,
+                height: 1.3,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   Widget _buildChannelPill(String title, String chNum) {
     final isSelected = _activeChannel == chNum;
     return GestureDetector(
@@ -3647,28 +3847,26 @@ class _CockpitScreenState extends State<CockpitScreen> with TickerProviderStateM
         duration: const Duration(milliseconds: 160),
         padding: const EdgeInsets.symmetric(vertical: 9, horizontal: 4),
         decoration: BoxDecoration(
-          color: isSelected ? DeltaColors.neonCyan : DeltaColors.surfaceLight,
-          borderRadius: BorderRadius.circular(8),
+          color: isSelected
+              ? DeltaColors.voltLime.withValues(alpha: 0.10)
+              : DeltaColors.subcard,
+          borderRadius: BorderRadius.circular(6),
           border: Border.all(
-            color: isSelected ? DeltaColors.neonCyan : DeltaColors.cardBorder,
-            width: isSelected ? 1.5 : 1.0,
+            color: isSelected ? DeltaColors.voltLime : DeltaColors.cardBorder,
+            width: isSelected ? 1.2 : 1.0,
           ),
-          boxShadow: isSelected
-              ? [
-                  BoxShadow(
-                    color: DeltaColors.neonCyan.withValues(alpha: 0.35),
-                    blurRadius: 10,
-                    offset: const Offset(0, 2),
-                  ),
-                ]
-              : null,
         ),
         child: Center(
-          child: Text(
-            title,
-            style: DeltaTypography.monoBadge(
-              fontSize: 9.5,
-              color: isSelected ? Colors.black : DeltaColors.textLight,
+          child: FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Text(
+              title,
+              maxLines: 1,
+              style: DeltaTypography.kvMono(
+                fontSize: 9.5,
+                fontWeight: FontWeight.w800,
+                color: isSelected ? DeltaColors.voltLime : DeltaColors.textMuted,
+              ),
             ),
           ),
         ),
@@ -4122,31 +4320,20 @@ class _CockpitScreenState extends State<CockpitScreen> with TickerProviderStateM
   // ==========================================
   Widget _buildAdminGovernanceTab() {
     return RefreshIndicator(
-      color: DeltaColors.mustard,
-      backgroundColor: DeltaColors.surface,
+      color: DeltaColors.voltLime,
+      backgroundColor: DeltaColors.card,
       onRefresh: () => _fetchAdminGovernanceData(),
       child: ListView(
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
         physics: const AlwaysScrollableScrollPhysics(parent: BouncingScrollPhysics()),
         children: [
-          // Header Card with Crown Emblem & Summary
+          // Header Card with Summary
           Container(
             padding: const EdgeInsets.all(16),
             decoration: BoxDecoration(
-              gradient: const LinearGradient(
-                colors: [Color(0xFF1F1C12), Color(0xFF14120B)],
-                begin: Alignment.topLeft,
-                end: Alignment.bottomRight,
-              ),
-              borderRadius: BorderRadius.circular(16),
-              border: Border.all(color: DeltaColors.mustard.withValues(alpha: 0.4), width: 1.2),
-              boxShadow: [
-                BoxShadow(
-                  color: DeltaColors.mustard.withValues(alpha: 0.12),
-                  blurRadius: 20,
-                  offset: const Offset(0, 4),
-                ),
-              ],
+              color: DeltaColors.card,
+              borderRadius: BorderRadius.circular(8),
+              border: Border.all(color: DeltaColors.cardBorder, width: 1.0),
             ),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -4160,11 +4347,11 @@ class _CockpitScreenState extends State<CockpitScreen> with TickerProviderStateM
                           Container(
                             padding: const EdgeInsets.all(8),
                             decoration: BoxDecoration(
-                              color: DeltaColors.mustard.withValues(alpha: 0.2),
-                              borderRadius: BorderRadius.circular(10),
-                              border: Border.all(color: DeltaColors.mustard.withValues(alpha: 0.4)),
+                              color: DeltaColors.subcard,
+                              borderRadius: BorderRadius.circular(6),
+                              border: Border.all(color: DeltaColors.voltLime.withValues(alpha: 0.35)),
                             ),
-                            child: const Icon(Icons.admin_panel_settings, color: DeltaColors.mustard, size: 20),
+                            child: const Icon(Icons.admin_panel_settings_outlined, color: DeltaColors.voltLime, size: 20),
                           ),
                           const SizedBox(width: 10),
                           Expanded(
@@ -4173,18 +4360,18 @@ class _CockpitScreenState extends State<CockpitScreen> with TickerProviderStateM
                               children: [
                                 Text(
                                   'ADMIN COMMAND & AUDIT',
-                                  style: GoogleFonts.outfit(
+                                  style: GoogleFonts.inter(
                                     fontSize: 15,
-                                    fontWeight: FontWeight.w900,
-                                    color: Colors.white,
+                                    fontWeight: FontWeight.w800,
+                                    color: DeltaColors.textLight,
                                     letterSpacing: 0.3,
                                   ),
                                   overflow: TextOverflow.ellipsis,
                                 ),
                                 Text(
                                   'Session Governance & Remote Force-Logout',
-                                  style: GoogleFonts.spaceGrotesk(
-                                    fontSize: 10.5,
+                                  style: GoogleFonts.inter(
+                                    fontSize: 11,
                                     color: DeltaColors.textMuted,
                                   ),
                                   overflow: TextOverflow.ellipsis,
@@ -4200,9 +4387,9 @@ class _CockpitScreenState extends State<CockpitScreen> with TickerProviderStateM
                           ? const SizedBox(
                               width: 16,
                               height: 16,
-                              child: CircularProgressIndicator(strokeWidth: 2, color: DeltaColors.mustard),
+                              child: CircularProgressIndicator(strokeWidth: 2, color: DeltaColors.voltLime),
                             )
-                          : const Icon(Icons.refresh, color: DeltaColors.mustard, size: 20),
+                          : const Icon(Icons.refresh, color: DeltaColors.voltLime, size: 20),
                       tooltip: 'Refresh Active Sessions',
                       onPressed: _isLoadingAdminSessions ? null : () => _fetchAdminGovernanceData(),
                     ),
@@ -4215,22 +4402,32 @@ class _CockpitScreenState extends State<CockpitScreen> with TickerProviderStateM
                       child: Container(
                         padding: const EdgeInsets.all(10),
                         decoration: BoxDecoration(
-                          color: const Color(0xFF0F1523),
-                          borderRadius: BorderRadius.circular(10),
-                          border: Border.all(color: const Color(0xFF222F47)),
+                          color: DeltaColors.card,
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(color: DeltaColors.cardBorder, width: 1.0),
                         ),
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            Text('ACTIVE TERMINALS', style: GoogleFonts.spaceGrotesk(fontSize: 9.5, fontWeight: FontWeight.bold, color: DeltaColors.textDim)),
+                            Text(
+                              'ACTIVE TERMINALS',
+                              style: DeltaTypography.microCaps(fontSize: 9, color: DeltaColors.textDim),
+                            ),
                             const SizedBox(height: 4),
                             Row(
                               children: [
-                                const PulsingDot(color: DeltaColors.successGreen, size: 7),
+                                const PulsingDot(color: DeltaColors.nominal, size: 7),
                                 const SizedBox(width: 6),
-                                Text(
-                                  '${_adminSessions.length} Connected',
-                                  style: GoogleFonts.outfit(fontSize: 15, fontWeight: FontWeight.w900, color: Colors.white),
+                                Flexible(
+                                  child: Text(
+                                    '${_adminSessions.length} Connected',
+                                    style: DeltaTypography.kvMono(
+                                      fontSize: 14,
+                                      fontWeight: FontWeight.w800,
+                                      color: DeltaColors.textLight,
+                                    ),
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
                                 ),
                               ],
                             ),
@@ -4243,32 +4440,39 @@ class _CockpitScreenState extends State<CockpitScreen> with TickerProviderStateM
                       child: Container(
                         padding: const EdgeInsets.all(10),
                         decoration: BoxDecoration(
-                          color: const Color(0xFF0F1523),
-                          borderRadius: BorderRadius.circular(10),
+                          color: DeltaColors.card,
+                          borderRadius: BorderRadius.circular(8),
                           border: Border.all(
                             color: _adminDiscrepancies.isNotEmpty
-                                ? DeltaColors.dangerRed.withValues(alpha: 0.6)
-                                : const Color(0xFF222F47),
+                                ? DeltaColors.critical.withValues(alpha: 0.6)
+                                : DeltaColors.cardBorder,
+                            width: 1.0,
                           ),
                         ),
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            Text('DISCREPANCIES', style: GoogleFonts.spaceGrotesk(fontSize: 9.5, fontWeight: FontWeight.bold, color: DeltaColors.textDim)),
+                            Text(
+                              'DISCREPANCIES',
+                              style: DeltaTypography.microCaps(fontSize: 9, color: DeltaColors.textDim),
+                            ),
                             const SizedBox(height: 4),
                             Row(
                               children: [
                                 PulsingDot(
-                                  color: _adminDiscrepancies.isNotEmpty ? DeltaColors.dangerRed : DeltaColors.successGreen,
+                                  color: _adminDiscrepancies.isNotEmpty ? DeltaColors.critical : DeltaColors.nominal,
                                   size: 7,
                                 ),
                                 const SizedBox(width: 6),
-                                Text(
-                                  _adminDiscrepancies.isNotEmpty ? '${_adminDiscrepancies.length} Anomalies' : '0 Flagged',
-                                  style: GoogleFonts.outfit(
-                                    fontSize: 15,
-                                    fontWeight: FontWeight.w900,
-                                    color: _adminDiscrepancies.isNotEmpty ? DeltaColors.dangerRed : DeltaColors.successGreen,
+                                Flexible(
+                                  child: Text(
+                                    _adminDiscrepancies.isNotEmpty ? '${_adminDiscrepancies.length} Anomalies' : '0 Flagged',
+                                    style: DeltaTypography.kvMono(
+                                      fontSize: 14,
+                                      fontWeight: FontWeight.w800,
+                                      color: _adminDiscrepancies.isNotEmpty ? DeltaColors.critical : DeltaColors.nominal,
+                                    ),
+                                    overflow: TextOverflow.ellipsis,
                                   ),
                                 ),
                               ],
@@ -4284,23 +4488,16 @@ class _CockpitScreenState extends State<CockpitScreen> with TickerProviderStateM
           ),
           const SizedBox(height: 18),
 
-          // Section 1: Security Discrepancies Deck
+          // Section 1: Security Audit & Discrepancies Deck
           Row(
             children: [
-              Container(
-                width: 3,
-                height: 12,
-                decoration: BoxDecoration(
-                  color: _adminDiscrepancies.isNotEmpty ? DeltaColors.dangerRed : DeltaColors.successGreen,
-                  borderRadius: BorderRadius.circular(2),
-                ),
-              ),
+              const Icon(Icons.verified_user_outlined, size: 14, color: DeltaColors.nominal),
               const SizedBox(width: 6),
               Text(
                 'SECURITY AUDIT & DISCREPANCY DETECTOR',
-                style: GoogleFonts.spaceGrotesk(
-                  fontSize: 11,
-                  fontWeight: FontWeight.w800,
+                style: DeltaTypography.kvMono(
+                  fontSize: 10.5,
+                  fontWeight: FontWeight.w700,
                   color: DeltaColors.textMuted,
                   letterSpacing: 0.6,
                 ),
@@ -4310,108 +4507,143 @@ class _CockpitScreenState extends State<CockpitScreen> with TickerProviderStateM
           const SizedBox(height: 10),
 
           if (_adminDiscrepancies.isEmpty)
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-              decoration: BoxDecoration(
-                color: const Color(0xFF0C1919),
-                borderRadius: BorderRadius.circular(12),
-                border: Border.all(color: DeltaColors.successGreen.withValues(alpha: 0.35)),
-              ),
-              child: Row(
-                children: [
-                  const Icon(Icons.verified, color: DeltaColors.successGreen, size: 20),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          'Zero Discrepancies Detected',
-                          style: GoogleFonts.outfit(fontWeight: FontWeight.w800, color: Colors.white, fontSize: 13),
+            ClipRRect(
+              borderRadius: BorderRadius.circular(8),
+              child: Container(
+                decoration: BoxDecoration(
+                  color: DeltaColors.card,
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(color: DeltaColors.cardBorder, width: 1.0),
+                ),
+                child: IntrinsicHeight(
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Container(width: 2.5, color: DeltaColors.nominal),
+                      Expanded(
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                          child: Row(
+                            children: [
+                              const Icon(Icons.shield_outlined, color: DeltaColors.nominal, size: 20),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      'Zero Discrepancies Detected',
+                                      style: GoogleFonts.inter(
+                                        fontWeight: FontWeight.w700,
+                                        color: DeltaColors.textLight,
+                                        fontSize: 13,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 2),
+                                    Text(
+                                      'All volunteer terminals verified. No duplicate IPs or unmarshaled chokepoints.',
+                                      style: GoogleFonts.inter(fontSize: 11, color: DeltaColors.textMuted),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ],
+                          ),
                         ),
-                        Text(
-                          'All volunteer terminals verified. No duplicate IPs or unmarshaled chokepoints.',
-                          style: GoogleFonts.spaceGrotesk(fontSize: 11, color: DeltaColors.textMuted),
-                        ),
-                      ],
-                    ),
+                      ),
+                    ],
                   ),
-                ],
+                ),
               ),
             )
           else
             ..._adminDiscrepancies.map((d) {
               final sevUpper = d.severity.toUpperCase();
               final isCrit = sevUpper == 'CRITICAL' || sevUpper == 'HIGH';
-              return InkWell(
-                borderRadius: BorderRadius.circular(12),
-                onTap: () => _showDiscrepancyDetailsDialog(d),
-                child: Container(
-                  margin: const EdgeInsets.only(bottom: 8),
-                  padding: const EdgeInsets.all(12),
-                  decoration: BoxDecoration(
-                    color: isCrit ? const Color(0xFF231215) : const Color(0xFF1F1B12),
-                    borderRadius: BorderRadius.circular(12),
-                    border: Border.all(
-                      color: isCrit ? DeltaColors.dangerRed.withValues(alpha: 0.6) : DeltaColors.mustard.withValues(alpha: 0.5),
-                      width: 1.0,
-                    ),
-                  ),
-                  child: Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Icon(
-                        isCrit ? Icons.warning_rounded : Icons.info_outline,
-                        color: isCrit ? DeltaColors.dangerRed : DeltaColors.mustard,
-                        size: 20,
+              final accent = isCrit ? DeltaColors.critical : DeltaColors.voltLime;
+              return Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: InkWell(
+                  borderRadius: BorderRadius.circular(8),
+                  onTap: () => _showDiscrepancyDetailsDialog(d),
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(8),
+                    child: Container(
+                      decoration: BoxDecoration(
+                        color: DeltaColors.card,
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(color: DeltaColors.cardBorder, width: 1.0),
                       ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
+                      child: IntrinsicHeight(
+                        child: Row(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
                           children: [
-                            Row(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Expanded(
-                                  child: Text(
-                                    d.title,
-                                    style: GoogleFonts.outfit(
-                                      fontWeight: FontWeight.w800,
-                                      color: Colors.white,
-                                      fontSize: 12.5,
+                            Container(width: 2.5, color: accent),
+                            Expanded(
+                              child: Padding(
+                                padding: const EdgeInsets.all(12),
+                                child: Row(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Icon(
+                                      isCrit ? Icons.warning_amber_rounded : Icons.info_outline,
+                                      color: accent,
+                                      size: 19,
                                     ),
-                                  ),
-                                ),
-                                const SizedBox(width: 8),
-                                Container(
-                                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                                  decoration: BoxDecoration(
-                                    color: (isCrit ? DeltaColors.dangerRed : DeltaColors.mustard).withValues(alpha: 0.2),
-                                    borderRadius: BorderRadius.circular(4),
-                                  ),
-                                  child: Text(
-                                    d.type.replaceAll('_', ' '),
-                                    style: GoogleFonts.spaceGrotesk(
-                                      fontSize: 8.5,
-                                      fontWeight: FontWeight.w800,
-                                      color: isCrit ? DeltaColors.dangerRed : DeltaColors.mustard,
+                                    const SizedBox(width: 10),
+                                    Expanded(
+                                      child: Column(
+                                        crossAxisAlignment: CrossAxisAlignment.start,
+                                        children: [
+                                          Row(
+                                            crossAxisAlignment: CrossAxisAlignment.start,
+                                            children: [
+                                              Expanded(
+                                                child: Text(
+                                                  d.title,
+                                                  style: GoogleFonts.inter(
+                                                    fontWeight: FontWeight.w700,
+                                                    color: DeltaColors.textLight,
+                                                    fontSize: 12.5,
+                                                  ),
+                                                ),
+                                              ),
+                                              const SizedBox(width: 8),
+                                              Container(
+                                                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                                decoration: BoxDecoration(
+                                                  color: accent.withValues(alpha: 0.16),
+                                                  borderRadius: BorderRadius.circular(4),
+                                                ),
+                                                child: Text(
+                                                  d.type.replaceAll('_', ' '),
+                                                  style: DeltaTypography.kvMono(
+                                                    fontSize: 8.5,
+                                                    fontWeight: FontWeight.w800,
+                                                    color: accent,
+                                                  ),
+                                                ),
+                                              ),
+                                            ],
+                                          ),
+                                          const SizedBox(height: 3),
+                                          Text(
+                                            d.description,
+                                            style: GoogleFonts.inter(fontSize: 11, color: DeltaColors.textMuted),
+                                          ),
+                                        ],
+                                      ),
                                     ),
-                                  ),
+                                    const SizedBox(width: 6),
+                                    const Icon(Icons.chevron_right, color: DeltaColors.textDim, size: 18),
+                                  ],
                                 ),
-                              ],
-                            ),
-                            const SizedBox(height: 3),
-                            Text(
-                              d.description,
-                              style: GoogleFonts.spaceGrotesk(fontSize: 11, color: const Color(0xFFE2E8F0)),
+                              ),
                             ),
                           ],
                         ),
                       ),
-                      const SizedBox(width: 6),
-                      const Icon(Icons.chevron_right, color: DeltaColors.textDim, size: 18),
-                    ],
+                    ),
                   ),
                 ),
               );
@@ -4419,28 +4651,87 @@ class _CockpitScreenState extends State<CockpitScreen> with TickerProviderStateM
 
           const SizedBox(height: 20),
 
-          // Section 2: Active Connected Terminals Roster
+          // Section 2: Connected Operators / Hexagonal Orbital Mesh Radar (h-52 = 208px)
+          Container(
+            height: 208,
+            margin: const EdgeInsets.only(bottom: 12),
+            decoration: BoxDecoration(
+              color: DeltaColors.card,
+              borderRadius: BorderRadius.circular(8),
+              border: Border.all(color: DeltaColors.cardBorder, width: 1.0),
+            ),
+            clipBehavior: Clip.antiAlias,
+            child: Stack(
+              children: [
+                Positioned.fill(
+                  child: IgnorePointer(
+                    child: RepaintBoundary(
+                      child: _KineticOrbitalMeshCanvas(
+                        nodeCount: _adminSessions.isEmpty ? 6 : _adminSessions.length.clamp(3, 8),
+                      ),
+                    ),
+                  ),
+                ),
+                Positioned(
+                  top: 10,
+                  left: 12,
+                  right: 12,
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Row(
+                        children: [
+                          const Icon(Icons.hub_outlined, size: 14, color: DeltaColors.voltLime),
+                          const SizedBox(width: 6),
+                          Text(
+                            'OPERATOR MESH RADAR',
+                            style: DeltaTypography.kvMono(
+                              fontSize: 10,
+                              fontWeight: FontWeight.w700,
+                              color: DeltaColors.textLight,
+                              letterSpacing: 0.5,
+                            ),
+                          ),
+                        ],
+                      ),
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2.5),
+                        decoration: BoxDecoration(
+                          color: DeltaColors.pillBg,
+                          borderRadius: BorderRadius.circular(999),
+                          border: Border.all(color: DeltaColors.pillBorder, width: 1.0),
+                        ),
+                        child: Text(
+                          '${_adminSessions.length} ACTIVE',
+                          style: DeltaTypography.kvMono(
+                            fontSize: 9,
+                            fontWeight: FontWeight.w700,
+                            color: DeltaColors.voltLime,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+
+          // Active Connected Terminals Roster Header
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
               Expanded(
                 child: Row(
                   children: [
-                    Container(
-                      width: 3,
-                      height: 12,
-                      decoration: BoxDecoration(
-                        color: DeltaColors.skyAqua,
-                        borderRadius: BorderRadius.circular(2),
-                      ),
-                    ),
+                    const Icon(Icons.devices_outlined, size: 14, color: DeltaColors.voltLime),
                     const SizedBox(width: 6),
                     Expanded(
                       child: Text(
                         'CONNECTED OPERATORS (${_adminSessions.length})',
-                        style: GoogleFonts.spaceGrotesk(
+                        style: DeltaTypography.kvMono(
                           fontSize: 10.5,
-                          fontWeight: FontWeight.w800,
+                          fontWeight: FontWeight.w700,
                           color: DeltaColors.textMuted,
                           letterSpacing: 0.5,
                         ),
@@ -4454,16 +4745,16 @@ class _CockpitScreenState extends State<CockpitScreen> with TickerProviderStateM
               Container(
                 padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                 decoration: BoxDecoration(
-                  color: DeltaColors.dangerRed.withValues(alpha: 0.15),
+                  color: DeltaColors.critical.withValues(alpha: 0.14),
                   borderRadius: BorderRadius.circular(4),
-                  border: Border.all(color: DeltaColors.dangerRed.withValues(alpha: 0.4), width: 0.8),
+                  border: Border.all(color: DeltaColors.critical.withValues(alpha: 0.4), width: 0.8),
                 ),
                 child: Text(
                   'REVOCATION READY',
-                  style: GoogleFonts.spaceGrotesk(
+                  style: DeltaTypography.kvMono(
                     fontSize: 8.5,
                     fontWeight: FontWeight.w800,
-                    color: DeltaColors.dangerRed,
+                    color: DeltaColors.critical,
                     letterSpacing: 0.4,
                   ),
                 ),
@@ -4476,18 +4767,18 @@ class _CockpitScreenState extends State<CockpitScreen> with TickerProviderStateM
             Container(
               padding: const EdgeInsets.all(24),
               decoration: BoxDecoration(
-                color: const Color(0xFF0F1523),
-                borderRadius: BorderRadius.circular(14),
-                border: Border.all(color: const Color(0xFF222F47)),
+                color: DeltaColors.card,
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(color: DeltaColors.cardBorder, width: 1.0),
               ),
               child: Center(
                 child: Column(
                   children: [
-                    const Icon(Icons.people_outline, color: DeltaColors.textDim, size: 36),
+                    const Icon(Icons.people_outline, color: DeltaColors.textDim, size: 32),
                     const SizedBox(height: 10),
                     Text(
                       'No other operator sessions registered.',
-                      style: GoogleFonts.spaceGrotesk(color: DeltaColors.textMuted, fontSize: 12),
+                      style: GoogleFonts.inter(color: DeltaColors.textMuted, fontSize: 12),
                     ),
                   ],
                 ),
@@ -4503,21 +4794,14 @@ class _CockpitScreenState extends State<CockpitScreen> with TickerProviderStateM
                 margin: const EdgeInsets.only(bottom: 10),
                 padding: const EdgeInsets.all(14),
                 decoration: BoxDecoration(
-                  color: isSelf ? const Color(0xFF141F32) : const Color(0xFF0F1523),
-                  borderRadius: BorderRadius.circular(14),
+                  color: DeltaColors.card,
+                  borderRadius: BorderRadius.circular(8),
                   border: Border.all(
                     color: isSelf
-                        ? DeltaColors.skyAqua.withValues(alpha: 0.5)
-                        : const Color(0xFF222F47),
-                    width: isSelf ? 1.4 : 1.0,
+                        ? DeltaColors.voltLime.withValues(alpha: 0.45)
+                        : DeltaColors.cardBorder,
+                    width: 1.0,
                   ),
-                  boxShadow: [
-                    BoxShadow(
-                      color: Colors.black.withValues(alpha: 0.25),
-                      blurRadius: 10,
-                      offset: const Offset(0, 3),
-                    ),
-                  ],
                 ),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -4526,13 +4810,13 @@ class _CockpitScreenState extends State<CockpitScreen> with TickerProviderStateM
                       children: [
                         CircleAvatar(
                           radius: 16,
-                          backgroundColor: roleColor.withValues(alpha: 0.2),
+                          backgroundColor: DeltaColors.subcard,
                           child: Text(
                             session.name.trim().isNotEmpty ? session.name.trim()[0].toUpperCase() : '?',
-                            style: GoogleFonts.outfit(
+                            style: DeltaTypography.kvMono(
                               color: roleColor,
-                              fontWeight: FontWeight.bold,
-                              fontSize: 14,
+                              fontWeight: FontWeight.w800,
+                              fontSize: 13,
                             ),
                           ),
                         ),
@@ -4546,10 +4830,10 @@ class _CockpitScreenState extends State<CockpitScreen> with TickerProviderStateM
                                   Flexible(
                                     child: Text(
                                       session.name,
-                                      style: GoogleFonts.outfit(
-                                        fontSize: 14,
-                                        fontWeight: FontWeight.w800,
-                                        color: Colors.white,
+                                      style: GoogleFonts.inter(
+                                        fontSize: 13.5,
+                                        fontWeight: FontWeight.w700,
+                                        color: DeltaColors.textLight,
                                       ),
                                       overflow: TextOverflow.ellipsis,
                                     ),
@@ -4559,16 +4843,16 @@ class _CockpitScreenState extends State<CockpitScreen> with TickerProviderStateM
                                     Container(
                                       padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1.5),
                                       decoration: BoxDecoration(
-                                        color: DeltaColors.skyAqua.withValues(alpha: 0.2),
+                                        color: DeltaColors.voltLime.withValues(alpha: 0.16),
                                         borderRadius: BorderRadius.circular(4),
-                                        border: Border.all(color: DeltaColors.skyAqua.withValues(alpha: 0.5), width: 0.8),
+                                        border: Border.all(color: DeltaColors.voltLime.withValues(alpha: 0.45), width: 0.8),
                                       ),
                                       child: Text(
                                         'THIS DEVICE',
-                                        style: GoogleFonts.spaceGrotesk(
+                                        style: DeltaTypography.kvMono(
                                           fontSize: 8.5,
-                                          fontWeight: FontWeight.w900,
-                                          color: DeltaColors.skyAqua,
+                                          fontWeight: FontWeight.w800,
+                                          color: DeltaColors.voltLime,
                                         ),
                                       ),
                                     ),
@@ -4577,7 +4861,7 @@ class _CockpitScreenState extends State<CockpitScreen> with TickerProviderStateM
                               ),
                               Text(
                                 '${session.email} • ${session.title}',
-                                style: GoogleFonts.spaceGrotesk(
+                                style: GoogleFonts.inter(
                                   fontSize: 11,
                                   color: DeltaColors.textMuted,
                                 ),
@@ -4589,14 +4873,14 @@ class _CockpitScreenState extends State<CockpitScreen> with TickerProviderStateM
                         Container(
                           padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3.5),
                           decoration: BoxDecoration(
-                            color: roleColor.withValues(alpha: 0.15),
+                            color: DeltaColors.subcard,
                             borderRadius: BorderRadius.circular(6),
-                            border: Border.all(color: roleColor.withValues(alpha: 0.5), width: 1.0),
+                            border: Border.all(color: roleColor.withValues(alpha: 0.45), width: 1.0),
                           ),
                           child: Text(
                             (session.role.trim().isNotEmpty ? session.role.trim() : 'OPERATOR').toUpperCase(),
-                            style: GoogleFonts.spaceGrotesk(
-                              fontSize: 9.5,
+                            style: DeltaTypography.kvMono(
+                              fontSize: 9,
                               fontWeight: FontWeight.w800,
                               color: roleColor,
                             ),
@@ -4605,22 +4889,22 @@ class _CockpitScreenState extends State<CockpitScreen> with TickerProviderStateM
                       ],
                     ),
                     const SizedBox(height: 10),
-                    Divider(color: Colors.white.withValues(alpha: 0.08), height: 1),
+                    const Divider(color: DeltaColors.cardBorder, height: 1),
                     const SizedBox(height: 10),
 
-                    // Metadata details
+                    // Metadata details (JetBrains Mono tabular numbers)
                     Row(
                       children: [
                         Expanded(
                           flex: 3,
                           child: Row(
                             children: [
-                              const Icon(Icons.phone_android, size: 13, color: DeltaColors.textDim),
+                              const Icon(Icons.phone_android_outlined, size: 13, color: DeltaColors.textDim),
                               const SizedBox(width: 4),
                               Expanded(
                                 child: Text(
                                   session.deviceModel,
-                                  style: GoogleFonts.spaceGrotesk(fontSize: 10.5, color: DeltaColors.textDim),
+                                  style: DeltaTypography.kvMono(fontSize: 10, fontWeight: FontWeight.w600, color: DeltaColors.textDim),
                                   overflow: TextOverflow.ellipsis,
                                 ),
                               ),
@@ -4638,7 +4922,7 @@ class _CockpitScreenState extends State<CockpitScreen> with TickerProviderStateM
                               Flexible(
                                 child: Text(
                                   session.ip,
-                                  style: GoogleFonts.spaceGrotesk(fontSize: 10.5, color: DeltaColors.textDim),
+                                  style: DeltaTypography.kvMono(fontSize: 10, fontWeight: FontWeight.w600, color: DeltaColors.textDim),
                                   overflow: TextOverflow.ellipsis,
                                 ),
                               ),
@@ -4649,11 +4933,11 @@ class _CockpitScreenState extends State<CockpitScreen> with TickerProviderStateM
                         Row(
                           mainAxisSize: MainAxisSize.min,
                           children: [
-                            const PulsingDot(color: DeltaColors.successGreen, size: 5),
+                            const PulsingDot(color: DeltaColors.nominal, size: 5),
                             const SizedBox(width: 4),
                             Text(
                               '${session.durationMinutes}m active',
-                              style: GoogleFonts.spaceGrotesk(fontSize: 10.5, color: DeltaColors.successGreen, fontWeight: FontWeight.bold),
+                              style: DeltaTypography.kvMono(fontSize: 10, color: DeltaColors.nominal, fontWeight: FontWeight.w700),
                             ),
                           ],
                         ),
@@ -4668,20 +4952,21 @@ class _CockpitScreenState extends State<CockpitScreen> with TickerProviderStateM
                           child: OutlinedButton.icon(
                             style: OutlinedButton.styleFrom(
                               side: BorderSide(
-                                color: DeltaColors.dangerRed.withValues(alpha: 0.6),
+                                color: DeltaColors.critical.withValues(alpha: 0.6),
                                 width: 1.0,
                               ),
-                              backgroundColor: DeltaColors.dangerRed.withValues(alpha: 0.08),
-                              foregroundColor: DeltaColors.dangerRed,
+                              backgroundColor: DeltaColors.critical.withValues(alpha: 0.08),
+                              foregroundColor: DeltaColors.critical,
                               padding: const EdgeInsets.symmetric(vertical: 8),
-                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(6)),
                             ),
                             icon: const Icon(Icons.power_settings_new, size: 15),
                             label: Text(
                               isSelf ? 'REVOKE & LOGOUT MY SESSION' : 'FORCE LOGOUT ${session.role.toUpperCase()}',
-                              style: GoogleFonts.spaceGrotesk(
-                                fontSize: 11,
+                              style: DeltaTypography.kvMono(
+                                fontSize: 10.5,
                                 fontWeight: FontWeight.w800,
+                                color: DeltaColors.critical,
                                 letterSpacing: 0.3,
                               ),
                             ),
@@ -4752,4 +5037,477 @@ class ReticleCornerPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
+}
+
+/// 60fps Isometric Wireframe Radar Canvas Overlay for Venue Blueprint
+class _KineticRadarCanvas extends StatefulWidget {
+  final List<RoomTelemetry> rooms;
+
+  const _KineticRadarCanvas({required this.rooms});
+
+  @override
+  State<_KineticRadarCanvas> createState() => _KineticRadarCanvasState();
+}
+
+class _KineticRadarCanvasState extends State<_KineticRadarCanvas> with SingleTickerProviderStateMixin {
+  late final AnimationController _controller;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = AnimationController(
+      vsync: this,
+      duration: const Duration(seconds: 4),
+    )..repeat();
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedBuilder(
+      animation: _controller,
+      builder: (context, _) {
+        return CustomPaint(
+          painter: _KineticRadarPainter(
+            progress: _controller.value,
+            rooms: widget.rooms,
+          ),
+        );
+      },
+    );
+  }
+}
+
+class _KineticRadarPainter extends CustomPainter {
+  final double progress;
+  final List<RoomTelemetry> rooms;
+
+  _KineticRadarPainter({required this.progress, required this.rooms});
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final gridPaint = Paint()
+      ..color = Colors.white.withValues(alpha: 0.05)
+      ..strokeWidth = 1.0;
+
+    // 1. Isometric wireframe grid
+    const double stepX = 32.0;
+    const double slope = 0.55;
+    for (double x = -size.height / slope; x < size.width + size.height / slope; x += stepX) {
+      canvas.drawLine(
+        Offset(x, 0),
+        Offset(x + size.height / slope, size.height),
+        gridPaint,
+      );
+      canvas.drawLine(
+        Offset(x, size.height),
+        Offset(x + size.height / slope, 0),
+        gridPaint,
+      );
+    }
+
+    // Horizontal tactical scan line
+    final scanY = (progress * size.height) % size.height;
+    final scanPaint = Paint()
+      ..shader = LinearGradient(
+        begin: Alignment.topCenter,
+        end: Alignment.bottomCenter,
+        colors: [
+          Colors.transparent,
+          DeltaColors.voltLime.withValues(alpha: 0.14),
+          Colors.transparent,
+        ],
+      ).createShader(Rect.fromLTWH(0, scanY - 18, size.width, 36));
+    canvas.drawRect(Rect.fromLTWH(0, scanY - 18, size.width, 36), scanPaint);
+
+    // 2. Pulsing zone indicators (#BEF264 nominal, #FF453A chokepoint)
+    final anchors = <Offset>[
+      Offset(size.width * 0.28, size.height * 0.42),
+      Offset(size.width * 0.76, size.height * 0.42),
+      Offset(size.width * 0.20, size.height * 0.78),
+      Offset(size.width * 0.50, size.height * 0.78),
+      Offset(size.width * 0.80, size.height * 0.78),
+    ];
+
+    for (int i = 0; i < anchors.length; i++) {
+      final isCritical = i < rooms.length &&
+          (rooms[i].currentDensity >= 80 || rooms[i].status.toUpperCase() == 'CRITICAL');
+      final color = isCritical ? DeltaColors.critical : DeltaColors.voltLime;
+      final pulsePhase = (progress + i * 0.2) % 1.0;
+      final radius = 8.0 + pulsePhase * 22.0;
+      final alpha = (1.0 - pulsePhase) * (isCritical ? 0.55 : 0.35);
+
+      canvas.drawCircle(
+        anchors[i],
+        radius,
+        Paint()
+          ..color = color.withValues(alpha: alpha)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1.4,
+      );
+      canvas.drawCircle(
+        anchors[i],
+        3.0,
+        Paint()..color = color.withValues(alpha: 0.75),
+      );
+    }
+
+    // 3. Volt-lime directional swarm flow arrows between sectors
+    final flowPaths = <List<Offset>>[
+      [anchors[0], anchors[1]],
+      [anchors[0], anchors[3]],
+      [anchors[3], anchors[4]],
+      [anchors[2], anchors[3]],
+    ];
+
+    final pathPaint = Paint()
+      ..color = DeltaColors.voltLime.withValues(alpha: 0.26)
+      ..strokeWidth = 1.2
+      ..style = PaintingStyle.stroke;
+
+    for (int pIdx = 0; pIdx < flowPaths.length; pIdx++) {
+      final start = flowPaths[pIdx][0];
+      final end = flowPaths[pIdx][1];
+      canvas.drawLine(start, end, pathPaint);
+
+      final t = (progress + pIdx * 0.25) % 1.0;
+      final pos = Offset.lerp(start, end, t)!;
+      final angle = math.atan2(end.dy - start.dy, end.dx - start.dx);
+      _drawSwarmArrow(canvas, pos, angle, DeltaColors.voltLime.withValues(alpha: 0.85));
+    }
+  }
+
+  void _drawSwarmArrow(Canvas canvas, Offset center, double angle, Color color) {
+    const double len = 6.0;
+    const double spread = 0.55;
+    final p1 = Offset(
+      center.dx - len * math.cos(angle - spread),
+      center.dy - len * math.sin(angle - spread),
+    );
+    final p2 = Offset(
+      center.dx - len * math.cos(angle + spread),
+      center.dy - len * math.sin(angle + spread),
+    );
+    final arrowPaint = Paint()
+      ..color = color
+      ..strokeWidth = 1.8
+      ..strokeCap = StrokeCap.round
+      ..style = PaintingStyle.stroke;
+    canvas.drawLine(p1, center, arrowPaint);
+    canvas.drawLine(p2, center, arrowPaint);
+  }
+
+  @override
+  bool shouldRepaint(covariant _KineticRadarPainter oldDelegate) {
+    return oldDelegate.progress != progress || oldDelegate.rooms.length != rooms.length;
+  }
+}
+
+/// 60fps Hexagonal Orbital Mesh Radar Canvas for Admin Operator Mesh Panel
+class _KineticOrbitalMeshCanvas extends StatefulWidget {
+  final int nodeCount;
+
+  const _KineticOrbitalMeshCanvas({required this.nodeCount});
+
+  @override
+  State<_KineticOrbitalMeshCanvas> createState() => _KineticOrbitalMeshCanvasState();
+}
+
+class _KineticOrbitalMeshCanvasState extends State<_KineticOrbitalMeshCanvas> with SingleTickerProviderStateMixin {
+  late final AnimationController _controller;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = AnimationController(
+      vsync: this,
+      duration: const Duration(seconds: 5),
+    )..repeat();
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedBuilder(
+      animation: _controller,
+      builder: (context, _) {
+        return CustomPaint(
+          painter: _KineticOrbitalMeshPainter(
+            progress: _controller.value,
+            nodeCount: widget.nodeCount,
+          ),
+        );
+      },
+    );
+  }
+}
+
+class _KineticOrbitalMeshPainter extends CustomPainter {
+  final double progress;
+  final int nodeCount;
+
+  _KineticOrbitalMeshPainter({required this.progress, required this.nodeCount});
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final center = Offset(size.width * 0.5, size.height * 0.54);
+    final maxRadius = math.min(size.width, size.height) * 0.40;
+
+    final hexPaint = Paint()
+      ..color = Colors.white.withValues(alpha: 0.07)
+      ..strokeWidth = 1.0
+      ..style = PaintingStyle.stroke;
+
+    // 1. Concentric hexagonal orbital rings
+    for (final factor in [0.42, 0.72, 1.0]) {
+      _drawHexagon(canvas, center, maxRadius * factor, hexPaint);
+    }
+
+    // Subtle radar sweep beam
+    final sweepAngle = progress * 2 * math.pi;
+    final sweepPaint = Paint()
+      ..shader = SweepGradient(
+        startAngle: 0.0,
+        endAngle: math.pi / 3,
+        colors: [
+          Colors.transparent,
+          DeltaColors.voltLime.withValues(alpha: 0.14),
+        ],
+        transform: GradientRotation(sweepAngle),
+      ).createShader(Rect.fromCircle(center: center, radius: maxRadius));
+    canvas.drawCircle(center, maxRadius, sweepPaint);
+
+    // 2. Orbital operator nodes + dashed links + animated packet pulses
+    final count = nodeCount.clamp(3, 8);
+    final dashPaint = Paint()
+      ..color = Colors.white.withValues(alpha: 0.16)
+      ..strokeWidth = 1.0
+      ..style = PaintingStyle.stroke;
+
+    for (int i = 0; i < count; i++) {
+      final angle = -math.pi / 2 + (2 * math.pi * i / count);
+      final orbitR = (i % 2 == 0) ? maxRadius : maxRadius * 0.74;
+      final nodePos = Offset(
+        center.dx + orbitR * math.cos(angle),
+        center.dy + orbitR * math.sin(angle),
+      );
+
+      // Dashed link from DELTA CORE to satellite node
+      _drawDashedLine(canvas, center, nodePos, dashPaint);
+
+      // Animated packet pulse along link
+      final packetT = (progress * 1.5 + i / count) % 1.0;
+      final packetPos = Offset.lerp(center, nodePos, packetT)!;
+      canvas.drawCircle(
+        packetPos,
+        4.2,
+        Paint()..color = DeltaColors.voltLime.withValues(alpha: 0.25),
+      );
+      canvas.drawCircle(
+        packetPos,
+        2.0,
+        Paint()..color = DeltaColors.voltLime,
+      );
+
+      // Satellite node ring + core
+      canvas.drawCircle(
+        nodePos,
+        5.5,
+        Paint()
+          ..color = DeltaColors.nominal.withValues(alpha: 0.25)
+          ..style = PaintingStyle.fill,
+      );
+      canvas.drawCircle(
+        nodePos,
+        3.0,
+        Paint()..color = DeltaColors.nominal,
+      );
+    }
+
+    // 3. Central #BEF264 DELTA CORE hexagonal node
+    final corePulse = 0.5 + 0.5 * math.sin(progress * 2 * math.pi);
+    _drawHexagon(
+      canvas,
+      center,
+      20.0 + corePulse * 4.0,
+      Paint()
+        ..color = DeltaColors.voltLime.withValues(alpha: 0.22)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.5,
+    );
+    _drawHexagon(
+      canvas,
+      center,
+      15.0,
+      Paint()
+        ..color = DeltaColors.voltLime
+        ..style = PaintingStyle.fill,
+    );
+
+    final textPainter = TextPainter(
+      text: TextSpan(
+        text: 'DELTA CORE',
+        style: DeltaTypography.kvMono(
+          fontSize: 8.5,
+          fontWeight: FontWeight.w800,
+          color: DeltaColors.voltLime,
+          letterSpacing: 0.6,
+        ),
+      ),
+      textDirection: TextDirection.ltr,
+    )..layout();
+    textPainter.paint(
+      canvas,
+      Offset(center.dx - textPainter.width / 2, center.dy + 20),
+    );
+  }
+
+  void _drawHexagon(Canvas canvas, Offset center, double radius, Paint paint) {
+    final path = Path();
+    for (int i = 0; i < 6; i++) {
+      final angle = -math.pi / 2 + (math.pi / 3) * i;
+      final pt = Offset(
+        center.dx + radius * math.cos(angle),
+        center.dy + radius * math.sin(angle),
+      );
+      if (i == 0) {
+        path.moveTo(pt.dx, pt.dy);
+      } else {
+        path.lineTo(pt.dx, pt.dy);
+      }
+    }
+    path.close();
+    canvas.drawPath(path, paint);
+  }
+
+  void _drawDashedLine(Canvas canvas, Offset start, Offset end, Paint paint) {
+    const double dashLen = 4.0;
+    const double gapLen = 4.0;
+    final total = (end - start).distance;
+    if (total <= 0) return;
+    final dir = (end - start) / total;
+    double dist = 0.0;
+    while (dist < total) {
+      final segEnd = math.min(dist + dashLen, total);
+      canvas.drawLine(start + dir * dist, start + dir * segEnd, paint);
+      dist += dashLen + gapLen;
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _KineticOrbitalMeshPainter oldDelegate) {
+    return oldDelegate.progress != progress || oldDelegate.nodeCount != nodeCount;
+  }
+}
+
+/// 60fps Acoustic Particle & Expanding Shockwave Ring Canvas for PTT Container
+class _KineticAcousticCanvas extends StatefulWidget {
+  final bool isBroadcasting;
+
+  const _KineticAcousticCanvas({required this.isBroadcasting});
+
+  @override
+  State<_KineticAcousticCanvas> createState() => _KineticAcousticCanvasState();
+}
+
+class _KineticAcousticCanvasState extends State<_KineticAcousticCanvas> with SingleTickerProviderStateMixin {
+  late final AnimationController _controller;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = AnimationController(
+      vsync: this,
+      duration: const Duration(seconds: 4),
+    )..repeat();
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedBuilder(
+      animation: _controller,
+      builder: (context, _) {
+        return CustomPaint(
+          painter: _KineticAcousticPainter(
+            progress: _controller.value,
+            isBroadcasting: widget.isBroadcasting,
+          ),
+        );
+      },
+    );
+  }
+}
+
+class _KineticAcousticPainter extends CustomPainter {
+  final double progress;
+  final bool isBroadcasting;
+
+  _KineticAcousticPainter({required this.progress, required this.isBroadcasting});
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final center = Offset(size.width * 0.5, size.height * 0.52);
+    final maxR = math.min(size.width, size.height) * 0.48;
+
+    // 1. Expanding #BEF264 shockwave rings around the mic button
+    const int ringCount = 3;
+    for (int i = 0; i < ringCount; i++) {
+      final phase = (progress * (isBroadcasting ? 1.8 : 1.0) + i / ringCount) % 1.0;
+      final r = 46.0 + phase * (maxR - 20.0);
+      final alpha = (1.0 - phase) * (isBroadcasting ? 0.35 : 0.14);
+      canvas.drawCircle(
+        center,
+        r,
+        Paint()
+          ..color = DeltaColors.voltLime.withValues(alpha: alpha)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = isBroadcasting ? 1.6 : 1.0,
+      );
+    }
+
+    // 2. Orbiting #BEF264 acoustic particles
+    const int particleCount = 14;
+    for (int i = 0; i < particleCount; i++) {
+      final speed = (i % 2 == 0) ? 1.0 : -0.75;
+      final angle = (2 * math.pi * i / particleCount) + progress * 2 * math.pi * speed * (isBroadcasting ? 1.6 : 1.0);
+      final orbitRadius = 62.0 + (i % 3) * 24.0 + (isBroadcasting ? 6.0 * math.sin(progress * 4 * math.pi + i) : 0.0);
+      final pos = Offset(
+        center.dx + orbitRadius * math.cos(angle),
+        center.dy + orbitRadius * math.sin(angle) * 0.72,
+      );
+      final pAlpha = isBroadcasting ? 0.85 : 0.40;
+      final pSize = (i % 3 == 0) ? 2.4 : 1.6;
+      canvas.drawCircle(
+        pos,
+        pSize * 2.1,
+        Paint()..color = DeltaColors.voltLime.withValues(alpha: pAlpha * 0.25),
+      );
+      canvas.drawCircle(
+        pos,
+        pSize,
+        Paint()..color = DeltaColors.voltLime.withValues(alpha: pAlpha),
+      );
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _KineticAcousticPainter oldDelegate) {
+    return oldDelegate.progress != progress || oldDelegate.isBroadcasting != isBroadcasting;
+  }
 }
