@@ -565,38 +565,48 @@ class _PulsingDotState extends State<PulsingDot> with SingleTickerProviderStateM
 
   @override
   Widget build(BuildContext context) {
-    return AnimatedBuilder(
-      animation: _controller,
-      builder: (context, child) {
-        return Stack(
-          alignment: Alignment.center,
-          children: [
-            Container(
-              width: widget.size * _scaleAnimation.value * 1.6,
-              height: widget.size * _scaleAnimation.value * 1.6,
-              decoration: BoxDecoration(
-                shape: BoxShape.circle,
-                color: widget.color.withValues(alpha: 0.25 * _opacityAnimation.value),
-              ),
-            ),
-            Container(
-              width: widget.size,
-              height: widget.size,
-              decoration: BoxDecoration(
-                shape: BoxShape.circle,
-                color: widget.color,
-                boxShadow: [
-                  BoxShadow(
-                    color: widget.color.withValues(alpha: 0.6),
-                    blurRadius: 6,
-                    spreadRadius: 1,
+    final fixedExtent = widget.size * 1.8;
+    return SizedBox(
+      width: fixedExtent,
+      height: fixedExtent,
+      child: AnimatedBuilder(
+        animation: _controller,
+        builder: (context, child) {
+          return Stack(
+            alignment: Alignment.center,
+            clipBehavior: Clip.none,
+            children: [
+              Transform.scale(
+                scale: _scaleAnimation.value,
+                child: Container(
+                  width: widget.size * 1.4,
+                  height: widget.size * 1.4,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    color: widget.color.withValues(alpha: 0.25 * _opacityAnimation.value),
                   ),
-                ],
+                ),
               ),
-            ),
-          ],
-        );
-      },
+              child!,
+            ],
+          );
+        },
+        child: Container(
+          width: widget.size,
+          height: widget.size,
+          decoration: BoxDecoration(
+            shape: BoxShape.circle,
+            color: widget.color,
+            boxShadow: [
+              BoxShadow(
+                color: widget.color.withValues(alpha: 0.6),
+                blurRadius: 6,
+                spreadRadius: 1,
+              ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 }
@@ -773,38 +783,41 @@ class _AudioWaveformVisualizerState extends State<AudioWaveformVisualizer> with 
       0.85, 0.4, 0.95, 0.65, 0.75, 0.5, 0.85, 0.35
     ];
 
-    return AnimatedBuilder(
-      animation: _anim,
-      builder: (context, _) {
-        return Row(
-          mainAxisAlignment: MainAxisAlignment.center,
-          crossAxisAlignment: CrossAxisAlignment.center,
-          children: List.generate(multipliers.length, (index) {
-            final wave = (index % 2 == 0) ? _anim.value : (1.0 - _anim.value);
-            final activeHeight = widget.isBroadcasting
-                ? 8.0 + (32.0 * multipliers[index] * (0.35 + 0.65 * wave))
-                : 6.0;
+    return SizedBox(
+      height: 42,
+      child: AnimatedBuilder(
+        animation: _anim,
+        builder: (context, _) {
+          return Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: List.generate(multipliers.length, (index) {
+              final wave = (index % 2 == 0) ? _anim.value : (1.0 - _anim.value);
+              final activeHeight = widget.isBroadcasting
+                  ? 8.0 + (32.0 * multipliers[index] * (0.35 + 0.65 * wave))
+                  : 6.0;
 
-            return Container(
-              margin: const EdgeInsets.symmetric(horizontal: 2.0),
-              width: 3.5,
-              height: activeHeight,
-              decoration: BoxDecoration(
-                color: widget.isBroadcasting ? widget.barColor : DeltaColors.textMuted.withValues(alpha: 0.25),
-                borderRadius: BorderRadius.circular(3),
-                boxShadow: widget.isBroadcasting
-                    ? [
-                        BoxShadow(
-                          color: widget.barColor.withValues(alpha: 0.45),
-                          blurRadius: 5,
-                        ),
-                      ]
-                    : null,
-              ),
-            );
-          }),
-        );
-      },
+              return Container(
+                margin: const EdgeInsets.symmetric(horizontal: 2.0),
+                width: 3.5,
+                height: activeHeight,
+                decoration: BoxDecoration(
+                  color: widget.isBroadcasting ? widget.barColor : DeltaColors.textMuted.withValues(alpha: 0.25),
+                  borderRadius: BorderRadius.circular(3),
+                  boxShadow: widget.isBroadcasting
+                      ? [
+                          BoxShadow(
+                            color: widget.barColor.withValues(alpha: 0.45),
+                            blurRadius: 5,
+                          ),
+                        ]
+                      : null,
+                ),
+              );
+            }),
+          );
+        },
+      ),
     );
   }
 }

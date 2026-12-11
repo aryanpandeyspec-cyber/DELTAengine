@@ -499,13 +499,16 @@ class _LoginScreenState extends State<LoginScreen> with SingleTickerProviderStat
                             children: [
                               const PulsingDot(color: DeltaColors.neonCyan, size: 6.5),
                               const SizedBox(width: 8),
-                              Text(
-                                'MISSION CRITICAL • ENTERPRISE OS',
-                                style: GoogleFonts.spaceGrotesk(
-                                  color: const Color(0xFFCBD5E1),
-                                  fontWeight: FontWeight.w700,
-                                  fontSize: 10,
-                                  letterSpacing: 0.8,
+                              Flexible(
+                                child: Text(
+                                  'MISSION CRITICAL • ENTERPRISE OS',
+                                  overflow: TextOverflow.ellipsis,
+                                  style: GoogleFonts.spaceGrotesk(
+                                    color: const Color(0xFFCBD5E1),
+                                    fontWeight: FontWeight.w700,
+                                    fontSize: 10,
+                                    letterSpacing: 0.8,
+                                  ),
                                 ),
                               ),
                             ],
@@ -578,13 +581,16 @@ class _LoginScreenState extends State<LoginScreen> with SingleTickerProviderStat
                             ),
                           ),
                           const SizedBox(width: 6),
-                          Text(
-                            'COMMAND & AUTHORITY HIERARCHY',
-                            style: GoogleFonts.spaceGrotesk(
-                              fontSize: 10.5,
-                              fontWeight: FontWeight.w800,
-                              color: DeltaColors.textMuted,
-                              letterSpacing: 0.6,
+                          Expanded(
+                            child: Text(
+                              'COMMAND & AUTHORITY HIERARCHY',
+                              overflow: TextOverflow.ellipsis,
+                              style: GoogleFonts.spaceGrotesk(
+                                fontSize: 10.5,
+                                fontWeight: FontWeight.w800,
+                                color: DeltaColors.textMuted,
+                                letterSpacing: 0.6,
+                              ),
                             ),
                           ),
                         ],
@@ -798,21 +804,27 @@ class _LoginScreenState extends State<LoginScreen> with SingleTickerProviderStat
                             Row(
                               mainAxisAlignment: MainAxisAlignment.spaceBetween,
                               children: [
-                                Row(
-                                  children: [
-                                    const Icon(Icons.shield_outlined, color: DeltaColors.skyAqua, size: 18),
-                                    const SizedBox(width: 8),
-                                    Text(
-                                      'OPERATOR AUTH',
-                                      style: GoogleFonts.outfit(
-                                        fontSize: 16,
-                                        fontWeight: FontWeight.w800,
-                                        color: Colors.white,
-                                        letterSpacing: 0.5,
+                                Expanded(
+                                  child: Row(
+                                    children: [
+                                      const Icon(Icons.shield_outlined, color: DeltaColors.skyAqua, size: 18),
+                                      const SizedBox(width: 8),
+                                      Flexible(
+                                        child: Text(
+                                          'OPERATOR AUTH',
+                                          overflow: TextOverflow.ellipsis,
+                                          style: GoogleFonts.outfit(
+                                            fontSize: 16,
+                                            fontWeight: FontWeight.w800,
+                                            color: Colors.white,
+                                            letterSpacing: 0.5,
+                                          ),
+                                        ),
                                       ),
-                                    ),
-                                  ],
+                                    ],
+                                  ),
                                 ),
+                                const SizedBox(width: 8),
                                 InkWell(
                                   borderRadius: BorderRadius.circular(8),
                                   onTap: _showHostConfigDialog,

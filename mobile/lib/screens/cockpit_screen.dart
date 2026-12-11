@@ -116,6 +116,13 @@ class _CockpitScreenState extends State<CockpitScreen> with TickerProviderStateM
   bool _isLoadingAdminSessions = false;
   Timer? _adminSessionsTimer;
 
+  // Instant One-Tap Tactical Dispatch Counter & Stacked Feed
+  final Map<String, int> _dispatchTapCounts = {};
+  int _totalDispatchTaps = 0;
+  final List<({int seq, String title, String actionCode, IconData icon, Color color, int buttonCount, String timeLabel, bool synced})> _dispatchLog = [];
+  final Map<String, DateTime> _recentLocalDispatches = {};
+  final List<Timer> _dispatchTimers = [];
+
   @override
   void initState() {
     super.initState();
@@ -224,6 +231,10 @@ class _CockpitScreenState extends State<CockpitScreen> with TickerProviderStateM
     _tickerTimer?.cancel();
     _telemetryTimer?.cancel();
     _adminSessionsTimer?.cancel();
+    for (final t in _dispatchTimers) {
+      t.cancel();
+    }
+    _dispatchTimers.clear();
     _scannerAnim.dispose();
     _pttAnim.dispose();
     _scannerCodeController.dispose();
@@ -380,9 +391,15 @@ class _CockpitScreenState extends State<CockpitScreen> with TickerProviderStateM
 
     _quickActionSub = _ws.onQuickActionEvent.listen((action) {
       if (mounted) {
+        final actionKey = action['action']?.toString() ?? '';
+        final sender = action['sender']?.toString() ?? 'Field Operations';
+        final recentAt = _recentLocalDispatches[actionKey];
+        final isOwnRecentEcho = sender == widget.session.name &&
+            recentAt != null &&
+            DateTime.now().difference(recentAt).inSeconds < 4;
+        if (isOwnRecentEcho) return;
+
         final label = action['label'] ?? action['action'] ?? 'Tactical Action';
-        final sender = action['sender'] ?? 'Field Operations';
-        ScaffoldMessenger.of(context).hideCurrentSnackBar();
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             backgroundColor: DeltaColors.surfaceLight,
@@ -1602,11 +1619,18 @@ class _CockpitScreenState extends State<CockpitScreen> with TickerProviderStateM
           ),
           title: Row(
             children: [
-              const PulsingDot(color: DeltaColors.dangerRed, size: 16),
-              const SizedBox(width: 10),
-              Text(
-                'TRIGGER EMERGENCY SOS',
-                style: GoogleFonts.outfit(fontWeight: FontWeight.w900, color: DeltaColors.dangerRed, fontSize: 17),
+              const PulsingDot(color: DeltaColors.dangerRed, size: 12),
+              const SizedBox(width: 8),
+              Expanded(
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  alignment: Alignment.centerLeft,
+                  child: Text(
+                    'TRIGGER EMERGENCY SOS',
+                    maxLines: 1,
+                    style: GoogleFonts.outfit(fontWeight: FontWeight.w900, color: DeltaColors.dangerRed, fontSize: 16),
+                  ),
+                ),
               ),
             ],
           ),
@@ -1622,6 +1646,7 @@ class _CockpitScreenState extends State<CockpitScreen> with TickerProviderStateM
               const SizedBox(height: 4),
               DropdownButtonFormField<String>(
                 initialValue: selectedHall,
+                isExpanded: true,
                 dropdownColor: DeltaColors.surfaceLight,
                 items: _rooms.isNotEmpty
                     ? _rooms.map((r) => DropdownMenuItem(value: r.id, child: Text(r.name, style: const TextStyle(color: Colors.white)))).toList()
@@ -2521,7 +2546,7 @@ class _CockpitScreenState extends State<CockpitScreen> with TickerProviderStateM
                           );
                         },
                         child: Container(
-                          padding: const EdgeInsets.symmetric(vertical: 14),
+                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 14),
                           decoration: Neubrutalism.boxDecoration(
                             color: const Color(0xFF22C55E),
                             radius: 8,
@@ -2531,13 +2556,19 @@ class _CockpitScreenState extends State<CockpitScreen> with TickerProviderStateM
                             mainAxisAlignment: MainAxisAlignment.center,
                             children: [
                               const Icon(Icons.add_circle, color: Colors.black, size: 20),
-                              const SizedBox(width: 8),
-                              Text(
-                                '+ ENTRY IN',
-                                style: GoogleFonts.spaceGrotesk(
-                                  fontSize: 14,
-                                  fontWeight: FontWeight.w900,
-                                  color: Colors.black,
+                              const SizedBox(width: 6),
+                              Flexible(
+                                child: FittedBox(
+                                  fit: BoxFit.scaleDown,
+                                  child: Text(
+                                    '+ ENTRY IN',
+                                    maxLines: 1,
+                                    style: GoogleFonts.spaceGrotesk(
+                                      fontSize: 14,
+                                      fontWeight: FontWeight.w900,
+                                      color: Colors.black,
+                                    ),
+                                  ),
                                 ),
                               ),
                             ],
@@ -2587,7 +2618,7 @@ class _CockpitScreenState extends State<CockpitScreen> with TickerProviderStateM
                           );
                         },
                         child: Container(
-                          padding: const EdgeInsets.symmetric(vertical: 14),
+                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 14),
                           decoration: Neubrutalism.boxDecoration(
                             color: Colors.white,
                             radius: 8,
@@ -2598,12 +2629,18 @@ class _CockpitScreenState extends State<CockpitScreen> with TickerProviderStateM
                             children: [
                               const Icon(Icons.remove_circle_outline, color: Colors.black, size: 20),
                               const SizedBox(width: 6),
-                              Text(
-                                '- EXIT',
-                                style: GoogleFonts.spaceGrotesk(
-                                  fontSize: 13,
-                                  fontWeight: FontWeight.w900,
-                                  color: Colors.black,
+                              Flexible(
+                                child: FittedBox(
+                                  fit: BoxFit.scaleDown,
+                                  child: Text(
+                                    '- EXIT',
+                                    maxLines: 1,
+                                    style: GoogleFonts.spaceGrotesk(
+                                      fontSize: 13,
+                                      fontWeight: FontWeight.w900,
+                                      color: Colors.black,
+                                    ),
+                                  ),
                                 ),
                               ),
                             ],
@@ -2630,9 +2667,26 @@ class _CockpitScreenState extends State<CockpitScreen> with TickerProviderStateM
                 ),
               ),
               const SizedBox(width: 8),
-              Text(
-                'INSTANT RELAY',
-                style: GoogleFonts.spaceGrotesk(fontSize: 10, color: DeltaColors.mustard, fontWeight: FontWeight.bold),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                decoration: BoxDecoration(
+                  color: _totalDispatchTaps > 0
+                      ? DeltaColors.voltLime.withValues(alpha: 0.14)
+                      : DeltaColors.subcard,
+                  borderRadius: BorderRadius.circular(4),
+                  border: Border.all(
+                    color: _totalDispatchTaps > 0 ? DeltaColors.voltLime : DeltaColors.cardBorder,
+                    width: 1.0,
+                  ),
+                ),
+                child: Text(
+                  _totalDispatchTaps > 0 ? '$_totalDispatchTaps DISPATCHED' : 'INSTANT RELAY',
+                  style: DeltaTypography.kvMono(
+                    fontSize: 9.5,
+                    fontWeight: FontWeight.w800,
+                    color: _totalDispatchTaps > 0 ? DeltaColors.voltLime : DeltaColors.mustard,
+                  ),
+                ),
               ),
             ],
           ),
@@ -2643,7 +2697,7 @@ class _CockpitScreenState extends State<CockpitScreen> with TickerProviderStateM
             physics: const NeverScrollableScrollPhysics(),
             crossAxisSpacing: 10,
             mainAxisSpacing: 10,
-            childAspectRatio: 2.2,
+            childAspectRatio: 2.15,
             children: [
               _buildTacticalActionCard('RESTOCK WATER', 'water_supply', Icons.water_drop, DeltaColors.skyAqua),
               _buildTacticalActionCard('DEPLOY SECURITY', 'security_post', Icons.shield, DeltaColors.mustard),
@@ -2651,6 +2705,132 @@ class _CockpitScreenState extends State<CockpitScreen> with TickerProviderStateM
               _buildTacticalActionCard('COOLING BOOST', 'hvac_boost', Icons.ac_unit, DeltaColors.balticBlue),
             ],
           ),
+          if (_dispatchLog.isNotEmpty) ...[
+            const SizedBox(height: 10),
+            Container(
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(
+                color: DeltaColors.card,
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(color: DeltaColors.voltLime.withValues(alpha: 0.35), width: 1.0),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Expanded(
+                        child: Text(
+                          'LIVE DISPATCH QUEUE (${_dispatchLog.length})',
+                          overflow: TextOverflow.ellipsis,
+                          style: DeltaTypography.kvMono(
+                            fontSize: 9.5,
+                            fontWeight: FontWeight.w700,
+                            color: DeltaColors.textMuted,
+                            letterSpacing: 0.6,
+                          ),
+                        ),
+                      ),
+                      InkWell(
+                        borderRadius: BorderRadius.circular(4),
+                        onTap: () => setState(() {
+                          for (final t in _dispatchTimers) {
+                            t.cancel();
+                          }
+                          _dispatchTimers.clear();
+                          _dispatchLog.clear();
+                          _dispatchTapCounts.clear();
+                          _totalDispatchTaps = 0;
+                        }),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                          child: Text(
+                            'CLEAR',
+                            style: DeltaTypography.kvMono(
+                              fontSize: 9.5,
+                              fontWeight: FontWeight.w700,
+                              color: DeltaColors.textDim,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  ..._dispatchLog.take(6).map((entry) {
+                    final seqTag = '#${entry.seq.toString().padLeft(2, '0')}';
+                    return Container(
+                      margin: const EdgeInsets.only(top: 5),
+                      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 6),
+                      decoration: BoxDecoration(
+                        color: DeltaColors.subcard,
+                        borderRadius: BorderRadius.circular(6),
+                        border: Border.all(
+                          color: entry.synced
+                              ? DeltaColors.nominal.withValues(alpha: 0.35)
+                              : DeltaColors.voltLime.withValues(alpha: 0.45),
+                          width: 1.0,
+                        ),
+                      ),
+                      child: Row(
+                        children: [
+                          Text(
+                            seqTag,
+                            style: DeltaTypography.kvMono(
+                              fontSize: 10,
+                              fontWeight: FontWeight.w800,
+                              color: DeltaColors.voltLime,
+                            ),
+                          ),
+                          const SizedBox(width: 7),
+                          Icon(entry.icon, size: 13, color: entry.color),
+                          const SizedBox(width: 6),
+                          Expanded(
+                            child: Text(
+                              entry.title,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: DeltaTypography.kvMono(
+                                fontSize: 10.5,
+                                fontWeight: FontWeight.w700,
+                                color: DeltaColors.textLight,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1.5),
+                            decoration: BoxDecoration(
+                              color: DeltaColors.voltLime.withValues(alpha: 0.14),
+                              borderRadius: BorderRadius.circular(4),
+                            ),
+                            child: Text(
+                              '×${entry.buttonCount}',
+                              style: DeltaTypography.kvMono(
+                                fontSize: 9.5,
+                                fontWeight: FontWeight.w800,
+                                color: DeltaColors.voltLime,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+                          Text(
+                            entry.synced ? 'SYNCED ✓' : 'SENT ✓',
+                            style: DeltaTypography.kvMono(
+                              fontSize: 9,
+                              fontWeight: FontWeight.w800,
+                              color: entry.synced ? DeltaColors.nominal : DeltaColors.voltLime,
+                            ),
+                          ),
+                        ],
+                      ),
+                    );
+                  }),
+                ],
+              ),
+            ),
+          ],
           const SizedBox(height: 24),
 
           // Monitored Zone Gauges Header
@@ -3020,34 +3200,71 @@ class _CockpitScreenState extends State<CockpitScreen> with TickerProviderStateM
   }
 
   Widget _buildTacticalActionCard(String title, String actionCode, IconData icon, Color color) {
+    final tapCount = _dispatchTapCounts[actionCode] ?? 0;
     return _KineticTacticalDispatchCard(
       title: title,
       icon: icon,
       accentColor: color,
+      tapCount: tapCount,
+      showWaterDropFill: actionCode == 'water_supply',
+      showSecurityShieldFill: actionCode == 'security_post',
+      showOverflowCrowdFill: actionCode == 'gate_release',
+      showCoolingSnowFill: actionCode == 'hvac_boost',
       onDispatch: () {
+        final now = DateTime.now();
+        final timeStr =
+            '${now.hour.toString().padLeft(2, '0')}:${now.minute.toString().padLeft(2, '0')}:${now.second.toString().padLeft(2, '0')}';
+        late final int seqNum;
+        setState(() {
+          final nextCount = (_dispatchTapCounts[actionCode] ?? 0) + 1;
+          _dispatchTapCounts[actionCode] = nextCount;
+          _totalDispatchTaps++;
+          seqNum = _totalDispatchTaps;
+          _recentLocalDispatches[actionCode] = now;
+          _dispatchLog.insert(0, (
+            seq: seqNum,
+            title: title,
+            actionCode: actionCode,
+            icon: icon,
+            color: color,
+            buttonCount: nextCount,
+            timeLabel: timeStr,
+            synced: false,
+          ));
+          if (_dispatchLog.length > 12) _dispatchLog.removeLast();
+        });
+
+        late final Timer expiryTimer;
+        expiryTimer = Timer(const Duration(seconds: 4), () {
+          _dispatchTimers.remove(expiryTimer);
+          if (!mounted) return;
+          setState(() {
+            _dispatchLog.removeWhere((e) => e.seq == seqNum);
+          });
+        });
+        _dispatchTimers.add(expiryTimer);
+
         _api.dispatchQuickAction(
           action: actionCode,
           label: title,
           sender: widget.session.name,
-        ).then((_) {
-          if (mounted) {
-            ScaffoldMessenger.of(context).hideCurrentSnackBar();
-            ScaffoldMessenger.of(context).showSnackBar(
-              SnackBar(
-                backgroundColor: DeltaColors.card,
-                content: Row(
-                  children: [
-                    Icon(icon, color: DeltaColors.voltLime, size: 18),
-                    const SizedBox(width: 8),
-                    Text(
-                      'Dispatched: $title',
-                      style: const TextStyle(color: DeltaColors.voltLime, fontWeight: FontWeight.bold),
-                    ),
-                  ],
-                ),
-                duration: const Duration(seconds: 2),
-              ),
-            );
+        ).then((ok) {
+          if (!mounted || !ok) return;
+          final idx = _dispatchLog.indexWhere((e) => e.seq == seqNum);
+          if (idx != -1) {
+            final cur = _dispatchLog[idx];
+            setState(() {
+              _dispatchLog[idx] = (
+                seq: cur.seq,
+                title: cur.title,
+                actionCode: cur.actionCode,
+                icon: cur.icon,
+                color: cur.color,
+                buttonCount: cur.buttonCount,
+                timeLabel: cur.timeLabel,
+                synced: true,
+              );
+            });
           }
         });
       },
@@ -3121,22 +3338,32 @@ class _CockpitScreenState extends State<CockpitScreen> with TickerProviderStateM
             Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                Text(
-                  '${room.currentOccupancy} / ${room.capacity} seats (${(room.currentDensity).toStringAsFixed(1)}%)',
-                  style: DeltaTypography.monoStat(fontSize: 11.5, color: DeltaColors.textLight),
+                Flexible(
+                  child: Text(
+                    '${room.currentOccupancy} / ${room.capacity} seats (${(room.currentDensity).toStringAsFixed(1)}%)',
+                    overflow: TextOverflow.ellipsis,
+                    style: DeltaTypography.monoStat(fontSize: 11.5, color: DeltaColors.textLight),
+                  ),
                 ),
-                Row(
-                  children: [
-                    Text(
-                      '↑${room.doorCountIn}  ↓${room.doorCountOut}',
-                      style: DeltaTypography.monoLabel(fontSize: 11, color: DeltaColors.skyAqua),
+                const SizedBox(width: 8),
+                Flexible(
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          '↑${room.doorCountIn}  ↓${room.doorCountOut}',
+                          style: DeltaTypography.monoLabel(fontSize: 11, color: DeltaColors.skyAqua),
+                        ),
+                        const SizedBox(width: 8),
+                        Text(
+                          '• ${room.temperature}°C',
+                          style: DeltaTypography.monoLabel(fontSize: 11, color: DeltaColors.mustard),
+                        ),
+                      ],
                     ),
-                    const SizedBox(width: 8),
-                    Text(
-                      '• ${room.temperature}°C',
-                      style: DeltaTypography.monoLabel(fontSize: 11, color: DeltaColors.mustard),
-                    ),
-                  ],
+                  ),
                 ),
               ],
             ),
@@ -3757,116 +3984,121 @@ class _CockpitScreenState extends State<CockpitScreen> with TickerProviderStateM
                         const SizedBox(height: 20),
 
                         // Interactive PTT Mic Button (touch-none select-none, pointer-events-none waves)
-                        AnimatedBuilder(
-                          animation: _pttAnim,
-                          builder: (context, child) {
-                            return Stack(
-                              alignment: Alignment.center,
-                              children: [
-                                if (_isBroadcasting) ...[
-                                  // Outer pulse ring
-                                  IgnorePointer(
-                                    child: Container(
-                                      width: 98 + (38 * _pttAnim.value),
-                                      height: 98 + (38 * _pttAnim.value),
-                                      decoration: BoxDecoration(
-                                        shape: BoxShape.circle,
-                                        border: Border.all(
-                                          color: DeltaColors.voltLime.withValues(alpha: (1.0 - _pttAnim.value).clamp(0.0, 1.0)),
-                                          width: 2.0,
+                        SizedBox(
+                          width: 140,
+                          height: 140,
+                          child: AnimatedBuilder(
+                            animation: _pttAnim,
+                            builder: (context, child) {
+                              return Stack(
+                                alignment: Alignment.center,
+                                clipBehavior: Clip.none,
+                                children: [
+                                  if (_isBroadcasting) ...[
+                                    // Outer pulse ring
+                                    IgnorePointer(
+                                      child: Container(
+                                        width: 98 + (38 * _pttAnim.value),
+                                        height: 98 + (38 * _pttAnim.value),
+                                        decoration: BoxDecoration(
+                                          shape: BoxShape.circle,
+                                          border: Border.all(
+                                            color: DeltaColors.voltLime.withValues(alpha: (1.0 - _pttAnim.value).clamp(0.0, 1.0)),
+                                            width: 2.0,
+                                          ),
                                         ),
                                       ),
                                     ),
-                                  ),
-                                  // Inner pulse ring
-                                  IgnorePointer(
-                                    child: Container(
-                                      width: 98 + (18 * _pttAnim.value),
-                                      height: 98 + (18 * _pttAnim.value),
-                                      decoration: BoxDecoration(
-                                        shape: BoxShape.circle,
-                                        border: Border.all(
-                                          color: DeltaColors.critical.withValues(alpha: (0.85 - 0.5 * _pttAnim.value).clamp(0.0, 1.0)),
-                                          width: 1.5,
+                                    // Inner pulse ring
+                                    IgnorePointer(
+                                      child: Container(
+                                        width: 98 + (18 * _pttAnim.value),
+                                        height: 98 + (18 * _pttAnim.value),
+                                        decoration: BoxDecoration(
+                                          shape: BoxShape.circle,
+                                          border: Border.all(
+                                            color: DeltaColors.critical.withValues(alpha: (0.85 - 0.5 * _pttAnim.value).clamp(0.0, 1.0)),
+                                            width: 1.5,
+                                          ),
                                         ),
                                       ),
                                     ),
-                                  ),
+                                  ],
+                                  child!,
                                 ],
-                                child!,
-                              ],
-                            );
-                          },
-                          child: GestureDetector(
-                            behavior: HitTestBehavior.opaque,
-                            onVerticalDragStart: (_) {},
-                            child: Listener(
+                              );
+                            },
+                            child: GestureDetector(
                               behavior: HitTestBehavior.opaque,
-                              onPointerDown: (_) {
-                                HapticFeedback.heavyImpact();
-                                if (mounted) setState(() => _isBroadcasting = true);
-                              },
-                              onPointerUp: (_) async {
-                                HapticFeedback.mediumImpact();
-                                if (!_isBroadcasting) return;
-                                if (mounted) setState(() => _isBroadcasting = false);
-                                try {
-                                  await _api.broadcastVoice(
-                                    sender: widget.session.name,
-                                    channel: _activeChannel,
-                                    text: 'Live radio transmission from ${widget.session.name}',
-                                  );
-                                } catch (_) {
-                                  if (mounted) {
-                                    final localTransmission = VoiceTransmission(
+                              onVerticalDragStart: (_) {},
+                              child: Listener(
+                                behavior: HitTestBehavior.opaque,
+                                onPointerDown: (_) {
+                                  HapticFeedback.heavyImpact();
+                                  if (mounted) setState(() => _isBroadcasting = true);
+                                },
+                                onPointerUp: (_) async {
+                                  HapticFeedback.mediumImpact();
+                                  if (!_isBroadcasting) return;
+                                  if (mounted) setState(() => _isBroadcasting = false);
+                                  try {
+                                    await _api.broadcastVoice(
+                                      sender: widget.session.name,
                                       channel: _activeChannel,
-                                      speaker: widget.session.name,
-                                      message: 'Live radio transmission from ${widget.session.name} (Offline Mesh)',
-                                      timestamp: DateTime.now(),
-                                      waveform: [0.3, 0.7, 0.9, 0.4, 0.2, 0.8, 0.5, 0.3],
+                                      text: 'Live radio transmission from ${widget.session.name}',
                                     );
-                                    setState(() {
-                                      _voiceTransmissions.insert(0, localTransmission);
-                                      if (_voiceTransmissions.length > 50) _voiceTransmissions.removeLast();
-                                    });
+                                  } catch (_) {
+                                    if (mounted) {
+                                      final localTransmission = VoiceTransmission(
+                                        channel: _activeChannel,
+                                        speaker: widget.session.name,
+                                        message: 'Live radio transmission from ${widget.session.name} (Offline Mesh)',
+                                        timestamp: DateTime.now(),
+                                        waveform: [0.3, 0.7, 0.9, 0.4, 0.2, 0.8, 0.5, 0.3],
+                                      );
+                                      setState(() {
+                                        _voiceTransmissions.insert(0, localTransmission);
+                                        if (_voiceTransmissions.length > 50) _voiceTransmissions.removeLast();
+                                      });
+                                    }
                                   }
-                                }
-                              },
-                              onPointerCancel: (_) {
-                                if (mounted) setState(() => _isBroadcasting = false);
-                              },
-                              child: AnimatedScale(
-                                scale: _isBroadcasting ? 0.95 : 1.0,
-                                duration: const Duration(milliseconds: 100),
-                                curve: Curves.easeOut,
-                                child: Container(
-                                  width: 102,
-                                  height: 102,
-                                  padding: const EdgeInsets.all(5),
-                                  decoration: BoxDecoration(
-                                    shape: BoxShape.circle,
-                                    color: DeltaColors.subcard,
-                                    border: Border.all(
-                                      color: _isBroadcasting ? DeltaColors.critical : DeltaColors.voltLime,
-                                      width: 2.5,
-                                    ),
-                                    boxShadow: [
-                                      BoxShadow(
-                                        color: (_isBroadcasting ? DeltaColors.critical : DeltaColors.voltLime).withValues(alpha: 0.28),
-                                        blurRadius: 18,
-                                        spreadRadius: 1,
-                                      ),
-                                    ],
-                                  ),
+                                },
+                                onPointerCancel: (_) {
+                                  if (mounted) setState(() => _isBroadcasting = false);
+                                },
+                                child: AnimatedScale(
+                                  scale: _isBroadcasting ? 0.95 : 1.0,
+                                  duration: const Duration(milliseconds: 100),
+                                  curve: Curves.easeOut,
                                   child: Container(
+                                    width: 102,
+                                    height: 102,
+                                    padding: const EdgeInsets.all(5),
                                     decoration: BoxDecoration(
                                       shape: BoxShape.circle,
-                                      color: _isBroadcasting ? DeltaColors.critical : DeltaColors.voltLime,
+                                      color: DeltaColors.subcard,
+                                      border: Border.all(
+                                        color: _isBroadcasting ? DeltaColors.critical : DeltaColors.voltLime,
+                                        width: 2.5,
+                                      ),
+                                      boxShadow: [
+                                        BoxShadow(
+                                          color: (_isBroadcasting ? DeltaColors.critical : DeltaColors.voltLime).withValues(alpha: 0.28),
+                                          blurRadius: 18,
+                                          spreadRadius: 1,
+                                        ),
+                                      ],
                                     ),
-                                    child: Icon(
-                                      _isBroadcasting ? Icons.graphic_eq : Icons.mic,
-                                      size: 42,
-                                      color: _isBroadcasting ? Colors.white : DeltaColors.voltDarkText,
+                                    child: Container(
+                                      decoration: BoxDecoration(
+                                        shape: BoxShape.circle,
+                                        color: _isBroadcasting ? DeltaColors.critical : DeltaColors.voltLime,
+                                      ),
+                                      child: Icon(
+                                        _isBroadcasting ? Icons.graphic_eq : Icons.mic,
+                                        size: 42,
+                                        color: _isBroadcasting ? Colors.white : DeltaColors.voltDarkText,
+                                      ),
                                     ),
                                   ),
                                 ),
@@ -3971,10 +4203,14 @@ class _CockpitScreenState extends State<CockpitScreen> with TickerProviderStateM
                           Row(
                             mainAxisAlignment: MainAxisAlignment.spaceBetween,
                             children: [
-                              Text(
-                                '${v.speaker} (CH ${v.channel})',
-                                style: DeltaTypography.kvMono(fontSize: 11, fontWeight: FontWeight.w700, color: DeltaColors.voltLime),
+                              Expanded(
+                                child: Text(
+                                  '${v.speaker} (CH ${v.channel})',
+                                  overflow: TextOverflow.ellipsis,
+                                  style: DeltaTypography.kvMono(fontSize: 11, fontWeight: FontWeight.w700, color: DeltaColors.voltLime),
+                                ),
                               ),
+                              const SizedBox(width: 8),
                               Text(
                                 '${v.timestamp.hour.toString().padLeft(2, '0')}:${v.timestamp.minute.toString().padLeft(2, '0')}',
                                 style: DeltaTypography.kvMono(fontSize: 10, fontWeight: FontWeight.w600, color: DeltaColors.textMuted),
@@ -4369,8 +4605,21 @@ class _CockpitScreenState extends State<CockpitScreen> with TickerProviderStateM
               Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  Text('SECURITY CLEARANCE TIERS', style: DeltaTypography.microCaps(color: DeltaColors.textMuted, fontSize: 10)),
-                  Text('RAPID ENTRY QUEUE', style: DeltaTypography.kvMono(color: DeltaColors.voltLime, fontSize: 10, fontWeight: FontWeight.w700)),
+                  Expanded(
+                    child: Text(
+                      'SECURITY CLEARANCE TIERS',
+                      overflow: TextOverflow.ellipsis,
+                      style: DeltaTypography.microCaps(color: DeltaColors.textMuted, fontSize: 10),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Flexible(
+                    child: Text(
+                      'RAPID ENTRY QUEUE',
+                      overflow: TextOverflow.ellipsis,
+                      style: DeltaTypography.kvMono(color: DeltaColors.voltLime, fontSize: 10, fontWeight: FontWeight.w700),
+                    ),
+                  ),
                 ],
               ),
               const SizedBox(height: 8),
@@ -4488,24 +4737,30 @@ class _CockpitScreenState extends State<CockpitScreen> with TickerProviderStateM
                 Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
-                    Row(
-                      children: [
-                        Icon(
-                          _lastScannedBadge!.valid ? Icons.check_circle_outline : Icons.error_outline,
-                          color: _lastScannedBadge!.valid ? DeltaColors.nominal : DeltaColors.critical,
-                          size: 20,
-                        ),
-                        const SizedBox(width: 8),
-                        Text(
-                          _lastScannedBadge!.valid ? 'CLEARANCE APPROVED' : 'CLEARANCE DENIED',
-                          style: DeltaTypography.kvMono(
-                            fontSize: 12,
-                            fontWeight: FontWeight.w700,
+                    Expanded(
+                      child: Row(
+                        children: [
+                          Icon(
+                            _lastScannedBadge!.valid ? Icons.check_circle_outline : Icons.error_outline,
                             color: _lastScannedBadge!.valid ? DeltaColors.nominal : DeltaColors.critical,
+                            size: 20,
                           ),
-                        ),
-                      ],
+                          const SizedBox(width: 8),
+                          Flexible(
+                            child: Text(
+                              _lastScannedBadge!.valid ? 'CLEARANCE APPROVED' : 'CLEARANCE DENIED',
+                              overflow: TextOverflow.ellipsis,
+                              style: DeltaTypography.kvMono(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w700,
+                                color: _lastScannedBadge!.valid ? DeltaColors.nominal : DeltaColors.critical,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
                     ),
+                    const SizedBox(width: 8),
                     Container(
                       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
                       decoration: BoxDecoration(
@@ -4539,9 +4794,14 @@ class _CockpitScreenState extends State<CockpitScreen> with TickerProviderStateM
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
                     Text('Zone Clearance:', style: DeltaTypography.bodyMuted(fontSize: 12)),
-                    Text(
-                      _lastScannedBadge!.allowedZones.join(', '),
-                      style: DeltaTypography.kvMono(fontSize: 11, fontWeight: FontWeight.w700, color: DeltaColors.textLight),
+                    const SizedBox(width: 8),
+                    Flexible(
+                      child: Text(
+                        _lastScannedBadge!.allowedZones.join(', '),
+                        textAlign: TextAlign.right,
+                        overflow: TextOverflow.ellipsis,
+                        style: DeltaTypography.kvMono(fontSize: 11, fontWeight: FontWeight.w700, color: DeltaColors.textLight),
+                      ),
                     ),
                   ],
                 ),
@@ -4550,9 +4810,14 @@ class _CockpitScreenState extends State<CockpitScreen> with TickerProviderStateM
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
                     Text('Anti-Tamper Seal:', style: DeltaTypography.bodyMuted(fontSize: 12)),
-                    Text(
-                      'HMAC-SHA256 VERIFIED',
-                      style: DeltaTypography.kvMono(fontSize: 10.5, fontWeight: FontWeight.w700, color: DeltaColors.nominal),
+                    const SizedBox(width: 8),
+                    Flexible(
+                      child: Text(
+                        'HMAC-SHA256 VERIFIED',
+                        textAlign: TextAlign.right,
+                        overflow: TextOverflow.ellipsis,
+                        style: DeltaTypography.kvMono(fontSize: 10.5, fontWeight: FontWeight.w700, color: DeltaColors.nominal),
+                      ),
                     ),
                   ],
                 ),
@@ -4869,13 +5134,16 @@ class _CockpitScreenState extends State<CockpitScreen> with TickerProviderStateM
             children: [
               const Icon(Icons.verified_user_outlined, size: 14, color: DeltaColors.nominal),
               const SizedBox(width: 6),
-              Text(
-                'SECURITY AUDIT & DISCREPANCY DETECTOR',
-                style: DeltaTypography.kvMono(
-                  fontSize: 10.5,
-                  fontWeight: FontWeight.w700,
-                  color: DeltaColors.textMuted,
-                  letterSpacing: 0.6,
+              Expanded(
+                child: Text(
+                  'SECURITY AUDIT & DISCREPANCY DETECTOR',
+                  overflow: TextOverflow.ellipsis,
+                  style: DeltaTypography.kvMono(
+                    fontSize: 10.5,
+                    fontWeight: FontWeight.w700,
+                    color: DeltaColors.textMuted,
+                    letterSpacing: 0.6,
+                  ),
                 ),
               ),
             ],
@@ -5055,21 +5323,27 @@ class _CockpitScreenState extends State<CockpitScreen> with TickerProviderStateM
                   child: Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
-                      Row(
-                        children: [
-                          const Icon(Icons.hub_outlined, size: 14, color: DeltaColors.voltLime),
-                          const SizedBox(width: 6),
-                          Text(
-                            'OPERATOR MESH RADAR',
-                            style: DeltaTypography.kvMono(
-                              fontSize: 10,
-                              fontWeight: FontWeight.w700,
-                              color: DeltaColors.textLight,
-                              letterSpacing: 0.5,
+                      Expanded(
+                        child: Row(
+                          children: [
+                            const Icon(Icons.hub_outlined, size: 14, color: DeltaColors.voltLime),
+                            const SizedBox(width: 6),
+                            Flexible(
+                              child: Text(
+                                'OPERATOR MESH RADAR',
+                                overflow: TextOverflow.ellipsis,
+                                style: DeltaTypography.kvMono(
+                                  fontSize: 10,
+                                  fontWeight: FontWeight.w700,
+                                  color: DeltaColors.textLight,
+                                  letterSpacing: 0.5,
+                                ),
+                              ),
                             ),
-                          ),
-                        ],
+                          ],
+                        ),
                       ),
+                      const SizedBox(width: 8),
                       Container(
                         padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2.5),
                         decoration: BoxDecoration(
@@ -5499,6 +5773,7 @@ class _KineticRadarPainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
+    if (size.isEmpty) return;
     final gridPaint = Paint()
       ..color = Colors.white.withValues(alpha: 0.05)
       ..strokeWidth = 1.0;
@@ -5668,6 +5943,7 @@ class _KineticOrbitalMeshPainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
+    if (size.isEmpty) return;
     final center = Offset(size.width * 0.5, size.height * 0.54);
     final maxRadius = math.min(size.width, size.height) * 0.40;
 
@@ -5870,6 +6146,7 @@ class _KineticAcousticPainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
+    if (size.isEmpty) return;
     final center = Offset(size.width * 0.5, size.height * 0.52);
     final maxR = math.min(size.width, size.height) * 0.48;
 
@@ -5957,12 +6234,22 @@ class _KineticTacticalDispatchCard extends StatefulWidget {
   final String title;
   final IconData icon;
   final Color accentColor;
+  final int tapCount;
+  final bool showWaterDropFill;
+  final bool showSecurityShieldFill;
+  final bool showOverflowCrowdFill;
+  final bool showCoolingSnowFill;
   final VoidCallback onDispatch;
 
   const _KineticTacticalDispatchCard({
     required this.title,
     required this.icon,
     required this.accentColor,
+    required this.tapCount,
+    this.showWaterDropFill = false,
+    this.showSecurityShieldFill = false,
+    this.showOverflowCrowdFill = false,
+    this.showCoolingSnowFill = false,
     required this.onDispatch,
   });
 
@@ -5982,7 +6269,7 @@ class _KineticTacticalDispatchCardState extends State<_KineticTacticalDispatchCa
     super.initState();
     _sweepCtrl = AnimationController(
       vsync: this,
-      duration: const Duration(milliseconds: 240),
+      duration: const Duration(milliseconds: 200),
     );
   }
 
@@ -6018,7 +6305,7 @@ class _KineticTacticalDispatchCardState extends State<_KineticTacticalDispatchCa
       onTap: _triggerInstant,
       child: AnimatedScale(
         scale: _pressed ? 0.97 : 1.0,
-        duration: const Duration(milliseconds: 100),
+        duration: const Duration(milliseconds: 80),
         curve: Curves.easeOut,
         child: ClipRRect(
           borderRadius: BorderRadius.circular(8),
@@ -6038,6 +6325,38 @@ class _KineticTacticalDispatchCardState extends State<_KineticTacticalDispatchCa
                 ),
                 child: Stack(
                   children: [
+                    if (widget.showWaterDropFill)
+                      const Positioned.fill(
+                        child: IgnorePointer(
+                          child: RepaintBoundary(
+                            child: _WaterDropFillOverlay(),
+                          ),
+                        ),
+                      ),
+                    if (widget.showSecurityShieldFill)
+                      const Positioned.fill(
+                        child: IgnorePointer(
+                          child: RepaintBoundary(
+                            child: _SecurityShieldFillOverlay(),
+                          ),
+                        ),
+                      ),
+                    if (widget.showOverflowCrowdFill)
+                      const Positioned.fill(
+                        child: IgnorePointer(
+                          child: RepaintBoundary(
+                            child: _OverflowCrowdFillOverlay(),
+                          ),
+                        ),
+                      ),
+                    if (widget.showCoolingSnowFill)
+                      const Positioned.fill(
+                        child: IgnorePointer(
+                          child: RepaintBoundary(
+                            child: _CoolingSnowfallOverlay(),
+                          ),
+                        ),
+                      ),
                     if (sweepActive)
                       Positioned.fill(
                         child: IgnorePointer(
@@ -6096,15 +6415,38 @@ class _KineticTacticalDispatchCardState extends State<_KineticTacticalDispatchCa
                             color: DeltaColors.textLight,
                           ),
                         ),
-                        if (_sent)
-                          Text(
-                            'SENT ✓',
-                            style: DeltaTypography.kvMono(
-                              fontSize: 9.5,
-                              fontWeight: FontWeight.w800,
-                              color: DeltaColors.voltLime,
-                              letterSpacing: 0.5,
-                            ),
+                        if (_sent || widget.tapCount > 0)
+                          Row(
+                            children: [
+                              if (_sent) ...[
+                                Text(
+                                  'SENT ✓',
+                                  style: DeltaTypography.kvMono(
+                                    fontSize: 9.5,
+                                    fontWeight: FontWeight.w800,
+                                    color: DeltaColors.voltLime,
+                                    letterSpacing: 0.4,
+                                  ),
+                                ),
+                                const SizedBox(width: 5),
+                              ],
+                              if (widget.tapCount > 0)
+                                Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+                                  decoration: BoxDecoration(
+                                    color: DeltaColors.voltLime.withValues(alpha: 0.16),
+                                    borderRadius: BorderRadius.circular(3),
+                                  ),
+                                  child: Text(
+                                    '×${widget.tapCount}',
+                                    style: DeltaTypography.kvMono(
+                                      fontSize: 9,
+                                      fontWeight: FontWeight.w800,
+                                      color: DeltaColors.voltLime,
+                                    ),
+                                  ),
+                                ),
+                            ],
                           ),
                       ],
                     ),
@@ -6194,5 +6536,698 @@ class _KineticPhraseTileState extends State<_KineticPhraseTile> {
         ),
       ),
     );
+  }
+}
+
+/// Drop-by-drop water filling animation overlay for the RESTOCK WATER dispatch box
+class _WaterDropFillOverlay extends StatefulWidget {
+  const _WaterDropFillOverlay();
+
+  @override
+  State<_WaterDropFillOverlay> createState() => _WaterDropFillOverlayState();
+}
+
+class _WaterDropFillOverlayState extends State<_WaterDropFillOverlay> with SingleTickerProviderStateMixin {
+  late final AnimationController _ctrl;
+
+  static const _drops = <({double start, double end, double xFactor, double fillFrom, double fillTo})>[
+    (start: 0.02, end: 0.28, xFactor: 0.56, fillFrom: 0.00, fillTo: 0.34),
+    (start: 0.30, end: 0.56, xFactor: 0.76, fillFrom: 0.34, fillTo: 0.67),
+    (start: 0.58, end: 0.84, xFactor: 0.40, fillFrom: 0.67, fillTo: 0.94),
+  ];
+
+  @override
+  void initState() {
+    super.initState();
+    _ctrl = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 3600),
+    )..repeat();
+  }
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  double _waterLevel(double t) {
+    if (t >= 0.93) {
+      final drainT = ((t - 0.93) / 0.07).clamp(0.0, 1.0);
+      return 0.94 * (1.0 - Curves.easeInOut.transform(drainT));
+    }
+    double level = 0.0;
+    for (final d in _drops) {
+      final impactStart = d.end - 0.03;
+      final impactEnd = d.end + 0.06;
+      if (t >= impactEnd) {
+        level = d.fillTo;
+      } else if (t >= impactStart) {
+        final f = ((t - impactStart) / (impactEnd - impactStart)).clamp(0.0, 1.0);
+        level = d.fillFrom + (d.fillTo - d.fillFrom) * Curves.easeOut.transform(f);
+        break;
+      } else {
+        break;
+      }
+    }
+    return level;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final w = constraints.maxWidth;
+        final h = constraints.maxHeight;
+        if (w <= 0 || h <= 0) return const SizedBox.shrink();
+
+        return AnimatedBuilder(
+          animation: _ctrl,
+          builder: (context, _) {
+            final t = _ctrl.value;
+            final fillRatio = _waterLevel(t);
+            final surfaceY = h * (1.0 - fillRatio);
+
+            return Stack(
+              clipBehavior: Clip.hardEdge,
+              children: [
+                Positioned.fill(
+                  child: CustomPaint(
+                    painter: _WaterLevelPainter(
+                      progress: t,
+                      fillRatio: fillRatio,
+                      drops: _drops,
+                    ),
+                  ),
+                ),
+                for (final d in _drops)
+                  if (t >= d.start && t <= d.end)
+                    _buildFallingDrop(w, h, surfaceY, t, d),
+              ],
+            );
+          },
+        );
+      },
+    );
+  }
+
+  Widget _buildFallingDrop(
+    double w,
+    double h,
+    double surfaceY,
+    double t,
+    ({double start, double end, double xFactor, double fillFrom, double fillTo}) d,
+  ) {
+    final localT = ((t - d.start) / (d.end - d.start)).clamp(0.0, 1.0);
+    final fallProgress = Curves.easeIn.transform(localT);
+    const double dropW = 14.0;
+    const double dropH = 18.0;
+    final startY = -dropH;
+    final targetY = (h * (1.0 - d.fillFrom) - dropH * 0.6).clamp(8.0, h - 6.0);
+    final y = startY + (targetY - startY) * fallProgress;
+    final opacity = localT > 0.88 ? ((1.0 - localT) / 0.12).clamp(0.0, 1.0) : 1.0;
+
+    return Positioned(
+      left: (w * d.xFactor) - (dropW * 0.5),
+      top: y,
+      child: Opacity(
+        opacity: opacity,
+        child: Image.asset(
+          'assets/images/water_drop.png',
+          width: dropW,
+          height: dropH,
+          fit: BoxFit.contain,
+        ),
+      ),
+    );
+  }
+}
+
+class _WaterLevelPainter extends CustomPainter {
+  final double progress;
+  final double fillRatio;
+  final List<({double start, double end, double xFactor, double fillFrom, double fillTo})> drops;
+
+  _WaterLevelPainter({
+    required this.progress,
+    required this.fillRatio,
+    required this.drops,
+  });
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (size.isEmpty) return;
+    final w = size.width;
+    final h = size.height;
+
+    if (fillRatio > 0.005) {
+      final baseY = h * (1.0 - fillRatio);
+      final path = Path()..moveTo(0, h);
+      const double amp = 2.6;
+      final phase = progress * 6 * math.pi;
+
+      for (double x = 0; x <= w; x += 6) {
+        final waveY = baseY + amp * math.sin((x / w) * 2.5 * math.pi + phase);
+        path.lineTo(x, waveY.clamp(0.0, h));
+      }
+      path.lineTo(w, baseY + amp * math.sin(2.5 * math.pi + phase));
+      path.lineTo(w, h);
+      path.close();
+
+      final fillPaint = Paint()
+        ..shader = LinearGradient(
+          begin: Alignment.bottomCenter,
+          end: Alignment.topCenter,
+          colors: [
+            const Color(0xFF0284C7).withValues(alpha: 0.34),
+            const Color(0xFF38BDF8).withValues(alpha: 0.24),
+          ],
+        ).createShader(Rect.fromLTWH(0, baseY, w, h - baseY + 1));
+      canvas.drawPath(path, fillPaint);
+
+      // Subtle top water meniscus line
+      final crestPath = Path();
+      for (double x = 0; x <= w; x += 6) {
+        final waveY = (baseY + amp * math.sin((x / w) * 2.5 * math.pi + phase)).clamp(0.0, h);
+        if (x == 0) {
+          crestPath.moveTo(x, waveY);
+        } else {
+          crestPath.lineTo(x, waveY);
+        }
+      }
+      canvas.drawPath(
+        crestPath,
+        Paint()
+          ..color = const Color(0xFF38BDF8).withValues(alpha: 0.65)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1.4,
+      );
+    }
+
+    // Impact ripple ellipse when each drop lands on the water surface
+    for (final d in drops) {
+      final rippleStart = d.end - 0.02;
+      final rippleEnd = d.end + 0.10;
+      if (progress >= rippleStart && progress <= rippleEnd) {
+        final rt = ((progress - rippleStart) / (rippleEnd - rippleStart)).clamp(0.0, 1.0);
+        final cx = w * d.xFactor;
+        final cy = (h * (1.0 - d.fillFrom)).clamp(10.0, h - 4.0);
+        final rx = 4.0 + rt * 18.0;
+        final ry = 1.5 + rt * 4.5;
+        canvas.drawOval(
+          Rect.fromCenter(center: Offset(cx, cy), width: rx * 2, height: ry * 2),
+          Paint()
+            ..color = const Color(0xFF7DD3FC).withValues(alpha: (1.0 - rt) * 0.75)
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = 1.3,
+        );
+      }
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _WaterLevelPainter oldDelegate) {
+    return oldDelegate.progress != progress || oldDelegate.fillRatio != fillRatio;
+  }
+}
+
+/// Protective expanding shield barrier overlay for the DEPLOY SECURITY dispatch box
+class _SecurityShieldFillOverlay extends StatefulWidget {
+  const _SecurityShieldFillOverlay();
+
+  @override
+  State<_SecurityShieldFillOverlay> createState() => _SecurityShieldFillOverlayState();
+}
+
+class _SecurityShieldFillOverlayState extends State<_SecurityShieldFillOverlay>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _ctrl;
+
+  @override
+  void initState() {
+    super.initState();
+    _ctrl = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 3600),
+    )..repeat();
+  }
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final w = constraints.maxWidth;
+        final h = constraints.maxHeight;
+        if (w <= 0 || h <= 0) return const SizedBox.shrink();
+
+        return AnimatedBuilder(
+          animation: _ctrl,
+          builder: (context, _) {
+            final t = _ctrl.value;
+            // 0.00..0.55 slowly expands shield over entire box; 0.55..0.85 holds; 0.85..1.00 smoothly fades
+            final double coverProgress;
+            final double opacity;
+            if (t < 0.55) {
+              coverProgress = Curves.easeInOutCubic.transform((t / 0.55).clamp(0.0, 1.0));
+              opacity = (0.25 + 0.75 * coverProgress).clamp(0.0, 1.0);
+            } else if (t < 0.85) {
+              coverProgress = 1.0;
+              opacity = 1.0;
+            } else {
+              coverProgress = 1.0;
+              final fadeOut = ((t - 0.85) / 0.15).clamp(0.0, 1.0);
+              opacity = 1.0 - Curves.easeInOut.transform(fadeOut);
+            }
+
+            final emblemSize = math.min(w, h) * (0.48 + 0.44 * coverProgress);
+
+            return Opacity(
+              opacity: opacity,
+              child: Stack(
+                alignment: Alignment.center,
+                clipBehavior: Clip.hardEdge,
+                children: [
+                  Positioned.fill(
+                    child: CustomPaint(
+                      painter: _SecurityShieldBarrierPainter(
+                        coverProgress: coverProgress,
+                        pulsePhase: t,
+                      ),
+                    ),
+                  ),
+                  Center(
+                    child: Opacity(
+                      opacity: 0.14 + 0.24 * coverProgress,
+                      child: Image.asset(
+                        'assets/images/deploy_security.png',
+                        width: emblemSize,
+                        height: emblemSize,
+                        fit: BoxFit.contain,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            );
+          },
+        );
+      },
+    );
+  }
+}
+
+class _SecurityShieldBarrierPainter extends CustomPainter {
+  final double coverProgress;
+  final double pulsePhase;
+
+  _SecurityShieldBarrierPainter({
+    required this.coverProgress,
+    required this.pulsePhase,
+  });
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (size.isEmpty) return;
+    final w = size.width;
+    final h = size.height;
+    final center = Offset(w * 0.5, h * 0.5);
+    final maxRadius = math.sqrt(w * w + h * h) * 0.55;
+    final currentRadius = maxRadius * coverProgress;
+
+    // 1. Expanding protective shield fill slowly covering the entire box
+    if (currentRadius > 1.0) {
+      final shieldGrad = Paint()
+        ..shader = RadialGradient(
+          colors: [
+            const Color(0xFF60A5FA).withValues(alpha: 0.26 * coverProgress),
+            DeltaColors.voltLime.withValues(alpha: 0.18 * coverProgress),
+            const Color(0xFFFACC15).withValues(alpha: 0.12 * coverProgress),
+          ],
+          stops: const [0.0, 0.65, 1.0],
+        ).createShader(Rect.fromCircle(center: center, radius: currentRadius));
+
+      canvas.drawCircle(center, currentRadius, shieldGrad);
+
+      // Leading edge shield barrier wave ring
+      canvas.drawCircle(
+        center,
+        currentRadius,
+        Paint()
+          ..color = const Color(0xFF60A5FA).withValues(alpha: (1.0 - coverProgress * 0.45) * 0.65)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1.6,
+      );
+    }
+
+    // 2. Perimeter security lock shimmer border once the shield covers the box
+    if (coverProgress > 0.75) {
+      final lockAlpha = ((coverProgress - 0.75) / 0.25).clamp(0.0, 1.0);
+      final shimmer = 0.55 + 0.45 * math.sin(pulsePhase * 6 * math.pi);
+      final lockRect = RRect.fromRectAndRadius(
+        Rect.fromLTWH(1.5, 1.5, w - 3.0, h - 3.0),
+        const Radius.circular(7.0),
+      );
+      canvas.drawRRect(
+        lockRect,
+        Paint()
+          ..color = DeltaColors.voltLime.withValues(alpha: 0.48 * lockAlpha * shimmer)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1.4,
+      );
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _SecurityShieldBarrierPainter oldDelegate) {
+    return oldDelegate.coverProgress != coverProgress || oldDelegate.pulsePhase != pulsePhase;
+  }
+}
+
+/// Crowd overflow sweep animation overlay for the OPEN OVERFLOW dispatch box
+class _OverflowCrowdFillOverlay extends StatefulWidget {
+  const _OverflowCrowdFillOverlay();
+
+  @override
+  State<_OverflowCrowdFillOverlay> createState() => _OverflowCrowdFillOverlayState();
+}
+
+class _OverflowCrowdFillOverlayState extends State<_OverflowCrowdFillOverlay>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _ctrl;
+
+  // Turns light-grey (#E5E5E5) image background transparent while tinting silhouettes glowing overflow orange (#FB923C)
+  static const _crowdColorFilter = ColorFilter.matrix(<double>[
+    0, 0, 0, 0, 251,
+    0, 0, 0, 0, 146,
+    0, 0, 0, 0, 60,
+    -0.38, -0.38, -0.38, 0, 255,
+  ]);
+
+  @override
+  void initState() {
+    super.initState();
+    _ctrl = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 3600),
+    )..repeat();
+  }
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final w = constraints.maxWidth;
+        final h = constraints.maxHeight;
+        if (w <= 0 || h <= 0) return const SizedBox.shrink();
+
+        return AnimatedBuilder(
+          animation: _ctrl,
+          builder: (context, _) {
+            final t = _ctrl.value;
+            final double coverProgress;
+            final double opacity;
+            if (t < 0.55) {
+              coverProgress = Curves.easeInOutCubic.transform((t / 0.55).clamp(0.0, 1.0));
+              opacity = (0.28 + 0.72 * coverProgress).clamp(0.0, 1.0);
+            } else if (t < 0.85) {
+              coverProgress = 1.0;
+              opacity = 1.0;
+            } else {
+              coverProgress = 1.0;
+              final fadeOut = ((t - 0.85) / 0.15).clamp(0.0, 1.0);
+              opacity = 1.0 - Curves.easeInOut.transform(fadeOut);
+            }
+
+            return Opacity(
+              opacity: opacity,
+              child: Stack(
+                fit: StackFit.expand,
+                clipBehavior: Clip.hardEdge,
+                children: [
+                  Positioned.fill(
+                    child: CustomPaint(
+                      painter: _OverflowCrowdBarrierPainter(
+                        coverProgress: coverProgress,
+                        pulsePhase: t,
+                      ),
+                    ),
+                  ),
+                  ClipRect(
+                    child: Align(
+                      alignment: Alignment.centerLeft,
+                      widthFactor: coverProgress.clamp(0.02, 1.0),
+                      child: SizedBox(
+                        width: w,
+                        height: h,
+                        child: Opacity(
+                          opacity: 0.18 + 0.24 * coverProgress,
+                          child: ColorFiltered(
+                            colorFilter: _crowdColorFilter,
+                            child: Image.asset(
+                              'assets/images/open_overflow_crowd.png',
+                              width: w,
+                              height: h,
+                              fit: BoxFit.cover,
+                              alignment: const Alignment(0.0, -0.05),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            );
+          },
+        );
+      },
+    );
+  }
+}
+
+class _OverflowCrowdBarrierPainter extends CustomPainter {
+  final double coverProgress;
+  final double pulsePhase;
+
+  _OverflowCrowdBarrierPainter({
+    required this.coverProgress,
+    required this.pulsePhase,
+  });
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (size.isEmpty) return;
+    final w = size.width;
+    final h = size.height;
+    final sweepW = (w * coverProgress).clamp(0.0, w);
+
+    // 1. Slowly advancing warm amber/orange overflow fill across the box
+    if (sweepW > 1.0) {
+      final fillRect = Rect.fromLTWH(0, 0, sweepW, h);
+      final fillPaint = Paint()
+        ..shader = LinearGradient(
+          begin: Alignment.centerLeft,
+          end: Alignment.centerRight,
+          colors: [
+            DeltaColors.deepSaffron.withValues(alpha: 0.22 * coverProgress),
+            const Color(0xFFFB923C).withValues(alpha: 0.14 * coverProgress),
+            DeltaColors.voltLime.withValues(alpha: 0.10 * coverProgress),
+          ],
+        ).createShader(fillRect);
+      canvas.drawRect(fillRect, fillPaint);
+
+      // Leading edge crowd sweep line
+      if (coverProgress < 0.99) {
+        canvas.drawLine(
+          Offset(sweepW, 0),
+          Offset(sweepW, h),
+          Paint()
+            ..color = DeltaColors.deepSaffron.withValues(alpha: 0.65)
+            ..strokeWidth = 1.6,
+        );
+      }
+    }
+
+    // 2. Perimeter overflow-open glow shimmer once crowd covers the box
+    if (coverProgress > 0.75) {
+      final lockAlpha = ((coverProgress - 0.75) / 0.25).clamp(0.0, 1.0);
+      final shimmer = 0.55 + 0.45 * math.sin(pulsePhase * 6 * math.pi);
+      canvas.drawRRect(
+        RRect.fromRectAndRadius(
+          Rect.fromLTWH(1.5, 1.5, w - 3.0, h - 3.0),
+          const Radius.circular(7.0),
+        ),
+        Paint()
+          ..color = DeltaColors.deepSaffron.withValues(alpha: 0.52 * lockAlpha * shimmer)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1.4,
+      );
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _OverflowCrowdBarrierPainter oldDelegate) {
+    return oldDelegate.coverProgress != coverProgress || oldDelegate.pulsePhase != pulsePhase;
+  }
+}
+
+/// Snowfall & rising frost animation overlay for the COOLING BOOST dispatch box
+class _CoolingSnowfallOverlay extends StatefulWidget {
+  const _CoolingSnowfallOverlay();
+
+  @override
+  State<_CoolingSnowfallOverlay> createState() => _CoolingSnowfallOverlayState();
+}
+
+class _CoolingSnowfallOverlayState extends State<_CoolingSnowfallOverlay>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _ctrl;
+
+  static const _flakes = <({double offset, double xFactor, double size, double driftAmp, double spinTurns})>[
+    (offset: 0.00, xFactor: 0.14, size: 15.0, driftAmp: 5.0, spinTurns: 0.45),
+    (offset: 0.14, xFactor: 0.36, size: 18.0, driftAmp: 7.0, spinTurns: -0.35),
+    (offset: 0.28, xFactor: 0.58, size: 14.0, driftAmp: 6.0, spinTurns: 0.55),
+    (offset: 0.42, xFactor: 0.78, size: 17.0, driftAmp: 5.5, spinTurns: -0.50),
+    (offset: 0.56, xFactor: 0.25, size: 16.0, driftAmp: 6.5, spinTurns: 0.40),
+    (offset: 0.70, xFactor: 0.50, size: 19.0, driftAmp: 7.5, spinTurns: -0.45),
+    (offset: 0.84, xFactor: 0.88, size: 15.0, driftAmp: 5.0, spinTurns: 0.50),
+  ];
+
+  @override
+  void initState() {
+    super.initState();
+    _ctrl = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 4200),
+    )..repeat();
+  }
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final w = constraints.maxWidth;
+        final h = constraints.maxHeight;
+        if (w <= 0 || h <= 0) return const SizedBox.shrink();
+
+        return AnimatedBuilder(
+          animation: _ctrl,
+          builder: (context, _) {
+            final t = _ctrl.value;
+            return Stack(
+              fit: StackFit.expand,
+              clipBehavior: Clip.hardEdge,
+              children: [
+                Positioned.fill(
+                  child: CustomPaint(
+                    painter: _CoolingFrostPainter(
+                      pulsePhase: t,
+                    ),
+                  ),
+                ),
+                for (final f in _flakes) _buildSnowflake(w, h, t, f),
+              ],
+            );
+          },
+        );
+      },
+    );
+  }
+
+  Widget _buildSnowflake(
+    double w,
+    double h,
+    double t,
+    ({double offset, double xFactor, double size, double driftAmp, double spinTurns}) f,
+  ) {
+    final fallT = (t + f.offset) % 1.0;
+    final y = -f.size + (h + f.size * 1.4) * fallT;
+    final dx = math.sin(fallT * 2 * math.pi + f.offset * 8) * f.driftAmp;
+    final x = (w * f.xFactor - f.size * 0.5 + dx).clamp(2.0, math.max(2.0, w - f.size - 2.0)).toDouble();
+    final flakeAlpha = fallT < 0.12
+        ? (fallT / 0.12)
+        : (fallT > 0.86 ? ((1.0 - fallT) / 0.14) : 1.0);
+
+    return Positioned(
+      left: x,
+      top: y,
+      child: Opacity(
+        opacity: (0.88 * flakeAlpha).clamp(0.0, 1.0),
+        child: Transform.rotate(
+          angle: fallT * 2 * math.pi * f.spinTurns,
+          child: Image.asset(
+            'assets/images/cooling_snowflake.png',
+            width: f.size,
+            height: f.size,
+            fit: BoxFit.contain,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _CoolingFrostPainter extends CustomPainter {
+  final double pulsePhase;
+
+  _CoolingFrostPainter({
+    required this.pulsePhase,
+  });
+
+  static const _bgSnowSpecs = <({double xFactor, double offset, double radius, double drift, double alpha})>[
+    (xFactor: 0.08, offset: 0.05, radius: 1.4, drift: 4.0, alpha: 0.45),
+    (xFactor: 0.20, offset: 0.35, radius: 1.8, drift: 5.0, alpha: 0.55),
+    (xFactor: 0.31, offset: 0.65, radius: 1.2, drift: 3.5, alpha: 0.40),
+    (xFactor: 0.43, offset: 0.18, radius: 1.6, drift: 4.5, alpha: 0.50),
+    (xFactor: 0.54, offset: 0.48, radius: 1.3, drift: 4.0, alpha: 0.42),
+    (xFactor: 0.66, offset: 0.78, radius: 1.9, drift: 5.5, alpha: 0.55),
+    (xFactor: 0.77, offset: 0.12, radius: 1.4, drift: 3.8, alpha: 0.45),
+    (xFactor: 0.89, offset: 0.55, radius: 1.7, drift: 4.2, alpha: 0.50),
+    (xFactor: 0.15, offset: 0.82, radius: 1.2, drift: 3.0, alpha: 0.38),
+    (xFactor: 0.48, offset: 0.90, radius: 1.5, drift: 4.2, alpha: 0.48),
+    (xFactor: 0.62, offset: 0.25, radius: 1.3, drift: 3.6, alpha: 0.44),
+    (xFactor: 0.83, offset: 0.40, radius: 1.6, drift: 4.5, alpha: 0.52),
+  ];
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (size.isEmpty) return;
+    final w = size.width;
+    final h = size.height;
+
+    // Continuous background snowfall particles drifting down across the dark card
+    for (final p in _bgSnowSpecs) {
+      final fall = (pulsePhase * 1.0 + p.offset) % 1.0;
+      final px = w * p.xFactor + math.sin(fall * 2 * math.pi + p.offset * 6) * p.drift;
+      final py = -3.0 + (h + 6.0) * fall;
+      canvas.drawCircle(
+        Offset(px, py),
+        p.radius,
+        Paint()..color = const Color(0xFFE0F2FE).withValues(alpha: p.alpha),
+      );
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _CoolingFrostPainter oldDelegate) {
+    return oldDelegate.pulsePhase != pulsePhase;
   }
 }
