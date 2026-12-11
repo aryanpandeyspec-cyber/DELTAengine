@@ -260,10 +260,12 @@ async function runTests() {
         document.getElementById('standalone-login-form').requestSubmit();
       })()
     `);
-    await delay(1500);
-
     // 5. Verify successful authentication via HttpOnly session cookie (NOT localStorage)
-    const currentUrl = await client.evaluate('window.location.href');
+    let currentUrl = await client.evaluate('window.location.href');
+    for (let i = 0; i < 25 && !currentUrl.includes('admin.html'); i++) {
+      await delay(200);
+      currentUrl = await client.evaluate('window.location.href');
+    }
     assert.ok(currentUrl.includes('admin.html'), `Expected admin.html redirect, got ${currentUrl}`);
 
     const storedToken = await client.evaluate('localStorage.getItem("delta_auth_token")');
@@ -290,10 +292,12 @@ async function runTests() {
         }
       })()
     `);
-    await delay(1500);
-
     // 8. Verify redirection to login.html?logged_out=offline_unconfirmed
-    const loggedOutUrl = await client.evaluate('window.location.href');
+    let loggedOutUrl = await client.evaluate('window.location.href');
+    for (let i = 0; i < 25 && !loggedOutUrl.includes('logged_out=offline_unconfirmed'); i++) {
+      await delay(200);
+      loggedOutUrl = await client.evaluate('window.location.href');
+    }
     assert.ok(
       loggedOutUrl.includes('logged_out=offline_unconfirmed'),
       `Expected offline_unconfirmed redirect, got: ${loggedOutUrl}`

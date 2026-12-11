@@ -55,7 +55,7 @@ function request(options, body = null) {
     });
 
     req.on('error', reject);
-    req.setTimeout(5000, () => {
+    req.setTimeout(12000, () => {
       req.destroy();
       reject(new Error('Request timed out'));
     });
