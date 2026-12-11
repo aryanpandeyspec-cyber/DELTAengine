@@ -16,6 +16,10 @@ const path = require('path');
 const { execSync } = require('child_process');
 
 const BASE_URL = 'http://localhost:3000';
+const TEST_ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || 'test-admin-secret-2026!';
+const PYTHON_BIN = fs.existsSync(path.join(__dirname, '../.venv/Scripts/python.exe'))
+  ? `"${path.join(__dirname, '../.venv/Scripts/python.exe')}"`
+  : 'python';
 const GREEN = '\x1b[32m';
 const RED = '\x1b[31m';
 const CYAN = '\x1b[36m';
@@ -24,6 +28,7 @@ const RESET = '\x1b[0m';
 
 let passed = 0;
 let total = 0;
+let adminToken = null;
 
 function assert(condition, message) {
   total++;
@@ -37,15 +42,32 @@ function assert(condition, message) {
   }
 }
 
+async function authenticateAdminForTests() {
+  const res = await fetch(`${BASE_URL}/api/auth/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ username: 'admin_marcus', password: TEST_ADMIN_PASSWORD })
+  });
+  const data = await res.json();
+  if (data && data.success && data.token) {
+    adminToken = data.token;
+  }
+}
+
 async function fetchJson(endpoint, options = {}) {
   const url = `${BASE_URL}${endpoint}`;
+  const ts = String(Date.now());
+  const nonce = `rigor-${ts}-${Math.random().toString(36).slice(2, 8)}`;
   const res = await fetch(url, {
+    ...options,
     headers: {
       'Content-Type': 'application/json',
       'x-device-token': 'delta-sensor-device-key-2026',
+      'x-timestamp': ts,
+      'x-nonce': nonce,
+      ...(adminToken ? { 'Authorization': `Bearer ${adminToken}` } : {}),
       ...(options.headers || {})
-    },
-    ...options
+    }
   });
   return await res.json();
 }
@@ -183,7 +205,7 @@ async function test5_EdgeCctvDaemonCliAndTemplates() {
 
   // 1. Health check CLI flag
   try {
-    const healthOutput = execSync('python hardware/edge_cctv_daemon.py --health-check', { encoding: 'utf-8' });
+    const healthOutput = execSync(`${PYTHON_BIN} hardware/edge_cctv_daemon.py --health-check`, { encoding: 'utf-8' });
     assert(healthOutput.includes('OK') || healthOutput.includes('200'), 'Daemon --health-check CLI executed successfully with healthy status');
   } catch (err) {
     assert(false, `Daemon --health-check CLI failed: ${err.message}`);
@@ -191,7 +213,7 @@ async function test5_EdgeCctvDaemonCliAndTemplates() {
 
   // 2. Vendor RTSP templates CLI flag
   try {
-    const templateOutput = execSync('python hardware/edge_cctv_daemon.py --templates', { encoding: 'utf-8' });
+    const templateOutput = execSync(`${PYTHON_BIN} hardware/edge_cctv_daemon.py --templates`, { encoding: 'utf-8' });
     assert(templateOutput.includes('CP PLUS'), 'RTSP templates include CP PLUS sub-stream syntax');
     assert(templateOutput.includes('Hikvision'), 'RTSP templates include Hikvision sub-stream syntax (102)');
     assert(templateOutput.includes('Dahua'), 'RTSP templates include Dahua sub-stream syntax (subtype=1)');
@@ -241,6 +263,7 @@ async function main() {
   console.log(`${BOLD}${CYAN}================================================================${RESET}`);
 
   try {
+    await authenticateAdminForTests();
     await test1_HighConcurrencySqliteBurst();
     await test2_OutboxReconcilerCursors();
     await test3_MultiGateMeshAndMobileClickerCompatibility();

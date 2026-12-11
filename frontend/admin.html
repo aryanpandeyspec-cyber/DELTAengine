@@ -18,30 +18,29 @@
   <script>
     // Immediate Synchronous Client-Side Administrator Authentication Gate
     function enforceAdminAuthentication() {
-      var token = null;
-      try { token = localStorage.getItem('delta_auth_token'); } catch (e) {}
-      if (!token) {
-        document.documentElement.innerHTML = '<div style="background:#0f172a;color:#ffffff;min-height:100vh;display:flex;align-items:center;justify-content:center;font-family:sans-serif;font-weight:700;">Admin Authorization Required. Redirecting to Login...</div>';
-        window.location.replace('login.html?redirect=admin.html&unauthorized=true');
-        return;
-      }
+      try { localStorage.removeItem('delta_auth_token'); } catch (e) {}
+      document.documentElement.style.visibility = 'hidden';
+
       fetch('/api/auth/me', {
-        headers: { 'Authorization': 'Bearer ' + token }
+        credentials: 'same-origin',
+        cache: 'no-store'
       }).then(function (res) {
         if (!res.ok) throw new Error('Unauthorized');
         return res.json();
       }).then(function (data) {
         if (!data || !data.success || !data.user || String(data.user.role).toUpperCase() !== 'ADMIN') {
           alert('Access Denied: Super Admin role clearance is required.');
+          document.documentElement.style.visibility = 'visible';
           document.documentElement.innerHTML = '<div style="background:#0f172a;color:#ffffff;min-height:100vh;display:flex;align-items:center;justify-content:center;font-family:sans-serif;font-weight:700;">Access Denied. Redirecting...</div>';
           window.location.replace('index.html?error=unauthorized');
         } else {
+          document.documentElement.style.visibility = 'visible';
           var nameEl = document.getElementById('admin-user-name');
           if (nameEl && data.user.name) nameEl.textContent = data.user.name;
 
           // Dynamically fetch and display real active sessions count
           fetch('/api/admin/sessions', {
-            headers: { 'Authorization': 'Bearer ' + token }
+            credentials: 'same-origin'
           }).then(function(r) { return r.ok ? r.json() : null; })
             .then(function(sData) {
               if (sData && typeof sData.activeCount === 'number') {
@@ -56,7 +55,10 @@
           localStorage.removeItem('delta_user_role');
           localStorage.removeItem('delta_user_name');
           localStorage.removeItem('delta_session_id');
+          localStorage.removeItem('delta_user_session');
+          localStorage.removeItem('delta_user_email');
         } catch (e) {}
+        document.documentElement.style.visibility = 'visible';
         document.documentElement.innerHTML = '<div style="background:#0f172a;color:#ffffff;min-height:100vh;display:flex;align-items:center;justify-content:center;font-family:sans-serif;font-weight:700;">Session Expired. Redirecting to Login...</div>';
         window.location.replace('login.html?redirect=admin.html&expired=true');
       });

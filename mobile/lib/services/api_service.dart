@@ -357,7 +357,10 @@ class ApiService {
     try {
       final response = await http.post(
         uri,
-        headers: {'Content-Type': 'application/json'},
+        headers: {
+          'Content-Type': 'application/json',
+          'x-client-type': 'mobile',
+        },
         body: jsonEncode({
           'email': email.trim(),
           'password': password.trim(),
@@ -728,16 +731,48 @@ class ApiService {
     }
   }
 
+  String _normalizeHallId(String rawId) {
+    final lower = rawId.trim().toLowerCase();
+    switch (lower) {
+      case 'room1':
+      case 'room-1':
+      case 'room 1':
+        return 'hall-1';
+      case 'room2':
+      case 'room-2':
+      case 'room 2':
+        return 'hall-2';
+      case 'room3':
+      case 'room-3':
+      case 'room 3':
+        return 'hall-3';
+      case 'room4':
+      case 'room-4':
+      case 'room 4':
+        return 'hall-4';
+      default:
+        return rawId.trim().isEmpty ? 'hall-1' : rawId.trim();
+    }
+  }
+
   /// Record Door Headcount Tally (Entry / Exit) with Store-and-Forward Mesh Fallback
   Future<bool> recordDoorTally({
     required String hallId,
     required String type,
     int count = 1,
   }) async {
+    final upperType = type.trim().toUpperCase();
+    final canonicalEvent = (upperType == 'IN' || upperType == 'ENTRY' || upperType == 'ENTER')
+        ? 'ENTRY'
+        : ((upperType == 'OUT' || upperType == 'EXIT' || upperType == 'LEAVE') ? 'EXIT' : upperType);
+    final ts = DateTime.now().millisecondsSinceEpoch;
     final payload = {
-      'hallId': hallId,
-      'type': type,
+      'hallId': _normalizeHallId(hallId),
+      'event': canonicalEvent,
+      'type': canonicalEvent,
       'count': count,
+      'timestamp': ts,
+      'nonce': 'mob-door-$ts-$canonicalEvent',
       'source': 'flutter_field_clicker',
     };
     try {

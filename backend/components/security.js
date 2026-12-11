@@ -519,6 +519,24 @@ function verifyJwt(token) {
  * Builds standard secure Set-Cookie header for session token.
  * Matches domain and path attributes for reliable creation and deletion.
  */
+function generateCsrfToken() {
+  return crypto.randomBytes(32).toString('hex');
+}
+
+function parseCookieHeader(cookieHeader = '') {
+  const cookies = {};
+  if (!cookieHeader || typeof cookieHeader !== 'string') return cookies;
+  for (const part of cookieHeader.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx > 0) {
+      const k = part.slice(0, idx).trim();
+      const v = part.slice(idx + 1).trim();
+      if (k) cookies[k] = v;
+    }
+  }
+  return cookies;
+}
+
 function buildSessionCookieHeader(token, maxAgeSeconds = SESSION_DURATION_SECONDS, req = null) {
   const isSecure = (req && (req.secure || req.headers?.['x-forwarded-proto'] === 'https' || (typeof req.get === 'function' && req.get('x-forwarded-proto') === 'https'))) || process.env.NODE_ENV === 'production';
   let cookieStr = `delta_session_token=${token}; Path=/; Max-Age=${maxAgeSeconds}; SameSite=Lax; HttpOnly`;
@@ -526,6 +544,39 @@ function buildSessionCookieHeader(token, maxAgeSeconds = SESSION_DURATION_SECOND
     cookieStr += '; Secure';
   }
   return cookieStr;
+}
+
+function buildCsrfCookieHeader(csrfToken = generateCsrfToken(), maxAgeSeconds = SESSION_DURATION_SECONDS, req = null) {
+  const isSecure = (req && (req.secure || req.headers?.['x-forwarded-proto'] === 'https' || (typeof req.get === 'function' && req.get('x-forwarded-proto') === 'https'))) || process.env.NODE_ENV === 'production';
+  let cookieStr = `delta_csrf_token=${csrfToken}; Path=/; Max-Age=${maxAgeSeconds}; SameSite=Lax`;
+  if (isSecure) {
+    cookieStr += '; Secure';
+  }
+  return cookieStr;
+}
+
+function clearCsrfCookieHeader(req = null) {
+  const isSecure = (req && (req.secure || req.headers?.['x-forwarded-proto'] === 'https' || (typeof req.get === 'function' && req.get('x-forwarded-proto') === 'https'))) || process.env.NODE_ENV === 'production';
+  let cookieStr = 'delta_csrf_token=; Path=/; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT; SameSite=Lax';
+  if (isSecure) {
+    cookieStr += '; Secure';
+  }
+  return cookieStr;
+}
+
+function buildAuthCookieHeaders(token, maxAgeSeconds = SESSION_DURATION_SECONDS, req = null, csrfToken = null) {
+  const csrf = csrfToken || generateCsrfToken();
+  return [
+    buildSessionCookieHeader(token, maxAgeSeconds, req),
+    buildCsrfCookieHeader(csrf, maxAgeSeconds, req)
+  ];
+}
+
+function clearAuthCookieHeaders(req = null) {
+  return [
+    clearSessionCookieHeader(req),
+    clearCsrfCookieHeader(req)
+  ];
 }
 
 /**
@@ -549,6 +600,26 @@ function validateCsrfForCookieAuth(req) {
 
   const method = (req.method || '').toUpperCase();
   if (['GET', 'HEAD', 'OPTIONS'].includes(method)) return true;
+
+  const secFetchSite = String(req.headers?.['sec-fetch-site'] || '').toLowerCase();
+  if (secFetchSite === 'cross-site') return false;
+
+  const cookies = parseCookieHeader(req.headers?.cookie || '');
+  const csrfCookie = cookies.delta_csrf_token;
+  const csrfHeader = req.headers?.['x-csrf-token'];
+  const isExplicitCookieTransport = req.headers?.['x-auth-transport'] === 'cookie';
+
+  // Enforce double-submit CSRF validation whenever CSRF cookie or cookie transport is active
+  if (csrfCookie || csrfHeader || isExplicitCookieTransport) {
+    if (!csrfCookie || !csrfHeader || typeof csrfHeader !== 'string') {
+      return false;
+    }
+    const cookieBuf = Buffer.from(csrfCookie, 'utf8');
+    const headerBuf = Buffer.from(csrfHeader.trim(), 'utf8');
+    if (cookieBuf.length === 0 || cookieBuf.length !== headerBuf.length || !crypto.timingSafeEqual(cookieBuf, headerBuf)) {
+      return false;
+    }
+  }
 
   const origin = req.headers?.origin;
   const referer = req.headers?.referer;
@@ -800,9 +871,17 @@ function authenticateDeviceOrOperator(req, res, next) {
       type: 'HARDWARE_DEVICE'
     };
   } else {
-    // Check if operator Bearer token is provided
+    // Check if operator Bearer token or cookie session is provided
+    const hasHeaderToken = !!(req.headers?.['authorization'] || req.headers?.['x-access-token']);
     const token = extractToken(req);
     if (token) {
+      if (!hasHeaderToken && !validateCsrfForCookieAuth(req)) {
+        return res.status(403).json({
+          success: false,
+          error: 'CSRF_VALIDATION_FAILED',
+          message: 'Cross-site or unverified CSRF token rejected for cookie-authenticated telemetry.'
+        });
+      }
       const verified = verifyJwt(token);
       if (verified && !verified.isRevoked && ['ADMIN', 'COORDINATOR', 'SAFETY', 'VOLUNTEER', 'DEVICE'].includes(String(verified.role).toUpperCase())) {
         isAuthenticated = true;
@@ -1033,6 +1112,10 @@ module.exports = {
   detectSecurityDiscrepancies,
   buildSessionCookieHeader,
   clearSessionCookieHeader,
+  buildCsrfCookieHeader,
+  clearCsrfCookieHeader,
+  buildAuthCookieHeaders,
+  clearAuthCookieHeaders,
   validateCsrfForCookieAuth,
   recordLoginFailure,
   isLoginThrottled,

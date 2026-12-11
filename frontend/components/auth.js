@@ -10,32 +10,87 @@
     if (savedName) currentUserName = savedName;
   } catch (e) { }
 
+  function getCookieValue(name) {
+    try {
+      const escaped = String(name).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const match = document.cookie.match(new RegExp('(?:^|;\\s*)' + escaped + '=([^;]*)'));
+      return match ? decodeURIComponent(match[1]) : '';
+    } catch (_) {
+      return '';
+    }
+  }
+
+  // Purge any legacy bearer token from browser storage immediately on script load
+  try { localStorage.removeItem('delta_auth_token'); } catch (_) {}
+  try { sessionStorage.removeItem('delta_auth_token'); } catch (_) {}
+
+  // Install transparent same-origin cookie & double-submit CSRF fetch interceptor
+  if (typeof window !== 'undefined' && typeof window.fetch === 'function' && !window.__deltaCsrfFetchInstalled) {
+    const originalFetch = window.fetch.bind(window);
+    window.__deltaCsrfFetchInstalled = true;
+    window.fetch = function (input, init = {}) {
+      try {
+        const urlStr = typeof input === 'string' ? input : (input && input.url ? input.url : '');
+        const isSameOrigin = urlStr.startsWith('/') || urlStr.startsWith(window.location.origin);
+        if (isSameOrigin) {
+          const nextInit = { ...init };
+          if (!nextInit.credentials) {
+            nextInit.credentials = 'same-origin';
+          }
+          const method = String(nextInit.method || (typeof input === 'object' && input?.method) || 'GET').toUpperCase();
+          if (!['GET', 'HEAD', 'OPTIONS'].includes(method)) {
+            const csrfToken = getCookieValue('delta_csrf_token');
+            if (csrfToken) {
+              if (nextInit.headers instanceof Headers) {
+                if (!nextInit.headers.has('x-csrf-token')) {
+                  nextInit.headers.set('x-csrf-token', csrfToken);
+                }
+              } else {
+                nextInit.headers = {
+                  ...(nextInit.headers || {}),
+                  'x-csrf-token': (nextInit.headers && nextInit.headers['x-csrf-token']) || csrfToken
+                };
+              }
+            }
+          }
+          return originalFetch(input, nextInit);
+        }
+      } catch (_) {}
+      return originalFetch(input, init);
+    };
+  }
+
   function getAuthHeaders() {
-    const token = localStorage.getItem('delta_auth_token');
-    return token ? { 'Authorization': `Bearer ${token}` } : {};
+    const csrfToken = getCookieValue('delta_csrf_token');
+    return csrfToken ? { 'x-csrf-token': csrfToken } : {};
   }
 
   async function revalidateServerSession() {
-    const token = localStorage.getItem('delta_auth_token');
+    try { localStorage.removeItem('delta_auth_token'); } catch (_) {}
     const isAdminPage = window.location.pathname.includes('admin');
-
-    if (!token) {
-      if (isAdminPage) {
-        window.location.replace('login.html?redirect=admin.html');
-      }
-      return;
-    }
+    const isVolunteerPage = window.location.pathname.includes('volunteer');
 
     try {
       const res = await fetch('/api/auth/me', {
-        headers: { 'Authorization': `Bearer ${token}` }
+        credentials: 'same-origin',
+        cache: 'no-store'
       });
       const data = await res.json();
-      if (res.ok && data && data.success && data.user) {
-        currentUserRole = String(data.user.role || 'COORDINATOR').toLowerCase();
+      const verifiedRoleUpper = String(data?.user?.role || '').toUpperCase();
+      if (res.ok && data && data.success && data.user && verifiedRoleUpper !== 'UNASSIGNED') {
+        currentUserRole = verifiedRoleUpper.toLowerCase();
         currentUserName = data.user.name || currentUserName;
         localStorage.setItem('delta_user_role', currentUserRole);
         localStorage.setItem('delta_user_name', currentUserName);
+        if (data.user.sessionId) localStorage.setItem('delta_session_id', data.user.sessionId);
+        if (data.user.email) localStorage.setItem('delta_user_email', data.user.email);
+        localStorage.setItem('delta_user_session', JSON.stringify({
+          id: data.user.id,
+          name: currentUserName,
+          email: data.user.email || '',
+          role: currentUserRole,
+          sessionId: data.user.sessionId || ''
+        }));
         updateAuthUI();
 
         if (isAdminPage && currentUserRole !== 'admin') {
@@ -43,11 +98,12 @@
           window.location.replace('index.html?error=unauthorized');
         }
       } else {
-        localStorage.removeItem('delta_auth_token');
-        localStorage.removeItem('delta_user_role');
-        localStorage.removeItem('delta_user_name');
+        ['delta_auth_token', 'delta_user_role', 'delta_user_name', 'delta_session_id', 'delta_user_session', 'delta_user_email']
+          .forEach(k => { try { localStorage.removeItem(k); } catch (_) {} });
         if (isAdminPage) {
           window.location.replace('login.html?redirect=admin.html&expired=true');
+        } else if (isVolunteerPage) {
+          window.location.replace('login.html?redirect=volunteer.html&expired=true');
         }
       }
     } catch (e) {
@@ -56,18 +112,22 @@
   }
 
   function setupSessionAutoRefresh() {
-    // Proactively renew 3-hour session every 20 minutes while active
+    // Proactively renew 3-hour cookie session every 20 minutes while active
     setInterval(async () => {
-      const token = localStorage.getItem('delta_auth_token');
-      if (!token) return;
+      if (!getCookieValue('delta_csrf_token')) return;
       try {
         const res = await fetch('/api/auth/refresh', {
           method: 'POST',
-          headers: { 'Authorization': `Bearer ${token}` }
+          credentials: 'same-origin',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-auth-transport': 'cookie',
+            ...getAuthHeaders()
+          },
+          body: JSON.stringify({ cookieOnly: true })
         });
         const data = await res.json();
-        if (res.ok && data && data.success && data.token) {
-          localStorage.setItem('delta_auth_token', data.token);
+        if (res.ok && data && data.success) {
           if (data.user?.role) {
             currentUserRole = String(data.user.role).toLowerCase();
             localStorage.setItem('delta_user_role', currentUserRole);
@@ -92,12 +152,16 @@
       try {
         const res = await fetch('/api/auth/oauth-session', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ accessToken, refreshToken, code })
+          credentials: 'same-origin',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-auth-transport': 'cookie'
+          },
+          body: JSON.stringify({ accessToken, refreshToken, code, cookieOnly: true })
         });
         const data = await res.json();
-        if (res.ok && data && data.success && data.token) {
-          localStorage.setItem('delta_auth_token', data.token);
+        if (res.ok && data && data.success && data.user) {
+          try { localStorage.removeItem('delta_auth_token'); } catch (_) {}
           if (data.user?.role) {
             currentUserRole = String(data.user.role).toLowerCase();
             localStorage.setItem('delta_user_role', currentUserRole);
@@ -106,7 +170,17 @@
             currentUserName = data.user.name;
             localStorage.setItem('delta_user_name', currentUserName);
           }
+          if (data.sessionId) localStorage.setItem('delta_session_id', data.sessionId);
+          if (data.user?.email) localStorage.setItem('delta_user_email', data.user.email);
+          localStorage.setItem('delta_user_session', JSON.stringify({
+            id: data.user.id,
+            name: currentUserName,
+            email: data.user.email || '',
+            role: currentUserRole,
+            sessionId: data.sessionId || ''
+          }));
           updateAuthUI();
+          if (typeof window.initWebSockets === 'function') window.initWebSockets();
         }
       } catch (e) {
         console.warn('[Auth] OAuth token exchange error:', e.message);
@@ -286,7 +360,6 @@
   });
 
   async function logoutUser() {
-    const token = localStorage.getItem('delta_auth_token');
     const sessionId = localStorage.getItem('delta_session_id');
     let isServerRevoked = false;
     let offlineUnconfirmed = false;
@@ -305,15 +378,16 @@
       }
     } catch (_) {}
 
-    // 3. Call server-side cryptographic session revocation endpoint with abort timeout
+    // 3. Call server-side cryptographic session revocation endpoint using HttpOnly cookie + CSRF header
     try {
       const controller = new AbortController();
       const timeoutId = setTimeout(() => controller.abort(), 2500);
       const res = await fetch('/api/auth/logout', {
         method: 'POST',
+        credentials: 'same-origin',
         headers: {
           'Content-Type': 'application/json',
-          'Authorization': token ? `Bearer ${token}` : ''
+          ...getAuthHeaders()
         },
         body: JSON.stringify({ sessionId }),
         signal: controller.signal
@@ -375,29 +449,43 @@
   // Defeats back-button authorization bypass when page is restored from memory cache
   window.addEventListener('pageshow', function (event) {
     const isRestoredFromBfcache = event.persisted || (window.performance && window.performance.navigation && window.performance.navigation.type === 2);
-    const token = localStorage.getItem('delta_auth_token');
     const path = window.location.pathname;
     const isProtected = path.includes('admin') || path.includes('volunteer') || path.endsWith('index.html') || path === '/';
+    const hasActiveCookieFlag = Boolean(getCookieValue('delta_csrf_token'));
 
-    if (isRestoredFromBfcache || (!token && isProtected)) {
-      if (!token) {
-        document.body.innerHTML = '<div style="background:#0f172a;color:#ffffff;min-height:100vh;display:flex;align-items:center;justify-content:center;font-family:sans-serif;font-weight:700;">Redirecting to Login...</div>';
+    if (isRestoredFromBfcache || (isProtected && (path.includes('admin') || path.includes('volunteer')))) {
+      if (!hasActiveCookieFlag && isProtected) {
+        if (document.body) {
+          document.body.innerHTML = '<div style="background:#0f172a;color:#ffffff;min-height:100vh;display:flex;align-items:center;justify-content:center;font-family:sans-serif;font-weight:700;">Redirecting to Login...</div>';
+        }
         window.location.replace('login.html?redirect=' + encodeURIComponent(path) + '&unauthorized=true');
         return;
       }
 
-      // Revalidate active token against server
+      // Hide sensitive UI while revalidating active HttpOnly session against server
+      const prevVis = document.body ? document.body.style.visibility : '';
+      if (document.body && isRestoredFromBfcache) {
+        document.body.style.visibility = 'hidden';
+      }
+
       fetch('/api/auth/me', {
-        headers: { 'Authorization': 'Bearer ' + token }
+        credentials: 'same-origin',
+        cache: 'no-store'
       }).then(res => {
         if (!res.ok) throw new Error('Revoked');
         return res.json();
       }).then(data => {
-        if (!data || !data.success) throw new Error('Invalid');
+        if (!data || !data.success || !data.user || String(data.user.role || '').toUpperCase() === 'UNASSIGNED') {
+          throw new Error('Invalid');
+        }
+        if (document.body) document.body.style.visibility = prevVis || 'visible';
       }).catch(() => {
         const authKeys = ['delta_auth_token', 'delta_user_role', 'delta_user_name', 'delta_session_id', 'delta_user_session', 'delta_user_email'];
         authKeys.forEach(k => { try { localStorage.removeItem(k); } catch (_) {} });
-        document.body.innerHTML = '<div style="background:#0f172a;color:#ffffff;min-height:100vh;display:flex;align-items:center;justify-content:center;font-family:sans-serif;font-weight:700;">Session Expired. Redirecting to Login...</div>';
+        if (document.body) {
+          document.body.style.visibility = 'visible';
+          document.body.innerHTML = '<div style="background:#0f172a;color:#ffffff;min-height:100vh;display:flex;align-items:center;justify-content:center;font-family:sans-serif;font-weight:700;">Session Expired. Redirecting to Login...</div>';
+        }
         window.location.replace('login.html?expired=true');
       });
     }
@@ -413,8 +501,12 @@
     try {
       const res = await fetch('/api/auth/login', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ role, username: identifier, email: identifier, password })
+        credentials: 'same-origin',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-auth-transport': 'cookie'
+        },
+        body: JSON.stringify({ role, username: identifier, email: identifier, password, cookieOnly: true })
       });
       const data = await res.json();
 
@@ -437,9 +529,18 @@
       currentUserName = user.name || identifier;
 
       try {
-        if (data.token) localStorage.setItem('delta_auth_token', data.token);
+        localStorage.removeItem('delta_auth_token');
         localStorage.setItem('delta_user_role', currentUserRole);
         localStorage.setItem('delta_user_name', currentUserName);
+        if (data.sessionId) localStorage.setItem('delta_session_id', data.sessionId);
+        if (user.email) localStorage.setItem('delta_user_email', user.email);
+        localStorage.setItem('delta_user_session', JSON.stringify({
+          id: user.id,
+          name: currentUserName,
+          email: user.email || '',
+          role: currentUserRole,
+          sessionId: data.sessionId || ''
+        }));
       } catch (e) { }
 
       const modal = document.getElementById('auth-login-modal');
@@ -451,6 +552,7 @@
 
       updateAuthUI();
       showView(currentUserRole);
+      if (typeof window.initWebSockets === 'function') window.initWebSockets();
       return true;
     } catch (e) {
       console.warn('[Auth] Error during login:', e.message);
@@ -1550,9 +1652,7 @@
     const auditBox = document.getElementById('admin-audit-log-container');
     if (!auditBox) return;
     try {
-      const token = localStorage.getItem('delta_auth_token');
-      const headers = token ? { 'Authorization': `Bearer ${token}` } : {};
-      const res = await fetch('/api/audit/forensic-logs?limit=30', { headers });
+      const res = await fetch('/api/audit/forensic-logs?limit=30', { credentials: 'same-origin' });
       const data = await res.json();
       if (data && data.success && Array.isArray(data.logs) && data.logs.length > 0) {
         auditBox.innerHTML = '';

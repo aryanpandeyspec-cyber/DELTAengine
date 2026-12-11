@@ -19,6 +19,16 @@ import argparse
 import random
 import hashlib
 import requests
+
+def build_device_headers(cam_id="cctv"):
+    ts = str(int(time.time() * 1000))
+    nonce = f"{cam_id}-{ts}-{random.randint(100000, 999999)}"
+    key = os.environ.get("SENSOR_API_KEY") or os.environ.get("DEVICE_SECRET") or os.environ.get("DELTA_DEVICE_KEY") or "delta-sensor-device-key-2026"
+    return {
+        "x-device-token": key,
+        "x-timestamp": ts,
+        "x-nonce": nonce,
+    }
 try:
     import cv2
 except ImportError:
@@ -171,7 +181,7 @@ def run_edge_daemon(api_url, hall_id, publish_rate, base_count, surge_mode):
             }
 
             try:
-                res = requests.post(api_url, json=telemetry_payload, timeout=2.5)
+                res = requests.post(api_url, json=telemetry_payload, headers=build_device_headers("rtsp"), timeout=2.5)
                 if res.status_code == 200:
                     status_icon = "🚨" if surge_risk > 80 else "✅"
                     print(f"{status_icon} [Frame {frame_idx:04d}] Hall: {hall_id} | Pax: {current_count:03d} | Density: {density_m2} p/m² | Surge: {surge_risk}% ({flow_status}) -> DELTA Server 200 OK")
@@ -379,7 +389,7 @@ def run_rtsp_daemon(rtsp_source, api_url, hall_id, publish_rate, base_count, sho
                     }
 
                     try:
-                        res = requests.post(api_url, json=telemetry_payload, timeout=2.5)
+                        res = requests.post(api_url, json=telemetry_payload, headers=build_device_headers("nvr"), timeout=2.5)
                         status_icon = "🚨" if surge_risk > 80 else "🟢"
                         print(f"{status_icon} [NVR Frame {frame_idx:05d}] Hall: {hall_id} | Pax: {total_occupancy:03d} | Density: {density_m2} p/m² | DELTA Server 200 OK")
                     except Exception as e:
@@ -494,7 +504,7 @@ class CameraWorker(threading.Thread):
                             "privacyCompliant": True
                         }
                         try:
-                            res = requests.post(self.api_url, json=payload, timeout=2.0)
+                            res = requests.post(self.api_url, json=payload, headers=build_device_headers(self.cam_id), timeout=2.0)
                             if res.status_code == 200:
                                 status_icon = "🚨" if surge_risk > 80 else "✅"
                                 print(f"{status_icon} [{self.cam_id}] Hall: {self.hall_id} | Pax: {detected:03d} | Density: {density_m2} p/m² -> 200 OK")
@@ -537,7 +547,7 @@ class CameraWorker(threading.Thread):
                 "privacyCompliant": True
             }
             try:
-                requests.post(self.api_url, json=payload, timeout=2.0)
+                requests.post(self.api_url, json=payload, headers=build_device_headers(self.cam_id), timeout=2.0)
                 print(f"✅ [{self.cam_id}] Hall: {self.hall_id} | Pax: {base:03d} (SIM) -> 200 OK")
             except Exception:
                 pass

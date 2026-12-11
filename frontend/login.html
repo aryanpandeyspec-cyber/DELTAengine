@@ -486,6 +486,13 @@
       if (successBanner) successBanner.style.display = 'none';
     }
 
+    function getCsrfCookie() {
+      try {
+        const m = document.cookie.match(/(?:^|;\s*)delta_csrf_token=([^;]*)/);
+        return m ? decodeURIComponent(m[1]) : '';
+      } catch (_) { return ''; }
+    }
+
     // Handle incoming OAuth callback parameters in URL
     async function handleOAuthCallback() {
       const urlParams = new URLSearchParams(window.location.search);
@@ -494,7 +501,12 @@
       if (urlParams.get('revoked') === 'true') {
         window.history.replaceState({}, document.title, window.location.pathname);
         showError('⛔ Your active terminal session was revoked by the System Administrator. Please re-authenticate.');
-        fetch('/api/auth/logout', { method: 'POST', credentials: 'same-origin' }).catch(() => {});
+        const csrf = getCsrfCookie();
+        fetch('/api/auth/logout', {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: csrf ? { 'x-csrf-token': csrf } : {}
+        }).catch(() => {});
         return;
       }
       const hashRaw = window.location.hash.startsWith('#') ? window.location.hash.substring(1) : window.location.hash;
@@ -520,18 +532,32 @@
         try {
           const res = await fetch('/api/auth/oauth-session', {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ accessToken, refreshToken, code })
+            credentials: 'same-origin',
+            headers: {
+              'Content-Type': 'application/json',
+              'x-auth-transport': 'cookie'
+            },
+            body: JSON.stringify({ accessToken, refreshToken, code, cookieOnly: true })
           });
           const data = await res.json();
           if (!res.ok || !data.success) {
             showError(data?.error || 'Failed to authenticate via Supabase OAuth.');
             return;
           }
-          localStorage.setItem('delta_auth_token', data.token);
+          try { localStorage.removeItem('delta_auth_token'); } catch (_) {}
           const verifiedRole = (data.user?.role || 'UNASSIGNED').toLowerCase();
+          const verifiedName = data.user?.name || 'OAuth Operator';
           localStorage.setItem('delta_user_role', verifiedRole);
-          localStorage.setItem('delta_user_name', data.user?.name || 'OAuth Operator');
+          localStorage.setItem('delta_user_name', verifiedName);
+          if (data.sessionId) localStorage.setItem('delta_session_id', data.sessionId);
+          if (data.user?.email) localStorage.setItem('delta_user_email', data.user.email);
+          localStorage.setItem('delta_user_session', JSON.stringify({
+            id: data.user?.id,
+            name: verifiedName,
+            email: data.user?.email || '',
+            role: verifiedRole,
+            sessionId: data.sessionId || ''
+          }));
 
           if (verifiedRole === 'unassigned') {
             showError('Account authenticated, but role is UNASSIGNED. Contact an administrator to assign an operational role before accessing dashboards.');
@@ -665,8 +691,12 @@
       try {
         const res = await fetch('/api/auth/login', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ role, username, email: username, password })
+          credentials: 'same-origin',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-auth-transport': 'cookie'
+          },
+          body: JSON.stringify({ role, username, email: username, password, cookieOnly: true })
         });
         const data = await res.json();
 
@@ -675,12 +705,21 @@
           return;
         }
 
-        if (data && data.token) {
-          localStorage.setItem('delta_auth_token', data.token);
+        if (data && data.success && (data.cookieAuth || data.token || data.user)) {
+          try { localStorage.removeItem('delta_auth_token'); } catch (_) {}
           const verifiedRole = (data.user?.role || 'UNASSIGNED').toLowerCase();
           const verifiedName = data.user?.name || username;
           localStorage.setItem('delta_user_role', verifiedRole);
           localStorage.setItem('delta_user_name', verifiedName);
+          if (data.sessionId) localStorage.setItem('delta_session_id', data.sessionId);
+          if (data.user?.email) localStorage.setItem('delta_user_email', data.user.email);
+          localStorage.setItem('delta_user_session', JSON.stringify({
+            id: data.user?.id,
+            name: verifiedName,
+            email: data.user?.email || '',
+            role: verifiedRole,
+            sessionId: data.sessionId || ''
+          }));
 
           if (verifiedRole === 'unassigned') {
             showError('Account authenticated, but role is UNASSIGNED. Access to operational dashboards is restricted until an administrator assigns a role.');
@@ -768,11 +807,11 @@
         return;
       }
 
-      const token = localStorage.getItem('delta_auth_token');
-      const role = (localStorage.getItem('delta_user_role') || '').toLowerCase();
-      if (token && !isLoggedOut && !isOfflineLoggedOut && !isCrossTabLoggedOut && !isRevoked && !isExpired) {
+      try { localStorage.removeItem('delta_auth_token'); } catch (_) {}
+      if (!isLoggedOut && !isOfflineLoggedOut && !isCrossTabLoggedOut && !isRevoked && !isExpired) {
         fetch('/api/auth/me', {
-          headers: { 'Authorization': 'Bearer ' + token }
+          credentials: 'same-origin',
+          cache: 'no-store'
         }).then(r => r.ok ? r.json() : null)
           .then(data => {
             if (data && data.success && data.user) {

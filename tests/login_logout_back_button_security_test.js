@@ -125,16 +125,33 @@ async function runSecurityAudit() {
   logTest('Revoked token signature is persisted to SQLite WAL storage across process restarts', isRevokedInSqlite === true);
 
   // 1.8 CSRF Protection Verification on State-Changing Cookie Requests
-  const validLoginForCsrf = await sendHttp('POST', '/api/auth/login', {}, {
+  const validLoginForCsrf = await sendHttp('POST', '/api/auth/login', {
+    'x-auth-transport': 'cookie'
+  }, {
     username: 'admin_marcus',
-    password: TEST_ADMIN_PASSWORD
+    password: TEST_ADMIN_PASSWORD,
+    cookieOnly: true
   });
-  const csrfToken = validLoginForCsrf.body?.token;
+  logTest('Cookie-only browser login omits raw JWT token from JSON body', validLoginForCsrf.status === 200 && validLoginForCsrf.body?.token === undefined && validLoginForCsrf.body?.cookieAuth === true);
+
+  const csrfSetCookies = validLoginForCsrf.headers['set-cookie'] || [];
+  const sessCookieMatch = (csrfSetCookies.find(c => c.startsWith('delta_session_token=')) || '').match(/delta_session_token=([^;]+)/);
+  const csrfCookieMatch = (csrfSetCookies.find(c => c.startsWith('delta_csrf_token=')) || '').match(/delta_csrf_token=([^;]+)/);
+  const sessVal = sessCookieMatch ? sessCookieMatch[1] : adminToken;
+  const csrfCookieVal = csrfCookieMatch ? csrfCookieMatch[1] : '';
+  logTest('Cookie login issues double-submit delta_csrf_token alongside HttpOnly session cookie', !!csrfCookieVal && !csrfSetCookies.find(c => c.startsWith('delta_csrf_token='))?.includes('HttpOnly'));
+
   const csrfAttackRes = await sendHttp('POST', '/api/schedule/proposals/prop_123/approve', {
-    'Cookie': `delta_session_token=${csrfToken}`,
+    'Cookie': `delta_session_token=${sessVal}; delta_csrf_token=${csrfCookieVal}`,
     'Origin': 'https://evil-malicious-site.com'
   }, { notes: 'malicious CSRF execution' });
   logTest('CSRF attack via session cookie with untrusted origin is blocked with HTTP 403', csrfAttackRes.status === 403 && csrfAttackRes.body?.error === 'CSRF_VALIDATION_FAILED');
+
+  const missingHeaderCsrfRes = await sendHttp('POST', '/api/schedule/proposals/prop_123/approve', {
+    'Cookie': `delta_session_token=${sessVal}; delta_csrf_token=${csrfCookieVal}`,
+    'Origin': BASE_URL
+  }, { notes: 'same-origin missing double-submit header' });
+  logTest('Double-submit CSRF check rejects same-origin cookie request missing x-csrf-token header', missingHeaderCsrfRes.status === 403 && missingHeaderCsrfRes.body?.error === 'CSRF_VALIDATION_FAILED');
 
   // 1.9 Brute-Force Login Lockout Verification
   const attackerUser = `test_attacker_${Date.now()}`;

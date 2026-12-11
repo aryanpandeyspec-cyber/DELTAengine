@@ -325,6 +325,7 @@
         playCctvAlertTone('GATE_RELEASE');
         fetch('/api/sensors/door', {
           method: 'POST',
+          credentials: 'same-origin',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             event: 'EMERGENCY_RELEASE',
@@ -332,7 +333,9 @@
             hallId: currentVenueId,
             gateId: 'gate-a',
             pressurePsi: parseFloat(cachedEulerianData.gatePressurePsi || 9.2),
-            reason: 'CRITICAL_BARRICADE_PRESSURE_BREACH'
+            reason: 'CRITICAL_BARRICADE_PRESSURE_BREACH',
+            timestamp: Date.now(),
+            nonce: `cctv-er-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
           })
         }).catch(e => console.warn('[CCTV] Automated gate release pulse dispatch notice:', e));
 
@@ -2672,6 +2675,7 @@ Email: ${fromEmail}`;
     // Forward to DELTA Engine Server
     fetch('/api/sensors/door', {
       method: 'POST',
+      credentials: 'same-origin',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         event: 'DOOR_TRIGGER',
@@ -2680,7 +2684,9 @@ Email: ${fromEmail}`;
         dist1: lastTriggerDist,
         netOccupancy: currentNetOccupancy,
         entries: totalEntries,
-        exits: totalExits
+        exits: totalExits,
+        timestamp: Date.now(),
+        nonce: `cctv-door-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
       })
     }).catch(() => { });
   }
@@ -3123,6 +3129,7 @@ Email: ${fromEmail}`;
               playCctvAlertTone('GATE_RELEASE');
               fetch('/api/sensors/door', {
                 method: 'POST',
+                credentials: 'same-origin',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
                   event: 'EMERGENCY_RELEASE',
@@ -3130,7 +3137,9 @@ Email: ${fromEmail}`;
                   hallId: currentVenueId,
                   gateId: 'gate-a',
                   pressurePsi: parseFloat(cachedEulerianData.gatePressurePsi),
-                  reason: 'CRITICAL_BARRICADE_PRESSURE_BREACH'
+                  reason: 'CRITICAL_BARRICADE_PRESSURE_BREACH',
+                  timestamp: Date.now(),
+                  nonce: `cctv-auto-er-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
                 })
               }).catch(e => console.warn('[CCTV] Automated gate release pulse dispatch notice:', e));
 
@@ -3722,6 +3731,7 @@ Email: ${fromEmail}`;
     try {
       await fetch('/api/sensors/face-passage', {
         method: 'POST',
+        credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           hallId: currentVenueId || 'hall-1',
@@ -3732,7 +3742,9 @@ Email: ${fromEmail}`;
           totalEntries,
           totalExits,
           reEntries: totalReEntries,
-          capacity: cap
+          capacity: cap,
+          timestamp: Date.now(),
+          nonce: `cctv-face-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
         })
       });
     } catch (e) {
@@ -3748,6 +3760,7 @@ Email: ${fromEmail}`;
     try {
       await fetch('/api/sensors/camera', {
         method: 'POST',
+        credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           hallId: currentVenueId || 'hall-1',
@@ -3756,7 +3769,9 @@ Email: ${fromEmail}`;
           occupiedPercent: occupiedPct,
           emptyPercent: emptyPct,
           status,
-          source: 'CCTV / Webcam Perception + IoT Door Sensor'
+          source: 'CCTV / Webcam Perception + IoT Door Sensor',
+          timestamp: Date.now(),
+          nonce: `cctv-cam-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
         })
       });
     } catch (e) {

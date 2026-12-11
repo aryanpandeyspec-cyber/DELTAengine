@@ -235,8 +235,8 @@ async function runBrowserE2eSuite() {
     const postLoginUrl = await tab1.evaluate('window.location.href');
     logTest('Admin login navigates cleanly to admin.html', postLoginUrl.includes('admin.html'), postLoginUrl);
 
-    const hasToken = await tab1.evaluate('!!localStorage.getItem("delta_auth_token")');
-    logTest('JWT token stored in localStorage', hasToken);
+    const hasTokenInStorage = await tab1.evaluate('localStorage.getItem("delta_auth_token")');
+    logTest('Browser cookie-only auth: raw JWT NOT stored in localStorage', hasTokenInStorage === null);
 
     const userRole = await tab1.evaluate('localStorage.getItem("delta_user_role")');
     logTest('User role verified as admin in local state', userRole === 'admin');
@@ -245,7 +245,9 @@ async function runBrowserE2eSuite() {
     // HttpOnly cookies cannot be read by JS, so let's verify via CDP Network domain
     const networkCookies = await tab1.send('Network.getCookies', { urls: [BASE_URL] });
     const sessionCookie = (networkCookies.cookies || []).find(c => c.name === 'delta_session_token');
+    const csrfCookie = (networkCookies.cookies || []).find(c => c.name === 'delta_csrf_token');
     logTest('Server issued HttpOnly delta_session_token cookie', !!sessionCookie && sessionCookie.httpOnly);
+    logTest('Server issued non-HttpOnly double-submit delta_csrf_token cookie', !!csrfCookie && !csrfCookie.httpOnly && cookies.includes('delta_csrf_token='));
     logTest('Cookie SameSite is Lax and Path is /', sessionCookie?.sameSite === 'Lax' && sessionCookie?.path === '/');
 
     // =====================================================================

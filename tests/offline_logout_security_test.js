@@ -262,13 +262,16 @@ async function runTests() {
     `);
     await delay(1500);
 
-    // 5. Verify successful authentication and token in localStorage
+    // 5. Verify successful authentication via HttpOnly session cookie (NOT localStorage)
     const currentUrl = await client.evaluate('window.location.href');
     assert.ok(currentUrl.includes('admin.html'), `Expected admin.html redirect, got ${currentUrl}`);
 
     const storedToken = await client.evaluate('localStorage.getItem("delta_auth_token")');
-    assert.ok(storedToken, 'Valid auth token must be stored in localStorage after login');
-    console.log('Verified: Authenticated as admin in Chrome, auth token present in browser storage.');
+    assert.strictEqual(storedToken, null, 'Cookie-only browser login must NOT expose raw JWT in localStorage');
+    const cookieJar = await client.send('Network.getCookies', { urls: [BASE_URL] });
+    const sessionCookie = (cookieJar.cookies || []).find(c => c.name === 'delta_session_token');
+    assert.ok(sessionCookie && sessionCookie.httpOnly, 'Server must issue HttpOnly delta_session_token cookie');
+    console.log('Verified: Authenticated as admin in Chrome via HttpOnly cookie with zero localStorage JWT exposure.');
 
     // 6. Force offline failure for server revocation by blocking all logout requests
     console.log('Emulating offline condition: blocking /api/auth/logout network traffic...');

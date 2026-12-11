@@ -738,11 +738,20 @@ function initWebSockets() {
         }
 
         if (isMe && !window.location.pathname.includes('login')) {
-          localStorage.removeItem('delta_auth_token');
+          try { localStorage.removeItem('delta_auth_token'); } catch (_) {}
           localStorage.removeItem('delta_user_session');
           localStorage.removeItem('delta_session_id');
           localStorage.removeItem('delta_user_email');
-          fetch('/api/auth/logout', { method: 'POST', credentials: 'same-origin' }).catch(() => {});
+          let csrfToken = '';
+          try {
+            const m = document.cookie.match(/(?:^|;\s*)delta_csrf_token=([^;]*)/);
+            if (m) csrfToken = decodeURIComponent(m[1]);
+          } catch (_) {}
+          fetch('/api/auth/logout', {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: csrfToken ? { 'x-csrf-token': csrfToken } : {}
+          }).catch(() => {});
           if (typeof createToast === 'function') {
             createToast(`Your session has been terminated by an Administrator: ${revData.reason || 'Administrative Revocation'}.`, 'error');
           }

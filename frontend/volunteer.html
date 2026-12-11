@@ -17,14 +17,43 @@
   <script src="components/customCursor.js"></script>
   <script>
     // Immediate Client-Side Field Marshal & Volunteer Authentication Gate
+    function getVolCsrfToken() {
+      try {
+        var m = document.cookie.match(/(?:^|;\s*)delta_csrf_token=([^;]*)/);
+        return m ? decodeURIComponent(m[1]) : '';
+      } catch (_) { return ''; }
+    }
+
     function enforceVolunteerAuth() {
-      var token = null;
-      try { token = localStorage.getItem('delta_auth_token'); } catch (e) {}
-      if (!token) {
+      try { localStorage.removeItem('delta_auth_token'); } catch (e) {}
+      document.documentElement.style.visibility = 'hidden';
+
+      fetch('/api/auth/me', {
+        credentials: 'same-origin',
+        cache: 'no-store'
+      }).then(function (res) {
+        if (!res.ok) throw new Error('Unauthorized');
+        return res.json();
+      }).then(function (data) {
+        var roleUpper = String(data && data.user && data.user.role || '').toUpperCase();
+        var allowed = ['ADMIN', 'SUPER_ADMIN', 'COORDINATOR', 'SAFETY', 'SAFETY_DIRECTOR', 'VOLUNTEER'];
+        if (!data || !data.success || !data.user || allowed.indexOf(roleUpper) === -1) {
+          throw new Error('UnauthorizedRole');
+        }
+        document.documentElement.style.visibility = 'visible';
+      }).catch(function () {
+        try {
+          localStorage.removeItem('delta_auth_token');
+          localStorage.removeItem('delta_user_role');
+          localStorage.removeItem('delta_user_name');
+          localStorage.removeItem('delta_session_id');
+          localStorage.removeItem('delta_user_session');
+          localStorage.removeItem('delta_user_email');
+        } catch (e) {}
+        document.documentElement.style.visibility = 'visible';
         document.documentElement.innerHTML = '<div style="background:#0f172a;color:#ffffff;min-height:100vh;display:flex;align-items:center;justify-content:center;font-family:sans-serif;font-weight:700;">Volunteer Authentication Required. Redirecting to Login...</div>';
         window.location.replace('login.html?redirect=volunteer.html&auth_required=true');
-        return false;
-      }
+      });
       return true;
     }
     // Protect in browser environments while preserving non-browser headless test fetches
@@ -488,18 +517,19 @@
             await window.logoutUser();
             return;
           }
-          const token = localStorage.getItem('delta_auth_token');
           const sessionId = localStorage.getItem('delta_session_id');
+          const csrfToken = getVolCsrfToken();
           let isServerRevoked = false;
           try {
-            if (token) {
-              const res = await fetch('/api/auth/logout', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}` },
-                body: JSON.stringify({ sessionId })
-              });
-              isServerRevoked = res.ok;
-            }
+            const headers = { 'Content-Type': 'application/json' };
+            if (csrfToken) headers['x-csrf-token'] = csrfToken;
+            const res = await fetch('/api/auth/logout', {
+              method: 'POST',
+              credentials: 'same-origin',
+              headers,
+              body: JSON.stringify({ sessionId })
+            });
+            isServerRevoked = res.ok;
           } catch (e) {
             isServerRevoked = false;
           }
@@ -573,34 +603,49 @@
       // Dispatch passage event with offline fallback
       async function dispatchPassageEvent(type) {
         const isEntry = type === 'ENTRY';
+        const nowTs = Date.now();
+        const passageNonce = `vol-face-${nowTs}-${Math.random().toString(36).slice(2, 8)}`;
+        const doorNonce = `vol-door-${nowTs}-${Math.random().toString(36).slice(2, 8)}`;
+
         const passagePayload = {
           hallId: currentHallId,
           event: isEntry ? 'PASSAGE_ENTRY' : 'PASSAGE_EXIT',
-          attendeeId: `VOL_${Date.now()}`,
+          attendeeId: `VOL_${nowTs}`,
           attendeeName: `${currentUserName} Clicker`,
           netOccupancy: currentOccupancy,
           totalEntries: isEntry ? 1 : 0,
           totalExits: isEntry ? 0 : 1,
           reEntries: 0,
-          capacity: currentCapacity
+          capacity: currentCapacity,
+          timestamp: nowTs,
+          nonce: passageNonce
         };
 
         const doorPayload = {
           hallId: currentHallId,
-          type: isEntry ? 'in' : 'out',
-          count: 1
+          event: isEntry ? 'ENTRY' : 'EXIT',
+          type: isEntry ? 'ENTRY' : 'EXIT',
+          count: 1,
+          timestamp: nowTs,
+          nonce: doorNonce
         };
+
+        const csrfToken = getVolCsrfToken();
+        const postHeaders = { 'Content-Type': 'application/json' };
+        if (csrfToken) postHeaders['x-csrf-token'] = csrfToken;
 
         try {
           await Promise.all([
             fetch('/api/sensors/face-passage', {
               method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
+              credentials: 'same-origin',
+              headers: postHeaders,
               body: JSON.stringify(passagePayload)
             }),
             fetch('/api/sensors/door', {
               method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
+              credentials: 'same-origin',
+              headers: postHeaders,
               body: JSON.stringify(doorPayload)
             })
           ]);
@@ -635,7 +680,7 @@
 
       async function syncHallState() {
         try {
-          const res = await fetch('/api/state');
+          const res = await fetch('/api/state', { credentials: 'same-origin' });
           if (res.ok) {
             const data = await res.json();
             if (data.graph?.halls && elZoneSelect) {

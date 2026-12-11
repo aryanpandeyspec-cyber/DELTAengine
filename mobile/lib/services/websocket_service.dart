@@ -57,6 +57,12 @@ class WebSocketService {
         if (_channel == channel) {
           _isConnected = true;
           _reconnectAttempts = 0;
+          final token = ApiService().authToken;
+          if (token != null && token.isNotEmpty) {
+            try {
+              channel.sink.add(jsonEncode({'type': 'AUTH', 'token': token}));
+            } catch (_) {}
+          }
           _startHeartbeat();
           if (!_connectionStateController.isClosed) {
             _connectionStateController.add(true);
@@ -174,8 +180,16 @@ class WebSocketService {
           }
           break;
 
+        case 'AUTH_OK':
+          break;
+
+        case 'AUTH_FAILED':
+        case 'AUTH_RESTRICTED':
+          break;
+
         case 'SCHEDULE_HEALED':
         case 'SCHEDULE_UPDATED':
+        case 'SCHEDULE_UPDATE':
           if (data is Map<String, dynamic>) {
             _scheduleEventController.add(data);
           }
@@ -287,6 +301,7 @@ class WebSocketService {
     disconnect();
     _connectionStateController.close();
     _taskEventController.close();
+    _taskBatchEventController.close();
     _roomEventController.close();
     _voiceEventController.close();
     _sosEventController.close();

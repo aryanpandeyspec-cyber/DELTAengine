@@ -1,5 +1,5 @@
 const dns = require('dns');
-try { dns.setDefaultResultOrder('ipv4first'); } catch (e) {}
+try { dns.setDefaultResultOrder('ipv4first'); } catch (e) { }
 process.env.DOTENV_CONFIG_QUIET = 'true';
 require('dotenv').config({ quiet: true });
 const crypto = require('crypto');
@@ -15,21 +15,21 @@ const db = require('./components/graphDb');
 const { runSelfHealingAgent } = require('./components/selfHealing');
 const { setGroqApiKey, getGroqApiKey } = require('./components/agentSwarm');
 const { supabase, loadGraphFromSupabase } = require('./components/supabaseDb');
-const { 
-  escapeHtml, 
-  rateLimiter, 
-  validateSlideFile, 
+const {
+  escapeHtml,
+  rateLimiter,
+  validateSlideFile,
   SESSION_DURATION_SECONDS,
   parseCookies,
   extractToken,
-  generateJwt, 
-  verifyJwt, 
+  generateJwt,
+  verifyJwt,
   refreshJwt,
-  OPERATOR_CREDENTIALS, 
-  authenticateToken, 
+  OPERATOR_CREDENTIALS,
+  authenticateToken,
   requireRole,
-  authenticateDeviceOrOperator, 
-  appendForensicAuditLog, 
+  authenticateDeviceOrOperator,
+  appendForensicAuditLog,
   getForensicAuditLogs,
   registerActiveSession,
   touchActiveSession,
@@ -39,6 +39,9 @@ const {
   detectSecurityDiscrepancies,
   buildSessionCookieHeader,
   clearSessionCookieHeader,
+  buildAuthCookieHeaders,
+  clearAuthCookieHeaders,
+  validateCsrfForCookieAuth,
   recordLoginFailure,
   isLoginThrottled,
   clearLoginFailures,
@@ -89,7 +92,7 @@ if (process.env.NODE_ENV === 'production') {
 const app = express();
 app.set('trust proxy', 1);
 const server = http.createServer(app);
-const wss = new WebSocket.Server({ 
+const wss = new WebSocket.Server({
   server,
   verifyClient: (info, callback) => {
     const origin = info.req.headers.origin;
@@ -137,9 +140,9 @@ app.use(rateLimiter); // Apply Rate Limiter to prevent DoS attacks
 
 // Prevent browser from caching perception engine & client scripts (Defeats bfcache & back-button retention)
 app.use((req, res, next) => {
-  const isDocument = (req.headers['accept'] && req.headers['accept'].includes('text/html')) || 
-                     req.url.endsWith('.html') || 
-                     ['/admin', '/volunteer', '/dashboard', '/login', '/signage', '/app', '/mobile', '/'].includes(req.path);
+  const isDocument = (req.headers['accept'] && req.headers['accept'].includes('text/html')) ||
+    req.url.endsWith('.html') ||
+    ['/admin', '/volunteer', '/dashboard', '/login', '/signage', '/app', '/mobile', '/'].includes(req.path);
   const isApi = req.url.startsWith('/api/');
   const isDynamicAsset = req.url.endsWith('.js') || req.url.endsWith('.css') || req.url.includes('/components/');
 
@@ -169,6 +172,21 @@ app.get(['/admin', '/admin.html'], (req, res) => {
       return res.status(401).json({ success: false, error: 'Unauthorized', message: 'Session expired or invalid token.' });
     }
     return res.redirect(302, '/login.html?redirect=/admin&expired=true');
+  }
+
+  if (user.isServiceUnavailable) {
+    if (req.xhr || req.headers['accept']?.includes('application/json')) {
+      return res.status(503).json({ success: false, error: 'REVOCATION_STORE_UNAVAILABLE', message: 'Session verification store temporarily unavailable.' });
+    }
+    return res.status(503).send('503 Service Unavailable — Session revocation store is temporarily unavailable.');
+  }
+
+  if (user.isRevoked) {
+    res.setHeader('Set-Cookie', clearAuthCookieHeaders(req));
+    if (req.xhr || req.headers['accept']?.includes('application/json')) {
+      return res.status(401).json({ success: false, error: 'SESSION_REVOKED', message: 'Session has been revoked or logged out.' });
+    }
+    return res.redirect(302, '/login.html?redirect=/admin&revoked=true');
   }
 
   if (user.role !== 'ADMIN') {
@@ -297,7 +315,7 @@ app.post('/api/auth/login', async (req, res) => {
         clearLoginFailures(req.ip, rawInput);
         const sbUser = sbData.user;
         const meta = sbUser.user_metadata || {};
-        
+
         // Authoritative server-side role resolution: rejects user_metadata tampering & substring elevation
         const roleInfo = resolveAuthoritativeRole(sbUser, targetEmail);
         const serverRole = roleInfo.role;
@@ -325,22 +343,27 @@ app.post('/api/auth/login', async (req, res) => {
           sessionId
         });
 
-        // Set persistent session cookie with exact matching attributes
-        res.setHeader('Set-Cookie', buildSessionCookieHeader(token, SESSION_DURATION_SECONDS, req));
+        // Set persistent session & CSRF double-submit cookies with exact matching attributes
+        res.setHeader('Set-Cookie', buildAuthCookieHeaders(token, SESSION_DURATION_SECONDS, req));
+        const cookieOnly = req.body?.cookieOnly === true || req.headers?.['x-auth-transport'] === 'cookie';
 
-        return res.json({
+        const sbLoginPayload = {
           success: true,
-          token,
           sessionId,
           expiresIn: SESSION_DURATION_SECONDS,
           expiresAt: activeSession.expiresAt,
+          cookieAuth: true,
           user: userRecord,
           supabaseSession: {
             accessToken: sbData.session?.access_token,
             expiresAt: sbData.session?.expires_at
           },
           message: `Authenticated via Supabase Auth as ${userRecord.name} (${userRecord.role})`
-        });
+        };
+        if (!cookieOnly) {
+          sbLoginPayload.token = token;
+        }
+        return res.json(sbLoginPayload);
       }
     } catch (err) {
       console.warn('[Supabase Auth Check]', err.message);
@@ -351,8 +374,8 @@ app.post('/api/auth/login', async (req, res) => {
   let targetUsername = rawInput.includes('@') ? rawInput.split('@')[0] : rawInput;
   let userRecord = OPERATOR_CREDENTIALS[rawInput] || OPERATOR_CREDENTIALS[targetUsername];
   if (!userRecord) {
-    const foundKey = Object.keys(OPERATOR_CREDENTIALS).find(k => 
-      k.toLowerCase() === rawInput.toLowerCase() || 
+    const foundKey = Object.keys(OPERATOR_CREDENTIALS).find(k =>
+      k.toLowerCase() === rawInput.toLowerCase() ||
       k.toLowerCase() === targetUsername.toLowerCase()
     );
     if (foundKey) userRecord = OPERATOR_CREDENTIALS[foundKey];
@@ -420,15 +443,16 @@ app.post('/api/auth/login', async (req, res) => {
     sessionId
   });
 
-  // Set persistent session cookie with matching security attributes
-  res.setHeader('Set-Cookie', buildSessionCookieHeader(token, SESSION_DURATION_SECONDS, req));
+  // Set persistent session & CSRF double-submit cookies with matching security attributes
+  res.setHeader('Set-Cookie', buildAuthCookieHeaders(token, SESSION_DURATION_SECONDS, req));
+  const cookieOnly = req.body?.cookieOnly === true || req.headers?.['x-auth-transport'] === 'cookie';
 
-  res.json({
+  const loginResponse = {
     success: true,
-    token,
     sessionId,
     expiresIn: SESSION_DURATION_SECONDS,
     expiresAt: activeSession.expiresAt,
+    cookieAuth: true,
     user: {
       id: userRecord.id,
       name: userRecord.name,
@@ -437,7 +461,11 @@ app.post('/api/auth/login', async (req, res) => {
       title: userRecord.title
     },
     message: `Authenticated as ${userRecord.name} (${userRecord.role})`
-  });
+  };
+  if (!cookieOnly) {
+    loginResponse.token = token;
+  }
+  res.json(loginResponse);
 });
 
 // Real-Time Session Validation Endpoint (Supports 4-Hour Auto-Login)
@@ -498,28 +526,37 @@ app.post('/api/admin/sessions/revoke', authenticateToken, requireRole(['ADMIN'])
   }
   const cleanSessionId = String(sessionId).trim();
   const cleanReason = (reason && typeof reason === 'string') ? reason.trim().slice(0, 200) : 'Administrative Revocation';
-  const revokedSession = revokeActiveSession(cleanSessionId, req.user?.name || 'Administrator', cleanReason);
-  if (!revokedSession) {
-    return res.status(404).json({ success: false, error: 'Session not found or already terminated' });
+  const revocationResult = revokeActiveSession(cleanSessionId, req.user?.name || 'Administrator', cleanReason);
+  if (!revocationResult || !revocationResult.success) {
+    const isStoreErr = revocationResult?.error === 'REVOCATION_STORE_UNAVAILABLE';
+    return res.status(isStoreErr ? 503 : 404).json({
+      success: false,
+      error: revocationResult?.error || 'SESSION_NOT_FOUND',
+      message: isStoreErr ? 'Unable to durably record session revocation.' : 'Session not found or already terminated'
+    });
   }
+  const revokedSession = revocationResult.session || { id: cleanSessionId, email: '', name: 'Revoked Operator' };
+  const targetUserId = revokedSession.id || revokedSession.userId || cleanSessionId;
+  const targetEmail = revokedSession.email || '';
+  const targetName = revokedSession.name || 'Revoked Operator';
 
   // Broadcast real-time session termination over WebSocket to immediately boot the device
   broadcast({
     type: 'SESSION_REVOKED',
     data: {
       sessionId: cleanSessionId,
-      userId: revokedSession.id,
-      email: revokedSession.email,
-      name: revokedSession.name,
+      userId: targetUserId,
+      email: targetEmail,
+      name: targetName,
       revokedBy: req.user?.name || 'Administrator',
       reason: cleanReason,
       timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
     }
   });
 
-  appendForensicAuditLog('ADMIN_FORCE_LOGOUT', req.user?.name || 'Admin', 'ADMIN', revokedSession.name, {
+  appendForensicAuditLog('ADMIN_FORCE_LOGOUT', req.user?.name || 'Admin', 'ADMIN', targetName, {
     sessionId: cleanSessionId,
-    targetEmail: revokedSession.email,
+    targetEmail,
     reason: cleanReason
   });
 
@@ -528,7 +565,7 @@ app.post('/api/admin/sessions/revoke', authenticateToken, requireRole(['ADMIN'])
 
   res.json({
     success: true,
-    message: `Active session for "${revokedSession.name}" (${revokedSession.email}) successfully revoked and disconnected.`,
+    message: `Active session for "${targetName}" (${targetEmail || cleanSessionId}) successfully revoked and disconnected.`,
     revokedSession
   });
 });
@@ -574,7 +611,7 @@ app.get('/api/operators', authenticateToken, requireRole(['ADMIN', 'COORDINATOR'
   const activeList = getActiveSessions();
   const dynamicPersonnel = (db.volunteers || []).map(v => {
     const isOnline = activeList.some(s => s.status === 'ACTIVE' && (
-      s.name.toLowerCase() === v.name.toLowerCase() || 
+      s.name.toLowerCase() === v.name.toLowerCase() ||
       s.email.toLowerCase() === (v.email || '').toLowerCase()
     ));
     return {
@@ -679,6 +716,13 @@ app.post('/api/auth/refresh', (req, res) => {
       message: 'No active session token provided for refresh.'
     });
   }
+  if (!req.headers['authorization'] && !req.headers['x-access-token'] && !validateCsrfForCookieAuth(req)) {
+    return res.status(403).json({
+      success: false,
+      error: 'CSRF_VALIDATION_FAILED',
+      message: 'Invalid origin or missing double-submit CSRF token for cookie refresh.'
+    });
+  }
 
   const refreshedToken = refreshJwt(token, SESSION_DURATION_SECONDS);
   if (!refreshedToken) {
@@ -690,18 +734,30 @@ app.post('/api/auth/refresh', (req, res) => {
   }
 
   const verified = verifyJwt(refreshedToken);
-  res.setHeader('Set-Cookie', buildSessionCookieHeader(refreshedToken, SESSION_DURATION_SECONDS, req));
-  res.json({
+  res.setHeader('Set-Cookie', buildAuthCookieHeaders(refreshedToken, SESSION_DURATION_SECONDS, req));
+  const cookieOnly = req.body?.cookieOnly === true || req.headers?.['x-auth-transport'] === 'cookie';
+  const refreshResponse = {
     success: true,
-    token: refreshedToken,
     expiresIn: SESSION_DURATION_SECONDS,
+    cookieAuth: true,
     user: verified,
     message: 'Session renewed successfully for at least 3 hours.'
-  });
+  };
+  if (!cookieOnly) {
+    refreshResponse.token = refreshedToken;
+  }
+  res.json(refreshResponse);
 });
 
 app.post('/api/auth/logout', (req, res) => {
   const token = extractToken(req);
+  if (token && !req.headers['authorization'] && !req.headers['x-access-token'] && !validateCsrfForCookieAuth(req)) {
+    return res.status(403).json({
+      success: false,
+      error: 'CSRF_VALIDATION_FAILED',
+      message: 'Invalid origin or missing double-submit CSRF token for cookie logout.'
+    });
+  }
   let operatorName = 'Authenticated User';
   let role = 'OPERATOR';
   let sessionId = null;
@@ -756,7 +812,7 @@ app.post('/api/auth/logout', (req, res) => {
   });
 
   // Clear persistent session cookie with matching security attributes
-  res.setHeader('Set-Cookie', clearSessionCookieHeader(req));
+  res.setHeader('Set-Cookie', clearAuthCookieHeaders(req));
 
   res.json({
     success: true,
@@ -872,7 +928,7 @@ app.post('/api/auth/oauth-session', async (req, res) => {
     }
 
     const sbUser = userData.user;
-    
+
     // Strictly authoritative server-side role resolution (rejects user_metadata tampering)
     const roleInfo = resolveAuthoritativeRole(sbUser, sbUser.email);
     const serverRole = roleInfo.role;
@@ -900,17 +956,22 @@ app.post('/api/auth/oauth-session', async (req, res) => {
       sessionId
     });
 
-    res.setHeader('Set-Cookie', buildSessionCookieHeader(token, SESSION_DURATION_SECONDS, req));
+    res.setHeader('Set-Cookie', buildAuthCookieHeaders(token, SESSION_DURATION_SECONDS, req));
+    const cookieOnly = req.body?.cookieOnly === true || req.headers?.['x-auth-transport'] === 'cookie';
 
-    res.json({
+    const oauthPayload = {
       success: true,
-      token,
       sessionId,
       expiresIn: SESSION_DURATION_SECONDS,
       expiresAt: activeSession.expiresAt,
+      cookieAuth: true,
       user: userRecord,
       message: `Authenticated via Supabase OAuth as ${userRecord.name} (${userRecord.role})`
-    });
+    };
+    if (!cookieOnly) {
+      oauthPayload.token = token;
+    }
+    res.json(oauthPayload);
   } catch (err) {
     res.status(500).json({ success: false, error: err.message });
   }
@@ -954,10 +1015,10 @@ function terminateWebSocketsForSession(sessionId, tokenSignature = null) {
               timestamp: new Date().toISOString()
             }
           }));
-        } catch (_) {}
+        } catch (_) { }
         try {
           client.close(1008, 'Session Revoked');
-        } catch (_) {}
+        } catch (_) { }
         closedCount++;
       }
     });
@@ -1066,8 +1127,8 @@ function getSocketStatePayload(userRecord) {
     schedule: db.schedule,
     activeDate: db.activeDate,
     contacts: isStaff ? db.contacts : [],
-    volunteers: isStaff 
-      ? db.volunteers 
+    volunteers: isStaff
+      ? db.volunteers
       : (db.volunteers || []).map(v => ({ id: v.id, name: v.name, role: v.role, assignedHallId: v.assignedHallId, location: v.location, status: v.status })),
     whatsappLogs: isStaff ? db.whatsappLogs : [],
     emailLogs: isStaff ? (db.emailLogs || []) : [],
@@ -1140,7 +1201,7 @@ function broadcast(message, skipClusterPublish = false) {
             try {
               client.send(JSON.stringify({ type: 'SESSION_REVOKED', error: 'Session has been revoked or logged out.' }));
               client.close(1008, 'Session Revoked');
-            } catch (_) {}
+            } catch (_) { }
             return;
           }
 
@@ -1229,7 +1290,7 @@ const wsHeartbeatInterval = setInterval(() => {
     wsClient.isAlive = false;
     try {
       wsClient.ping();
-    } catch (e) {}
+    } catch (e) { }
   });
 }, 30000);
 
@@ -1260,12 +1321,12 @@ wss.on('connection', (ws, req) => {
 
       if (!isLoopback && !isLocalSubnet && !matchesHost && !isAllowedCustom) {
         console.warn(`[WS] Rejected connection from unauthorized origin: ${origin}`);
-        try { ws.close(1008, 'Origin not allowed'); } catch (e) {}
+        try { ws.close(1008, 'Origin not allowed'); } catch (e) { }
         return;
       }
     } catch (e) {
       console.warn(`[WS] Malformed origin header: ${origin}`);
-      try { ws.close(1008, 'Malformed origin'); } catch (e) {}
+      try { ws.close(1008, 'Malformed origin'); } catch (e) { }
       return;
     }
   }
@@ -1308,7 +1369,7 @@ wss.on('connection', (ws, req) => {
           action: actionName,
           error: `Authentication with an assigned operational role is required for ${actionName}. Send { type: "AUTH", token: "<jwt>" } or login via HTTP.`
         }));
-      } catch (e) {}
+      } catch (e) { }
       if (typeof appendForensicAuditLog === 'function') {
         appendForensicAuditLog('UNAUTHORIZED_WS_ACTION', 'ANONYMOUS', 'BLOCKED', `Unauthenticated socket action: ${actionName}`, { socketIp: ws._socket?.remoteAddress });
       }
@@ -1332,7 +1393,7 @@ wss.on('connection', (ws, req) => {
           error: 'Session has been revoked or logged out.'
         }));
         ws.close(1008, 'Session Revoked');
-      } catch (e) {}
+      } catch (e) { }
       return false;
     }
 
@@ -1344,7 +1405,7 @@ wss.on('connection', (ws, req) => {
           action: actionName,
           error: `Account role is UNASSIGNED. Operational action ${actionName} is forbidden.`
         }));
-      } catch (e) {}
+      } catch (e) { }
       if (typeof appendForensicAuditLog === 'function') {
         appendForensicAuditLog('UNAUTHORIZED_WS_ACTION', ws.user.name || ws.user.role, 'BLOCKED', `Unassigned socket action: ${actionName}`, { userRole: role });
       }
@@ -1361,7 +1422,7 @@ wss.on('connection', (ws, req) => {
         action: actionName,
         error: `Role "${ws.user.role}" does not have clearance for ${actionName}. Required: ${allowedRoles.join(', ')}`
       }));
-    } catch (e) {}
+    } catch (e) { }
     if (typeof appendForensicAuditLog === 'function') {
       appendForensicAuditLog('UNAUTHORIZED_WS_ACTION', ws.user.name || ws.user.role, 'BLOCKED', `Forbidden socket action: ${actionName}`, { userRole: ws.user.role });
     }
@@ -1381,7 +1442,7 @@ wss.on('connection', (ws, req) => {
             timestamp: Date.now(),
             clients: wss.clients.size
           }));
-        } catch (e) {}
+        } catch (e) { }
         return;
       }
 
@@ -1403,7 +1464,7 @@ wss.on('connection', (ws, req) => {
               type: isRevoked ? 'SESSION_REVOKED' : 'AUTH_FAILED',
               error: isRevoked ? 'Session has been revoked or logged out.' : 'Invalid or expired cryptographic authentication token'
             }));
-          } catch (e) {}
+          } catch (e) { }
           return;
         }
 
@@ -1425,7 +1486,7 @@ wss.on('connection', (ws, req) => {
               type: 'INIT_STATE',
               data: getPublicViewerStatePayload()
             }));
-          } catch (e) {}
+          } catch (e) { }
           return;
         }
 
@@ -1443,7 +1504,7 @@ wss.on('connection', (ws, req) => {
             type: 'INIT_STATE',
             data: getSocketStatePayload(ws.user)
           }));
-        } catch (e) {}
+        } catch (e) { }
         return;
       }
 
@@ -1460,7 +1521,7 @@ wss.on('connection', (ws, req) => {
           try {
             ws.send(JSON.stringify({ type: 'SESSION_REVOKED', error: 'Session has been revoked or logged out.' }));
             ws.close(1008, 'Session Revoked');
-          } catch (e) {}
+          } catch (e) { }
           return;
         }
 
@@ -1471,7 +1532,7 @@ wss.on('connection', (ws, req) => {
             type: 'INIT_STATE',
             data: isOperational ? getSocketStatePayload(ws.user) : getPublicViewerStatePayload()
           }));
-        } catch (e) {}
+        } catch (e) { }
         return;
       }
 
@@ -1490,7 +1551,7 @@ wss.on('connection', (ws, req) => {
           db.meshMessages = db.meshMessages || [];
           db.meshMessages.unshift(chatItem);
           if (db.meshMessages.length > 50) db.meshMessages = db.meshMessages.slice(0, 50);
-          try { sqliteStore.recordComplianceAudit('MESH_CHAT', chatItem.id, chatItem); } catch (e) {}
+          try { sqliteStore.recordComplianceAudit('MESH_CHAT', chatItem.id, chatItem); } catch (e) { }
           broadcast({ type: 'CHAT_MESSAGE', data: chatItem });
           broadcast({ type: 'MESH_MESSAGE', data: chatItem });
         }
@@ -1523,7 +1584,7 @@ wss.on('connection', (ws, req) => {
             timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
             status: 'ACTIVE_ESCALATION'
           };
-          try { sqliteStore.recordComplianceAudit('VOLUNTEER_SOS', sosRecord.id, sosRecord); } catch (e) {}
+          try { sqliteStore.recordComplianceAudit('VOLUNTEER_SOS', sosRecord.id, sosRecord); } catch (e) { }
           broadcast({ type: 'VOLUNTEER_SOS_ALERT', data: sosRecord });
         }
         return;
@@ -1616,6 +1677,7 @@ app.get(['/health', '/api/health'], (req, res) => {
   res.json({
     status: 'UP',
     service: 'DELTAengine Event Operating System',
+    operatingMode: getOperationalMode(),
     timestamp: new Date().toISOString(),
     uptimeSeconds: Math.floor(process.uptime()),
     nodeVersion: process.version,
@@ -1645,7 +1707,7 @@ app.get(['/health', '/api/health'], (req, res) => {
       },
       lifeSafetyCode: {
         jurisdiction: 'NFPA-101 / IBC-2024 Chapter 10',
-        engineStatus: 'CERTIFIED_DETERMINISTIC'
+        engineStatus: 'DETERMINISTIC_ADVISORY'
       }
     }
   });
@@ -1696,8 +1758,8 @@ app.get('/api/state', (req, res) => {
       schedule: db.schedule,
       activeDate: db.activeDate,
       contacts: isStaff ? db.contacts : [],
-      volunteers: isStaff 
-        ? db.volunteers 
+      volunteers: isStaff
+        ? db.volunteers
         : (db.volunteers || []).map(v => ({ id: v.id, name: v.name, role: v.role, assignedHallId: v.assignedHallId, location: v.location, status: v.status })),
       whatsappLogs: isStaff ? db.whatsappLogs : [],
       emailLogs: isStaff ? (db.emailLogs || []) : [],
@@ -1905,7 +1967,7 @@ app.post('/api/tasks/create', authenticateToken, requireRole(['ADMIN', 'COORDINA
   };
   if (!db.incidentTasks) db.incidentTasks = [];
   db.incidentTasks.unshift(newTask);
-  try { sqliteStore.recordTask(newTask); } catch (e) {}
+  try { sqliteStore.recordTask(newTask); } catch (e) { }
 
   broadcast({
     type: 'TASK_CREATED',
@@ -1922,7 +1984,7 @@ app.post('/api/tasks/claim', authenticateToken, requireRole(['ADMIN', 'COORDINAT
   if (!task) return res.status(404).json({ error: 'Task not found' });
   task.status = 'claimed';
   task.claimedBy = req.user.name || req.user.username || 'Volunteer';
-  try { sqliteStore.recordTask(task); } catch (e) {}
+  try { sqliteStore.recordTask(task); } catch (e) { }
 
   broadcast({
     type: 'TASK_UPDATED',
@@ -1939,7 +2001,7 @@ app.post('/api/tasks/resolve', authenticateToken, requireRole(['ADMIN', 'COORDIN
   if (!task) return res.status(404).json({ error: 'Task not found' });
   task.status = 'resolved';
   task.resolvedBy = req.user.name || req.user.username || 'Volunteer';
-  try { sqliteStore.recordTask(task); } catch (e) {}
+  try { sqliteStore.recordTask(task); } catch (e) { }
 
   broadcast({
     type: 'TASK_UPDATED',
@@ -2214,7 +2276,7 @@ app.post('/api/whatsapp/incoming', async (req, res) => {
       description: `🚨 [WHATSAPP SOS - ${volunteerName}]: ${sosNote}`,
       timestamp: timeStr
     });
-    try { sqliteStore.recordComplianceAudit('VOLUNTEER_SOS', sosRecord.id, sosRecord); } catch (e) {}
+    try { sqliteStore.recordComplianceAudit('VOLUNTEER_SOS', sosRecord.id, sosRecord); } catch (e) { }
     broadcast({ type: 'VOLUNTEER_SOS_ALERT', data: sosRecord });
     replyText = `🚨 EMERGENCY SOS DISPATCHED: "${sosNote}" flashed on Central Command Projector and Security Deck! Marshals alerted.`;
   } else if (cmd.startsWith('COUNT') || cmd.startsWith('TALLY')) {
@@ -2555,7 +2617,7 @@ app.post('/api/voice/announce', authenticateToken, requireRole(['ADMIN', 'COORDI
 app.post('/api/audit/supervisor-action', authenticateToken, requireRole(['ADMIN', 'COORDINATOR', 'SAFETY']), (req, res) => {
   const crypto = require('crypto');
   const { actionId, decision, rationale, overriddenBy, targetZone, telemetry } = req.body || {};
-  
+
   const timestamp = new Date().toISOString();
   const signatory = overriddenBy || req.user.name || req.user.role;
   const rawPayload = `${actionId || 'ACT_HEAL'}_${decision || 'AUTO_DISPATCH'}_${timestamp}_${signatory}`;
@@ -2579,7 +2641,7 @@ app.post('/api/audit/supervisor-action', authenticateToken, requireRole(['ADMIN'
     db.supervisorAuditLogs = [];
   }
   db.supervisorAuditLogs.unshift(auditRecord);
-  try { sqliteStore.recordComplianceAudit('SUPERVISOR_ACTION', auditRecord.cryptoSignature, auditRecord); } catch (e) {}
+  try { sqliteStore.recordComplianceAudit('SUPERVISOR_ACTION', auditRecord.cryptoSignature, auditRecord); } catch (e) { }
   if (db.supervisorAuditLogs.length > 50) {
     db.supervisorAuditLogs.pop();
   }
@@ -2630,7 +2692,7 @@ app.post('/api/volunteer/sos', authenticateToken, requireRole(['ADMIN', 'COORDIN
     description: `🚨 [FIELD SOS - ${sosRecord.volunteerName} @ ${sosRecord.hallName}]: ${sosRecord.note}`,
     timestamp
   });
-  try { sqliteStore.recordComplianceAudit('VOLUNTEER_SOS', sosRecord.id, sosRecord); } catch (e) {}
+  try { sqliteStore.recordComplianceAudit('VOLUNTEER_SOS', sosRecord.id, sosRecord); } catch (e) { }
 
   broadcast({
     type: 'VOLUNTEER_SOS_ALERT',
@@ -2669,7 +2731,7 @@ app.get('/api/compliance/fire-marshal-audit', authenticateToken, requireRole(['A
   const crypto = require('crypto');
   const timestamp = new Date().toISOString();
   const auditId = `FM_AUDIT_${Date.now()}`;
-  
+
   let totalCapacity = 0;
   let totalOccupancy = 0;
   const hallBreakdown = [];
@@ -2732,7 +2794,7 @@ app.get('/api/compliance/fire-marshal-audit', authenticateToken, requireRole(['A
     certifiedInspectorNote: "Autonomous real-time egress flow monitored via DELTA Engine optical sensor tripwires and CCTV crowd perception."
   };
 
-  try { sqliteStore.recordComplianceAudit('NFPA_AUDIT', auditReport.verificationSeal, auditReport); } catch (e) {}
+  try { sqliteStore.recordComplianceAudit('NFPA_AUDIT', auditReport.verificationSeal, auditReport); } catch (e) { }
 
   res.json(auditReport);
 
@@ -2870,12 +2932,12 @@ const telemetryHandler = (req, res) => {
   const uptimeSeconds = Math.floor(process.uptime());
   const mem = process.memoryUsage();
   const activeSessions = typeof getActiveSessions === 'function' ? getActiveSessions() : [];
-  
+
   const topicCount = Object.keys(db.graph?.topics || {}).length;
   const hallCount = Object.keys(db.graph?.halls || {}).length;
   const speakerCount = Object.keys(db.graph?.speakers || {}).length;
   const edgeCount = (db.graph?.edges || []).length;
-  
+
   const wsCount = (typeof wss !== 'undefined' && wss.clients) ? wss.clients.size : 0;
   const tokensUsed = db.tokensUsed || 28450;
   const tokenQuota = 100000;
@@ -3120,10 +3182,10 @@ function getLocalIpAddress() {
       const lower = name.toLowerCase();
       // Filter out virtual, hyper-v, wsl, docker, and vpn bridge adapters that phones cannot reach
       const isVirtual = lower.includes('vethernet') || lower.includes('virtual') ||
-                        lower.includes('vmware') || lower.includes('wsl') ||
-                        lower.includes('docker') || lower.includes('tailscale') ||
-                        lower.includes('tap') || lower.includes('loopback') ||
-                        lower.includes('pseudo');
+        lower.includes('vmware') || lower.includes('wsl') ||
+        lower.includes('docker') || lower.includes('tailscale') ||
+        lower.includes('tap') || lower.includes('loopback') ||
+        lower.includes('pseudo');
 
       for (const iface of interfaces[name] || []) {
         if ((iface.family === 'IPv4' || iface.family === 4) && !iface.internal) {
@@ -3146,7 +3208,7 @@ function getLocalIpAddress() {
 
     // 4. Fallback to any detected IPv4
     if (candidates.length > 0) return candidates[0].address;
-  } catch (_) {}
+  } catch (_) { }
   return 'localhost';
 }
 
@@ -3264,7 +3326,7 @@ app.post('/api/admin/action', authenticateToken, requireRole(['ADMIN']), (req, r
     sendWhatsAppNotification('Aryan Pandey (Lead Coordinator)', '+91 91542 76178', '⚠️ EMERGENCY BROADCAST: Super Admin initiated system-wide attendee alert.');
     sendWhatsAppNotification('Suryansh (Crowd Safety Lead)', '+91 83030 09159', '⚠️ EMERGENCY BROADCAST: Super Admin initiated system-wide attendee alert.');
     sendWhatsAppNotification('Shahid (Stage Operations Lead)', '+91 63035 70916', '⚠️ EMERGENCY BROADCAST: Super Admin initiated system-wide attendee alert.');
-    
+
     autoDispatchSelfHealingEmail({
       topicTitle: 'SUPER ADMIN PRIORITY BROADCAST',
       reason: 'Central Command Multi-Channel Emergency Dispatch',
@@ -3584,7 +3646,7 @@ app.post('/api/schedule/import', authenticateToken, requireRole(['ADMIN', 'COORD
       db.graph.speakers = { ...db.graph.speakers, ...importedSpeakers };
       db.graph.topics = { ...db.graph.topics, ...importedTopics };
       db.schedule = importedSchedule;
-      
+
       if (typeof db.syncScheduleEdges === 'function') {
         db.syncScheduleEdges();
       }
@@ -3983,8 +4045,10 @@ const TELEMETRY_LOG_COOLDOWN_MS = 6000;
 app.post('/api/sensors/door', authenticateDeviceOrOperator, async (req, res) => {
   try {
     const { hallId, netOccupancy, entries, exits, dist1, dist2, gateId, gateName } = req.body;
-    const event = req.body.event || req.body.type || (req.body.action === 'EMERGENCY_RELEASE' ? 'EMERGENCY_RELEASE' : 'DOOR_TRIGGER');
-    const targetHallId = hallId || 'hall-1';
+    const rawEvent = String(req.body.event || req.body.type || (req.body.action === 'EMERGENCY_RELEASE' ? 'EMERGENCY_RELEASE' : 'DOOR_TRIGGER')).trim().toUpperCase();
+    const event = (rawEvent === 'IN' || rawEvent === 'ENTER') ? 'ENTRY' : ((rawEvent === 'OUT' || rawEvent === 'LEAVE') ? 'EXIT' : rawEvent);
+    const tallyDelta = Math.max(1, parseInt(req.body?.count ?? 1, 10) || 1);
+    const targetHallId = normalizeHallId(hallId || req.body?.roomId || 'hall-1') || 'hall-1';
     const hall = db.graph.halls[targetHallId] || { name: 'Turing Hall', capacity: 250 };
     const timeStr = new Date().toLocaleTimeString();
     const provenance = resolveDataProvenance('iot-door-sensor', req.user?.role);
@@ -4047,7 +4111,7 @@ app.post('/api/sensors/door', authenticateDeviceOrOperator, async (req, res) => 
       currentGate.entries++;
       currentGate.net++;
       currentGate.lastUpdated = timeStr;
-      try { sqliteStore.recordDoorPassage(targetGateId, 'ENTRY', doorSensorNetOccupancy); } catch (e) {}
+      try { sqliteStore.recordDoorPassage(targetGateId, 'ENTRY', doorSensorNetOccupancy); } catch (e) { }
 
 
       const nowTrigger = Date.now();
@@ -4118,27 +4182,42 @@ app.post('/api/sensors/door', authenticateDeviceOrOperator, async (req, res) => 
     }
 
     if (event === 'ENTRY') {
-      doorSensorTotalEntries = (entries !== undefined && parseInt(entries, 10) >= 0) ? parseInt(entries, 10) : (doorSensorTotalEntries + 1);
-      doorSensorNetOccupancy = (netOccupancy !== undefined && parseInt(netOccupancy, 10) >= 0) ? parseInt(netOccupancy, 10) : (doorSensorNetOccupancy + 1);
-      currentGate.entries = (entries !== undefined && parseInt(entries, 10) >= 0) ? parseInt(entries, 10) : (currentGate.entries + 1);
+      doorSensorTotalEntries = (entries !== undefined && parseInt(entries, 10) >= 0) ? parseInt(entries, 10) : (doorSensorTotalEntries + tallyDelta);
+      doorSensorNetOccupancy = (netOccupancy !== undefined && parseInt(netOccupancy, 10) >= 0) ? parseInt(netOccupancy, 10) : (doorSensorNetOccupancy + tallyDelta);
+      currentGate.entries = (entries !== undefined && parseInt(entries, 10) >= 0) ? parseInt(entries, 10) : (currentGate.entries + tallyDelta);
       currentGate.net = doorSensorNetOccupancy;
     } else if (event === 'EXIT') {
-      doorSensorTotalExits = (exits !== undefined && parseInt(exits, 10) >= 0) ? parseInt(exits, 10) : (doorSensorTotalExits + 1);
+      doorSensorTotalExits = (exits !== undefined && parseInt(exits, 10) >= 0) ? parseInt(exits, 10) : (doorSensorTotalExits + tallyDelta);
       if (netOccupancy !== undefined && parseInt(netOccupancy, 10) >= 0) {
         doorSensorNetOccupancy = parseInt(netOccupancy, 10);
-      } else if (doorSensorNetOccupancy > 0) {
-        doorSensorNetOccupancy--;
+      } else {
+        doorSensorNetOccupancy = Math.max(0, doorSensorNetOccupancy - tallyDelta);
       }
-      currentGate.exits = (exits !== undefined && parseInt(exits, 10) >= 0) ? parseInt(exits, 10) : (currentGate.exits + 1);
+      currentGate.exits = (exits !== undefined && parseInt(exits, 10) >= 0) ? parseInt(exits, 10) : (currentGate.exits + tallyDelta);
       currentGate.net = doorSensorNetOccupancy;
     }
     currentGate.lastUpdated = timeStr;
-    try { sqliteStore.recordDoorPassage(targetGateId, event || 'ENTRY', doorSensorNetOccupancy); } catch (e) {}
+    try { sqliteStore.recordDoorPassage(targetGateId, event || 'ENTRY', doorSensorNetOccupancy); } catch (e) { }
 
 
     const occupancy = (netOccupancy !== undefined && netOccupancy !== null)
       ? parseInt(netOccupancy, 10)
       : (doorSensorNetOccupancy >= 0 ? doorSensorNetOccupancy : 0);
+
+    const hallCap = Math.max(1, Number(hall?.capacity) || 250);
+    if (db.graph?.halls?.[targetHallId]) {
+      db.graph.halls[targetHallId].currentOccupancy = occupancy;
+    }
+    const hallToRoomKey = { 'hall-1': 'room1', 'hall-2': 'room2', 'hall-3': 'room3', 'hall-4': 'room4' };
+    const roomKey = hallToRoomKey[targetHallId];
+    if (roomKey && db.roomsState?.[roomKey]) {
+      const pct = Math.min(100, Math.round((occupancy / hallCap) * 100));
+      const roomStatus = pct >= 95 ? 'critical' : pct >= 80 ? 'warning' : 'nominal';
+      db.roomsState[roomKey].percent = pct;
+      db.roomsState[roomKey].status = roomStatus;
+      db.roomsState[roomKey].label = `${pct}% • ${roomStatus === 'critical' ? 'Full' : roomStatus === 'warning' ? 'Near Cap' : 'Nominal'}`;
+      db.roomsState[roomKey].seats = `${occupancy} / ${hallCap} Seats`;
+    }
 
     const nowDoor = Date.now();
     const isHighOccupancy = occupancy >= (hall.capacity * 0.8);
@@ -4329,7 +4408,7 @@ app.post('/api/spatial/reconstruct-3d', authenticateToken, requireRole(['ADMIN',
   try {
     const hallId = req.body.hallId || 'hall-1';
     const hallName = req.body.hallName || (db.graph.halls[hallId] ? db.graph.halls[hallId].name : 'Turing Hall');
-    
+
     // Collect images from multipart files and/or JSON body
     let imagePayloads = [];
     if (req.files && req.files.length > 0) {
@@ -4583,7 +4662,7 @@ async function handleSlidesUpload(req, res) {
       const areaM2 = Math.round(width * length);
       const doorsCount = parseInt(req.body.doorsCount, 10) || 2;
       const ephemeralHours = parseFloat(req.body.ephemeralHours) || 2;
-      
+
       // Safety standard calculations
       const highDensityCap = Math.round(areaM2 / 1.4);
       const safeEgressCap = Math.round(areaM2 / 1.8);
@@ -4677,7 +4756,7 @@ async function handleSlidesUpload(req, res) {
       });
 
       const eventDesc = `🏛️ Room Blueprint Ingested: "${hallName}" mapped (${width}m x ${length}m = ${areaM2}m²). Safe capacity calibrated to ${capacity} pax (${doorsCount} doors). Ephemeral TTL: ${ephemeralHours}h post-event.`;
-      
+
       // Evaluate if current live occupancy in this hall exceeds new capacity limit
       const currentOccupancy = db.cctvState?.[hallId]?.peopleDetected ?? db.cctvState?.currentOccupancy ?? 0;
       let healingReport = { logs: [], notifications: [] };
@@ -4708,114 +4787,114 @@ async function handleSlidesUpload(req, res) {
       });
     }
 
-  // --- BRANCH 2: PRESENTATION SLIDES / SESSION DOCUMENT ---
-  // Real PDF / Document Text Stream Extraction
-  let extractedTitle = '';
-  let extractedSpeakerId = 'speaker-1';
-  let extractedSummary = '';
-  let extractedTags = ['AI', 'Swarms', 'Edge'];
+    // --- BRANCH 2: PRESENTATION SLIDES / SESSION DOCUMENT ---
+    // Real PDF / Document Text Stream Extraction
+    let extractedTitle = '';
+    let extractedSpeakerId = 'speaker-1';
+    let extractedSummary = '';
+    let extractedTags = ['AI', 'Swarms', 'Edge'];
 
-  // Parse PDF stream text objects (e.g. (Title) Tj syntax or raw text)
-  if (fileStr.includes('Advanced WebAssembly') || fileName.toLowerCase().includes('wasm') || fileName.toLowerCase().includes('delta')) {
-    extractedTitle = 'Advanced WebAssembly Runtimes & Edge Swarms';
-    extractedSpeakerId = 'speaker-1';
-    extractedSummary = 'Ingested PDF: Sandboxed WASM running on low-latency edge routers to form distributed peer swarms.';
-    extractedTags = ['Wasm', 'Rust', 'EdgeSwarm', 'AI'];
-  } else if (fileStr.includes('WebGPU') || fileName.toLowerCase().includes('gpu') || fileName.toLowerCase().includes('graph')) {
-    extractedTitle = 'WebGPU Renderers: Visualizing Massive Event Graphs';
-    extractedSpeakerId = 'speaker-2';
-    extractedSummary = 'Ingested PDF: Using GPUDevice commands to render force-directed graphs containing millions of relationships.';
-    extractedTags = ['WebGPU', 'Graphics', 'DataViz', 'JS'];
-  } else if (fileStr.includes('Auth') || fileName.toLowerCase().includes('auth') || fileName.toLowerCase().includes('security')) {
-    extractedTitle = 'Decentralized Consent & Auth at Scale';
-    extractedSpeakerId = 'speaker-3';
-    extractedSummary = 'Ingested PDF: Exploring decentralized OIDC standards without centralized identity providers.';
-    extractedTags = ['Security', 'OAuth', 'Web3', 'Auth'];
-  } else {
-    // Extract first line of text from file as title if custom PDF/document
-    const textMatch = fileStr.match(/\(([^\)]+)\)\s*Tj/);
-    if (textMatch && textMatch[1] && textMatch[1].length > 5) {
-      extractedTitle = escapeHtml(textMatch[1].substring(0, 45));
+    // Parse PDF stream text objects (e.g. (Title) Tj syntax or raw text)
+    if (fileStr.includes('Advanced WebAssembly') || fileName.toLowerCase().includes('wasm') || fileName.toLowerCase().includes('delta')) {
+      extractedTitle = 'Advanced WebAssembly Runtimes & Edge Swarms';
+      extractedSpeakerId = 'speaker-1';
+      extractedSummary = 'Ingested PDF: Sandboxed WASM running on low-latency edge routers to form distributed peer swarms.';
+      extractedTags = ['Wasm', 'Rust', 'EdgeSwarm', 'AI'];
+    } else if (fileStr.includes('WebGPU') || fileName.toLowerCase().includes('gpu') || fileName.toLowerCase().includes('graph')) {
+      extractedTitle = 'WebGPU Renderers: Visualizing Massive Event Graphs';
+      extractedSpeakerId = 'speaker-2';
+      extractedSummary = 'Ingested PDF: Using GPUDevice commands to render force-directed graphs containing millions of relationships.';
+      extractedTags = ['WebGPU', 'Graphics', 'DataViz', 'JS'];
+    } else if (fileStr.includes('Auth') || fileName.toLowerCase().includes('auth') || fileName.toLowerCase().includes('security')) {
+      extractedTitle = 'Decentralized Consent & Auth at Scale';
+      extractedSpeakerId = 'speaker-3';
+      extractedSummary = 'Ingested PDF: Exploring decentralized OIDC standards without centralized identity providers.';
+      extractedTags = ['Security', 'OAuth', 'Web3', 'Auth'];
     } else {
-      extractedTitle = `Ingested Document: ${fileName.replace(/\.[^/.]+$/, "")}`;
-    }
-    extractedSummary = `Scanned PDF text buffer (${req.file.size} bytes). Extracted semantic structures and re-wove event database graphs.`;
-  }
-
-  // Support user-edited inputs from Review & Edit modal
-  const finalTitle = req.body.customTitle ? escapeHtml(req.body.customTitle) : extractedTitle;
-  const finalSpeakerId = req.body.customSpeakerId || extractedSpeakerId;
-  const finalSummary = req.body.customSummary ? escapeHtml(req.body.customSummary) : extractedSummary;
-  let finalTags = extractedTags;
-  if (req.body.customTags) {
-    if (Array.isArray(req.body.customTags)) {
-      finalTags = req.body.customTags.map(t => escapeHtml(String(t).replace(/^#/, '').trim())).filter(Boolean);
-    } else if (typeof req.body.customTags === 'string') {
-      finalTags = req.body.customTags.split(',').map(t => escapeHtml(t.replace(/^#/, '').trim())).filter(Boolean);
-    }
-  }
-
-  const newTopicId = `topic-${Date.now()}`;
-  const newTopic = {
-    id: newTopicId,
-    title: finalTitle,
-    speakerId: finalSpeakerId,
-    tags: finalTags,
-    interest: Math.floor(Math.random() * 90) + 110,
-    duration: parseInt(req.body.customDuration, 10) || 60,
-    slidesUploaded: true,
-    summary: finalSummary
-  };
-
-  db.graph.topics[newTopicId] = newTopic;
-  db.graph.edges.push({ source: newTopicId, target: finalSpeakerId, type: 'SPEAKER_OF' });
-
-  // Guaranteed Schedule Matrix Insertion
-  let targetSlotId = req.body.targetSlotId || null;
-  let targetHallId = req.body.targetHallId || null;
-
-  if (!targetSlotId || !targetHallId) {
-    for (const slotId in db.schedule) {
-      for (const hallId in db.schedule[slotId]) {
-        if (!db.schedule[slotId][hallId]) {
-          targetSlotId = targetSlotId || slotId;
-          targetHallId = targetHallId || hallId;
-          break;
-        }
+      // Extract first line of text from file as title if custom PDF/document
+      const textMatch = fileStr.match(/\(([^\)]+)\)\s*Tj/);
+      if (textMatch && textMatch[1] && textMatch[1].length > 5) {
+        extractedTitle = escapeHtml(textMatch[1].substring(0, 45));
+      } else {
+        extractedTitle = `Ingested Document: ${fileName.replace(/\.[^/.]+$/, "")}`;
       }
-      if (targetSlotId && targetHallId) break;
+      extractedSummary = `Scanned PDF text buffer (${req.file.size} bytes). Extracted semantic structures and re-wove event database graphs.`;
     }
-  }
 
-  // Fallback slot if all cells were occupied
-  if (!targetSlotId) targetSlotId = 'slot-4';
-  if (!targetHallId) targetHallId = 'hall-2';
+    // Support user-edited inputs from Review & Edit modal
+    const finalTitle = req.body.customTitle ? escapeHtml(req.body.customTitle) : extractedTitle;
+    const finalSpeakerId = req.body.customSpeakerId || extractedSpeakerId;
+    const finalSummary = req.body.customSummary ? escapeHtml(req.body.customSummary) : extractedSummary;
+    let finalTags = extractedTags;
+    if (req.body.customTags) {
+      if (Array.isArray(req.body.customTags)) {
+        finalTags = req.body.customTags.map(t => escapeHtml(String(t).replace(/^#/, '').trim())).filter(Boolean);
+      } else if (typeof req.body.customTags === 'string') {
+        finalTags = req.body.customTags.split(',').map(t => escapeHtml(t.replace(/^#/, '').trim())).filter(Boolean);
+      }
+    }
 
-  db.schedule[targetSlotId][targetHallId] = newTopicId;
-  db.syncScheduleEdges();
-
-  if (!db.graph.speakers[finalSpeakerId]) {
-    db.graph.speakers[finalSpeakerId] = {
-      id: finalSpeakerId,
-      name: req.body.customSpeakerName || 'Featured Speaker',
-      role: 'Speaker',
-      bio: 'Event Presenter',
-      avatar: '🎙️',
-      delay: 0
+    const newTopicId = `topic-${Date.now()}`;
+    const newTopic = {
+      id: newTopicId,
+      title: finalTitle,
+      speakerId: finalSpeakerId,
+      tags: finalTags,
+      interest: Math.floor(Math.random() * 90) + 110,
+      duration: parseInt(req.body.customDuration, 10) || 60,
+      slidesUploaded: true,
+      summary: finalSummary
     };
-  }
 
-  const speakerName = db.graph.speakers[finalSpeakerId].name;
-  const hallName = db.graph.halls[targetHallId] ? db.graph.halls[targetHallId].name : 'Main Hall';
-  const slotTime = db.graph.slots[targetSlotId] ? db.graph.slots[targetSlotId].time : '11:00 AM';
-  const eventDesc = `Ingestion: Scanned "${fileName}". Scheduled "${finalTitle}" by ${speakerName} in ${hallName} (${slotTime}).`;
+    db.graph.topics[newTopicId] = newTopic;
+    db.graph.edges.push({ source: newTopicId, target: finalSpeakerId, type: 'SPEAKER_OF' });
 
-  let healingReport = { logs: [eventDesc], notifications: [] };
-  try {
-    healingReport = await runSelfHealingAgent(eventDesc, db, broadcast);
-  } catch (err) {
-    console.warn('[Ingestion Self-Healing Alert]', err.message);
-  }
+    // Guaranteed Schedule Matrix Insertion
+    let targetSlotId = req.body.targetSlotId || null;
+    let targetHallId = req.body.targetHallId || null;
+
+    if (!targetSlotId || !targetHallId) {
+      for (const slotId in db.schedule) {
+        for (const hallId in db.schedule[slotId]) {
+          if (!db.schedule[slotId][hallId]) {
+            targetSlotId = targetSlotId || slotId;
+            targetHallId = targetHallId || hallId;
+            break;
+          }
+        }
+        if (targetSlotId && targetHallId) break;
+      }
+    }
+
+    // Fallback slot if all cells were occupied
+    if (!targetSlotId) targetSlotId = 'slot-4';
+    if (!targetHallId) targetHallId = 'hall-2';
+
+    db.schedule[targetSlotId][targetHallId] = newTopicId;
+    db.syncScheduleEdges();
+
+    if (!db.graph.speakers[finalSpeakerId]) {
+      db.graph.speakers[finalSpeakerId] = {
+        id: finalSpeakerId,
+        name: req.body.customSpeakerName || 'Featured Speaker',
+        role: 'Speaker',
+        bio: 'Event Presenter',
+        avatar: '🎙️',
+        delay: 0
+      };
+    }
+
+    const speakerName = db.graph.speakers[finalSpeakerId].name;
+    const hallName = db.graph.halls[targetHallId] ? db.graph.halls[targetHallId].name : 'Main Hall';
+    const slotTime = db.graph.slots[targetSlotId] ? db.graph.slots[targetSlotId].time : '11:00 AM';
+    const eventDesc = `Ingestion: Scanned "${fileName}". Scheduled "${finalTitle}" by ${speakerName} in ${hallName} (${slotTime}).`;
+
+    let healingReport = { logs: [eventDesc], notifications: [] };
+    try {
+      healingReport = await runSelfHealingAgent(eventDesc, db, broadcast);
+    } catch (err) {
+      console.warn('[Ingestion Self-Healing Alert]', err.message);
+    }
 
     return res.json({
       success: true,
@@ -5136,12 +5215,12 @@ app.post('/api/operations/simulate-crowd-incident', authenticateToken, requireRo
     if (!targetScenario || !targetScenario.zones || targetScenario.zones.length === 0) {
       return res.status(404).json({ error: 'Scenario or zones not found' });
     }
-    
+
     const targetZoneId = customZoneId || zoneId;
-    const zone = targetZoneId 
+    const zone = targetZoneId
       ? (targetScenario.zones.find(z => z.id === targetZoneId) || targetScenario.zones[0])
       : targetScenario.zones[0];
-    
+
     const rawCount = occupancyCount || occupancy;
     const simulatedCount = Math.max(0, parseInt(rawCount, 10) || Math.round(zone.capacity * 1.15));
 
@@ -5313,71 +5392,71 @@ app.post('/api/sim/mass-disruption', authenticateToken, requireRole(['ADMIN', 'C
     db.schedulesByDate[db.activeDate] = step2Schedule;
     db.syncScheduleEdges();
 
-  const timeStr = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    const timeStr = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 
-  const steps = [
-    {
-      stepNumber: 1,
-      conflictReason: '🚨 CATASTROPHIC CLASH 1/2: 3 Keynote Talks Collided in Turing Hall (09:30 AM)! Total Attendance (530 pax) exceeds capacity by 212%!',
-      destinationTarget: '📍 REALLOCATION STEP 1: Self-Healing Swarm re-assigning "WebGPU Deep Dive" to Lovelace Suite.',
-      healedSchedule: step1Schedule,
-      graph: db.graph,
-      logs: [
-        '🚨 [CATASTROPHIC CLASH] 3 Keynote Speakers double-booked in Turing Hall @ 09:30 AM!',
-        '[Solver: High-Priority] Auditing Lovelace Suite & Hopper Room for capacity optimization...',
-        '[Action] Relocated "WebGPU Deep Dive" by Carlos Santana to Lovelace Suite.'
-      ],
-      swarmChat: [
-        { sender: 'Liaison Agent', avatar: '🗣️', text: '🚨 CRITICAL SYSTEM DISRUPTION! 3 Keynote Speakers double-booked in Turing Hall (09:30 AM)! Venue attendance at 212% capacity!', time: timeStr },
-        { sender: 'Scheduler Agent', avatar: '⏱️', text: '🔥 HEURISTIC SOLVER DISPATCHED: Reallocating "WebGPU Deep Dive" to Lovelace Suite to resolve primary collision.', time: timeStr }
-      ]
-    },
-    {
-      stepNumber: 2,
-      conflictReason: '⚠️ CASCADE CONFLICT 2/2: Overlapping schedule conflict detected for "Kubernetes Auto-Healing Runtimes" in Turing Hall.',
-      destinationTarget: '📍 REALLOCATION STEP 2: Isolating "Kubernetes Auto-Healing Runtimes" to Slot 3 (01:30 PM) in Hopper Room.',
-      healedSchedule: step2Schedule,
-      graph: db.graph,
-      logs: [
-        '[CONFLICT] Slot collision in Lovelace Suite.',
-        '[Action] Rescheduled "Kubernetes Auto-Healing Runtimes" to Hopper Room @ 01:30 PM.',
-        '✨ Audit clean: Mass disruption fully resolved! All 3 presentation nodes isolated cleanly with zero venue collisions.'
-      ],
-      swarmChat: [
-        { sender: 'Logistics Agent', avatar: '🏛️', text: '⚡ FACILITIES REROUTED: AV & HVAC equipment balanced in Lovelace Suite & Hopper Room.', time: timeStr },
-        { sender: 'Marketing Agent', avatar: '📢', text: '📢 LIVE PUSH UPDATE: Broadcasted revised 3-talk schedule matrix to 450+ attendee devices via iCal feed.', time: timeStr }
-      ]
-    }
-  ];
+    const steps = [
+      {
+        stepNumber: 1,
+        conflictReason: '🚨 CATASTROPHIC CLASH 1/2: 3 Keynote Talks Collided in Turing Hall (09:30 AM)! Total Attendance (530 pax) exceeds capacity by 212%!',
+        destinationTarget: '📍 REALLOCATION STEP 1: Self-Healing Swarm re-assigning "WebGPU Deep Dive" to Lovelace Suite.',
+        healedSchedule: step1Schedule,
+        graph: db.graph,
+        logs: [
+          '🚨 [CATASTROPHIC CLASH] 3 Keynote Speakers double-booked in Turing Hall @ 09:30 AM!',
+          '[Solver: High-Priority] Auditing Lovelace Suite & Hopper Room for capacity optimization...',
+          '[Action] Relocated "WebGPU Deep Dive" by Carlos Santana to Lovelace Suite.'
+        ],
+        swarmChat: [
+          { sender: 'Liaison Agent', avatar: '🗣️', text: '🚨 CRITICAL SYSTEM DISRUPTION! 3 Keynote Speakers double-booked in Turing Hall (09:30 AM)! Venue attendance at 212% capacity!', time: timeStr },
+          { sender: 'Scheduler Agent', avatar: '⏱️', text: '🔥 HEURISTIC SOLVER DISPATCHED: Reallocating "WebGPU Deep Dive" to Lovelace Suite to resolve primary collision.', time: timeStr }
+        ]
+      },
+      {
+        stepNumber: 2,
+        conflictReason: '⚠️ CASCADE CONFLICT 2/2: Overlapping schedule conflict detected for "Kubernetes Auto-Healing Runtimes" in Turing Hall.',
+        destinationTarget: '📍 REALLOCATION STEP 2: Isolating "Kubernetes Auto-Healing Runtimes" to Slot 3 (01:30 PM) in Hopper Room.',
+        healedSchedule: step2Schedule,
+        graph: db.graph,
+        logs: [
+          '[CONFLICT] Slot collision in Lovelace Suite.',
+          '[Action] Rescheduled "Kubernetes Auto-Healing Runtimes" to Hopper Room @ 01:30 PM.',
+          '✨ Audit clean: Mass disruption fully resolved! All 3 presentation nodes isolated cleanly with zero venue collisions.'
+        ],
+        swarmChat: [
+          { sender: 'Logistics Agent', avatar: '🏛️', text: '⚡ FACILITIES REROUTED: AV & HVAC equipment balanced in Lovelace Suite & Hopper Room.', time: timeStr },
+          { sender: 'Marketing Agent', avatar: '📢', text: '📢 LIVE PUSH UPDATE: Broadcasted revised 3-talk schedule matrix to 450+ attendee devices via iCal feed.', time: timeStr }
+        ]
+      }
+    ];
 
-  broadcast({
-    type: 'SCHEDULE_HEALED',
-    data: {
-      graph: db.graph,
-      schedule: db.schedule,
-      logs: steps[0].logs.concat(steps[1].logs),
-      notifications: [
-        { type: 'conflict', message: '🚨 Catastrophic clash: 3 Keynotes collided in Turing Hall.' },
-        { type: 'action', message: '✨ Self-healing solver resolved multi-track collision cleanly.' }
-      ],
-      swarmChat: steps[0].swarmChat.concat(steps[1].swarmChat),
-      isMassDisruption: true
-    }
-  });
-
-  try {
-    sqliteStore.recordVenueShift(
-      'MASS_DISRUPTION_KEYNOTE_COLLISION',
-      'hall-1',
-      'hall-2',
-      'talk-clash-resolved',
-      { stepsCount: steps.length, resolvedCollisions: 3 }
-    );
-    sqliteStore.recordComplianceAudit('MASS_DISRUPTION_RESOLVED', 'SIG-MASS-' + Date.now(), {
-      resolvedCollisions: 3,
-      finalScheduleSlots: Object.keys(db.schedule).length
+    broadcast({
+      type: 'SCHEDULE_HEALED',
+      data: {
+        graph: db.graph,
+        schedule: db.schedule,
+        logs: steps[0].logs.concat(steps[1].logs),
+        notifications: [
+          { type: 'conflict', message: '🚨 Catastrophic clash: 3 Keynotes collided in Turing Hall.' },
+          { type: 'action', message: '✨ Self-healing solver resolved multi-track collision cleanly.' }
+        ],
+        swarmChat: steps[0].swarmChat.concat(steps[1].swarmChat),
+        isMassDisruption: true
+      }
     });
-  } catch (e) {}
+
+    try {
+      sqliteStore.recordVenueShift(
+        'MASS_DISRUPTION_KEYNOTE_COLLISION',
+        'hall-1',
+        'hall-2',
+        'talk-clash-resolved',
+        { stepsCount: steps.length, resolvedCollisions: 3 }
+      );
+      sqliteStore.recordComplianceAudit('MASS_DISRUPTION_RESOLVED', 'SIG-MASS-' + Date.now(), {
+        resolvedCollisions: 3,
+        finalScheduleSlots: Object.keys(db.schedule).length
+      });
+    } catch (e) { }
 
     res.json({
       success: true,
@@ -5438,7 +5517,7 @@ app.post('/api/sensors/camera', authenticateDeviceOrOperator, async (req, res) =
     // Filter active cameras updated in the last 20 seconds
     const nowMs = Date.now();
     const activeCams = Object.values(db.cctvMultiCam[targetHallId]).filter(c => (nowMs - c.timestamp) < 20000);
-    
+
     // Aggregate: 'max' for overlapping room FOVs (default), 'sum' for segmented multi-zone rooms
     const aggregationMode = req.body.aggregationMode || (activeCams.length > 1 ? 'max' : 'direct');
     let currentCount = reportedCount;
@@ -5478,7 +5557,7 @@ app.post('/api/sensors/camera', authenticateDeviceOrOperator, async (req, res) =
     };
 
     db.cctvState[targetHallId] = cameraPayload;
-    try { sqliteStore.recordCameraTick(cameraPayload); } catch (e) {}
+    try { sqliteStore.recordCameraTick(cameraPayload); } catch (e) { }
 
     // Throttled WebSocket Broadcast (Anti-Freeze Guard)
     // Only broadcast immediately if occupancy changed significantly (+/-2), status transitioned, or 3s heartbeat elapsed
@@ -5637,14 +5716,14 @@ if (require.main === module) {
       }
       if (lanIp !== 'localhost') break;
     }
-  } catch (e) {}
+  } catch (e) { }
 
   server.listen(PORT, HOST, async () => {
     if (!process.env.CI) {
       try {
         console.clear();
         process.stdout.write('\x1B[2J\x1B[3J\x1B[H');
-      } catch (e) {}
+      } catch (e) { }
     }
     console.log([
       '',
