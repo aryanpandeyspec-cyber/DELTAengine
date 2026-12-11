@@ -787,6 +787,9 @@
       const isExpired = urlParams.get('expired') === 'true';
 
       if (isOfflineLoggedOut) {
+        ['delta_auth_token', 'delta_user_role', 'delta_user_name', 'delta_session_id', 'delta_user_session', 'delta_user_email', 'delta_pending_offline_revocations']
+          .forEach(k => { try { localStorage.removeItem(k); } catch (_) {} });
+        try { sessionStorage.clear(); } catch (_) {}
         showError('⚠️ Logged Out (Offline): Local credentials and session keys have been deleted from this browser. However, because the server was unreachable, server-side cryptographic revocation could not be confirmed while offline. The server session will expire automatically on TTL.');
         return;
       }

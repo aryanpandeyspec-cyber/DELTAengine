@@ -60,6 +60,8 @@
     };
   }
 
+  let isLoggingOutProcess = false;
+
   function getAuthHeaders() {
     const csrfToken = getCookieValue('delta_csrf_token');
     return csrfToken ? { 'x-csrf-token': csrfToken } : {};
@@ -67,6 +69,7 @@
 
   async function revalidateServerSession() {
     try { localStorage.removeItem('delta_auth_token'); } catch (_) {}
+    if (isLoggingOutProcess) return;
     const isAdminPage = window.location.pathname.includes('admin');
     const isVolunteerPage = window.location.pathname.includes('volunteer');
 
@@ -75,9 +78,12 @@
         credentials: 'same-origin',
         cache: 'no-store'
       });
+      if (isLoggingOutProcess) return;
       const data = await res.json();
+      if (isLoggingOutProcess) return;
       const verifiedRoleUpper = String(data?.user?.role || '').toUpperCase();
       if (res.ok && data && data.success && data.user && verifiedRoleUpper !== 'UNASSIGNED') {
+        if (isLoggingOutProcess) return;
         currentUserRole = verifiedRoleUpper.toLowerCase();
         currentUserName = data.user.name || currentUserName;
         localStorage.setItem('delta_user_role', currentUserRole);
@@ -360,6 +366,7 @@
   });
 
   async function logoutUser() {
+    isLoggingOutProcess = true;
     const sessionId = localStorage.getItem('delta_session_id');
     let isServerRevoked = false;
     let offlineUnconfirmed = false;
