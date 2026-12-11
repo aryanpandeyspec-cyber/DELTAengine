@@ -15,6 +15,49 @@
 
   <link rel="stylesheet" href="app.css">
   <script src="components/customCursor.js"></script>
+  <script>
+    // Immediate Synchronous Client-Side Administrator Authentication Gate
+    (function enforceAdminAuthentication() {
+      var token = null;
+      try { token = localStorage.getItem('delta_auth_token'); } catch (e) {}
+      if (!token) {
+        window.location.replace('login.html?redirect=admin.html');
+        return;
+      }
+      fetch('/api/auth/me', {
+        headers: { 'Authorization': 'Bearer ' + token }
+      }).then(function (res) {
+        if (!res.ok) throw new Error('Unauthorized');
+        return res.json();
+      }).then(function (data) {
+        if (!data || !data.success || !data.user || String(data.user.role).toUpperCase() !== 'ADMIN') {
+          alert('Access Denied: Super Admin role clearance is required.');
+          window.location.replace('index.html?error=unauthorized');
+        } else {
+          var nameEl = document.getElementById('admin-user-name');
+          if (nameEl && data.user.name) nameEl.textContent = data.user.name;
+
+          // Dynamically fetch and display real active sessions count
+          fetch('/api/admin/sessions', {
+            headers: { 'Authorization': 'Bearer ' + token }
+          }).then(function(r) { return r.ok ? r.json() : null; })
+            .then(function(sData) {
+              if (sData && typeof sData.activeCount === 'number') {
+                var sessEl = document.getElementById('admin-diag-sessions');
+                if (sessEl) sessEl.textContent = sData.activeCount + ' Active Session' + (sData.activeCount === 1 ? '' : 's');
+              }
+            }).catch(function() {});
+        }
+      }).catch(function () {
+        try {
+          localStorage.removeItem('delta_auth_token');
+          localStorage.removeItem('delta_user_role');
+          localStorage.removeItem('delta_user_name');
+        } catch (e) {}
+        window.location.replace('login.html?redirect=admin.html&expired=true');
+      });
+    })();
+  </script>
 </head>
 
 <body>
@@ -35,7 +78,7 @@
       <div class="auth-user-bar">
         <div class="user-status-pill">
           <span class="user-role-badge admin" id="admin-role-badge">👑 Super Admin</span>
-          <span class="user-name-text" id="admin-user-name">Marcus Aurelius</span>
+          <span class="user-name-text" id="admin-user-name">Super Administrator</span>
         </div>
         <!-- Live Dynamic Date & Time Clock Widget -->
         <div class="live-clock-pill" id="live-clock-pill" title="Live System Date & Universal Local Time">
@@ -48,7 +91,7 @@
           <button id="btn-open-cctv" class="btn btn-sm btn-yellow"
             style="font-weight:800; border:2px solid #000; box-shadow:2px 2px 0px #000;"
             title="Open CCTV Room Density Perception HUD">📹 CCTV HUD <span class="cctv-live-dot"></span></button>
-          <div id="autopilot-toggle-pill" class="autopilot-pill active" title="Click to toggle between Tesla Autopilot (Zero-Touch Autonomous Mitigation) and Manual Co-Pilot">
+          <div id="autopilot-toggle-pill" class="autopilot-pill active" title="Toggle automated mitigation (auto-resolve schedule conflicts vs. manual review)">
             <span class="autopilot-indicator-dot pulse"></span>
             <span>⚡ AUTOPILOT: <strong class="autopilot-status-text">ENGAGED</strong></span>
           </div>
@@ -68,7 +111,7 @@
 
       <div class="header-text">
         <h1 id="main-title"><span class="title-delta">DELTA</span> <span class="title-engine">ENGINE</span></h1>
-        <p class="subtitle">Super Admin Administrative Control & System Diagnostics Portal</p>
+        <p class="subtitle">Administrator Controls & System Diagnostics</p>
       </div>
     </header>
 
@@ -117,6 +160,8 @@
           </select>
           <button id="btn-cctv-start" class="btn btn-sm btn-green" style="font-weight:800;">▶️ Start Feed</button>
           <button id="btn-cctv-stop" class="btn btn-sm btn-white" style="font-weight:800;">⏹️ Stop Feed</button>
+          <button id="btn-cctv-connect-real" class="btn btn-sm btn-yellow btn-cctv-connect-real" style="font-weight:800;" title="Connect Physical Web Camera">📷 Connect Real Camera</button>
+          <button id="btn-cctv-youtube-stream" class="btn btn-sm btn-cctv-youtube-stream" style="font-weight:800; background:#ef4444; color:#ffffff; border:2px solid #000; box-shadow:2px 2px 0px #000;" title="Play YouTube Video or Stream by URL">📺 Paste YouTube URL</button>
           <button id="btn-cctv-crowd-mode" class="btn btn-sm btn-white btn-cctv-crowd-mode" style="font-weight:800;"
             title="Toggle between Eulerian Mega-Crowd (1,000+ Kumbh/Rally) and Precision Room mode">👥 Mode: Auto</button>
           <button id="btn-cctv-tint-fix" class="btn btn-sm btn-white btn-cctv-tint-fix" style="font-weight:800;"
@@ -132,13 +177,38 @@
       <div id="cctv-hub-body" class="cctv-hub-body">
         <!-- Left: Canvas & Video Display -->
         <div class="cctv-hub-video-col">
-          <div class="cctv-canvas-frame">
-            <video id="cctv-hidden-video" playsinline autoplay muted style="position: fixed; top: -9999px; left: -9999px; width: 320px; height: 240px; opacity: 0; pointer-events: none; z-index: -1;"></video>
+          <div class="cctv-canvas-frame" style="position: relative; overflow: hidden;">
+            <video id="cctv-hidden-video" playsinline autoplay muted style="position: absolute; top: 0; left: 0; width: 1px; height: 1px; opacity: 0.001; pointer-events: none; z-index: 0;"></video>
+            
+            <!-- YouTube Player Wrap (Underneath Canvas with z-index: 1) -->
+            <div id="cctv-youtube-frame-wrap" class="cctv-youtube-frame-wrap" style="display: none; position: absolute; inset: 0; width: 100%; height: 100%; z-index: 1; background: #000;">
+              <iframe id="cctv-youtube-player" style="width: 100%; height: 100%; border: 0;" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture" allowfullscreen></iframe>
+              <div style="position: absolute; top: 8px; right: 8px; display: flex; gap: 6px; z-index: 25;">
+                <button id="btn-close-yt-stream" class="btn btn-sm btn-white font-bold" style="padding: 3px 10px; font-size: 0.75rem; border: 2px solid #000; box-shadow: 2px 2px 0px #000;" title="Close Video Stream">
+                  ✖ Stop Video
+                </button>
+              </div>
+            </div>
+
+            <!-- CCTV Vision Canvas (Overlaid on top with bounding boxes, z-index: 10) -->
             <canvas id="cctv-hud-canvas" width="640" height="480" class="cctv-canvas"></canvas>
           </div>
           <div class="cctv-hub-feed-sub">
             <span>🎯 <strong>Optical AI Engine:</strong> Real-time Head & Facial Recognition</span>
             <span id="cctv-optical-detection-tag" class="badge-mini-green">0 Persons Detected</span>
+          </div>
+
+          <!-- Direct Inline YouTube / Video URL & File Upload Bar -->
+          <div class="cctv-inline-yt-bar mt-2" style="display:flex; flex-wrap:wrap; gap:6px; align-items:center; background:#fff1f2; border:2px solid #000; border-radius:8px; padding:6px 10px; box-shadow:2px 2px 0px #000;">
+            <span style="font-weight:800; font-size:0.75rem; color:#b91c1c; white-space:nowrap;">📺 Video URL / File:</span>
+            <input type="text" class="cctv-inline-yt-input" placeholder="Paste YouTube link or MP4 URL (e.g. /TESTING_IMAGES/cam_fixx.mp4)..." style="flex:1; min-width:180px; padding:5px 8px; font-size:0.75rem; border:2px solid #000; border-radius:6px; font-family:var(--font-mono); background:#fff;">
+            <button class="btn btn-sm btn-cctv-inline-yt-play font-bold" style="background:#ef4444; color:#fff; padding:5px 12px; font-size:0.75rem; border:2px solid #000; box-shadow:2px 2px 0px #000;">▶ Play</button>
+            <label class="btn btn-sm btn-yellow font-bold" style="padding:5px 8px; font-size:0.75rem; border:2px solid #000; box-shadow:2px 2px 0px #000; cursor:pointer; margin:0;" title="Upload or Select an MP4 video file from your laptop">
+              📁 Choose MP4 File
+              <input type="file" class="cctv-video-file-input" accept="video/mp4,video/webm,video/*" style="display:none;">
+            </label>
+            <button class="btn btn-sm btn-green btn-load-sample-video font-bold" style="padding:5px 8px; font-size:0.75rem; border:2px solid #000; box-shadow:2px 2px 0px #000;" title="Instantly load bundled test video cam_fixx.mp4 with real-time face detection">🎬 Test Video</button>
+            <button class="btn btn-sm btn-white btn-cctv-youtube-stream font-bold" style="padding:5px 8px; font-size:0.75rem; border:2px solid #000;" title="Open Presets & YouTube Modal">⚡ Presets</button>
           </div>
         </div>
 
@@ -166,7 +236,7 @@
 
             <div class="cctv-headcount-sub">
               <span><span id="cctv-venue-detected-lbl" class="cctv-venue-detected-lbl">👥 Detected In Turing
-                  Hall:</span> <strong id="cctv-metric-headcount">0 / 25 Pax</strong></span>
+                  Hall:</span> <strong id="cctv-metric-headcount" class="cctv-metric-headcount">0 / 250 Pax</strong></span>
               <span id="cctv-occupancy-status-pill" class="status-pill neutral">⚪ ROOM EMPTY (0%)</span>
             </div>
           </div>
@@ -178,21 +248,21 @@
               <label for="cctv-capacity-slider"><strong id="cctv-target-venue-lbl" class="cctv-target-venue-lbl">🎯
                   Target Room Capacity (Turing Hall):</strong></label>
               <div style="display:flex; align-items:center; gap:6px;">
-                <input type="number" id="cctv-capacity-input" class="cctv-capacity-input" min="2" max="1000" value="25"
+                <input type="number" id="cctv-capacity-input" class="cctv-capacity-input" min="2" max="1000" value="250"
                   style="width:74px; padding:3px 6px; font-weight:800; border:2px solid #000; border-radius:6px; font-size:0.85rem; text-align:center; box-shadow:2px 2px 0px #000;"
                   title="Directly type target venue capacity">
-                <span id="cctv-capacity-val" class="capacity-val-badge">25 Pax</span>
+                <span id="cctv-capacity-val" class="capacity-val-badge">250 Pax</span>
               </div>
             </div>
             <input type="range" id="cctv-capacity-slider" class="cctv-capacity-slider neubrutalist-slider" min="2"
-              max="500" value="25" step="1">
+              max="500" value="250" step="1">
             <div
               style="display:flex; justify-content:space-between; font-size:0.75rem; font-weight:700; color:#555; margin-top:4px;">
               <span>Min: 2 Pax</span>
               <span style="color:#d97706;">⚠️ 80% Alert: <strong id="cctv-80-threshold-lbl"
-                  class="cctv-80-threshold-lbl">20 Pax</strong></span>
+                  class="cctv-80-threshold-lbl">200 Pax</strong></span>
               <span style="color:#dc2626;">🚨 100% Alert: <strong id="cctv-100-threshold-lbl"
-                  class="cctv-100-threshold-lbl">25 Pax</strong></span>
+                  class="cctv-100-threshold-lbl">250 Pax</strong></span>
               <span id="cctv-max-capacity-lbl" class="cctv-max-capacity-lbl">Max: 500 Pax</span>
             </div>
           </div>
@@ -232,12 +302,129 @@
     <div class="admin-hero-card mb-6">
       <div class="admin-hero-badge">
         <span>👑 SUPER ADMIN COMMAND CENTER</span>
-        <span class="admin-clearance-badge">CLEARANCE LEVEL 5 (UNRESTRICTED)</span>
+        <span class="admin-clearance-badge">ADMINISTRATOR ACCESS (UNRESTRICTED)</span>
       </div>
       <h2 class="admin-hero-title">DELTA ENGINE Infrastructure Control System</h2>
-      <p class="admin-hero-sub">Global Swarm Overrides, Backend Diagnostics, LLM Circuit Breakers & Automated WhatsApp
-        Alerts</p>
+      <p class="admin-hero-sub">System overrides, backend diagnostics, circuit breakers, and coordinator alerts.</p>
     </div>
+
+    <!-- METRICS PANEL (High-Density Live Event & Perception Telemetry Strip) -->
+    <section class="metrics-row mb-6">
+      <!-- Integrity Widget (checkmark window) -->
+      <div class="metric-card widget-integrity">
+        <div class="widget-header">
+          <span class="dot red"></span>
+          <span class="dot yellow"></span>
+          <span class="dot green"></span>
+          <span class="widget-title">Agent System Health</span>
+        </div>
+        <div class="widget-body">
+          <div class="integrity-content">
+            <svg class="check-illustration" viewBox="0 0 60 60" width="34" height="34">
+              <rect width="60" height="60" rx="12" fill="#c2e7ff" stroke="#000" stroke-width="3" />
+              <path d="M15 30 L25 40 L45 18" fill="none" stroke="#4285f4" stroke-width="6" stroke-linecap="round"
+                stroke-linejoin="round" />
+            </svg>
+            <div class="integrity-text">
+              <span id="agent-health-status" class="status-indicator online">ONLINE</span>
+              <p id="agent-health-desc">Self-Healing Agent Active</p>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Speakers Widget (three circles pill) -->
+      <div class="metric-card widget-speakers">
+        <div class="widget-header">
+          <span class="widget-title">Speaker Status Registry</span>
+        </div>
+        <div class="widget-body">
+          <div class="speakers-content">
+            <div class="pill-illustration" id="speaker-pills-container">
+              <span class="circle-speaker blue">A.S</span>
+              <span class="circle-speaker green">V.V</span>
+              <span class="circle-speaker yellow">P.N</span>
+            </div>
+            <div class="speakers-info">
+              <h3 id="active-speakers-count">5 Active Speakers</h3>
+              <p id="system-delays-count">0 Delays Registered</p>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Venue Flow & Safety Index (Data Abstraction & Fire Marshal Compliance) -->
+      <div class="metric-card widget-safety-index">
+        <div class="widget-header" style="display:flex; justify-content:space-between; align-items:center;">
+          <div style="display:flex; align-items:center; gap:6px;">
+            <span class="dot green"></span>
+            <span class="widget-title">Venue Flow & Life-Safety</span>
+          </div>
+          <span id="fire-marshal-compliance-badge" class="badge-mini-green" style="font-size:0.65rem; font-weight:800; font-family:var(--font-mono);">
+            NFPA-101 CERTIFIED
+          </span>
+        </div>
+        <div class="widget-body" style="padding:10px 14px; display:flex; flex-direction:column; justify-content:space-between;">
+          <div class="safety-rating-box">
+            <div class="safety-badge-large" id="fire-marshal-letter-grade">A+</div>
+            <div class="safety-details">
+              <span class="safety-title" id="fire-marshal-status-text">NOMINAL FLOW (98.4%)</span>
+              <span class="safety-sub" id="fire-marshal-sub-text">All Emergency Egress Portals Clear</span>
+              <span style="font-size:0.72rem; font-family:var(--font-mono); color:#2563eb; font-weight:700;" id="fire-marshal-density-rate">Density: 1.8 m²/pax • Flow: 840 pax/min</span>
+            </div>
+          </div>
+          <button id="btn-download-fire-marshal-audit" class="btn btn-sm btn-green"
+            style="margin-top:8px; width:100%; font-weight:900; font-family:var(--font-mono); font-size:0.75rem; border:2px solid #000; box-shadow:2px 2px 0px #000; display:flex; align-items:center; justify-content:center; gap:6px; cursor:pointer;"
+            title="Inspect and download cryptographically sealed NFPA-101 / IBC-2024 Fire Marshal Egress Audit">
+            🛡️ FIRE MARSHAL AUDIT (NFPA-101) ↗
+          </button>
+        </div>
+      </div>
+
+      <!-- Real-Time Ingress & Sensor Tripwire (High-Utility Actionable KPI) -->
+      <div class="metric-card widget-ingress-kpi">
+        <div class="widget-header">
+          <span class="dot yellow"></span>
+          <span class="widget-title">Live Ingress & Sensor Pulse</span>
+        </div>
+        <div class="widget-body widget-ingress-body">
+          <div class="ingress-kpi-top">
+            <div class="ingress-kpi-headline">
+              <span class="ingress-kpi-label">OPTICAL SENSOR COUNT:</span>
+              <div class="ingress-kpi-val">
+                <strong id="cctv-metric-headcount-kpi" class="cctv-metric-headcount">0 / 250 Pax</strong> <span class="ingress-kpi-status-tag">(NOMINAL)</span>
+              </div>
+            </div>
+            <button id="btn-cctv-trigger-sensor-kpi" class="btn btn-sm btn-yellow btn-cctv-trigger-sensor"
+              style="font-weight:800; font-size:0.75rem; border:2px solid #000; box-shadow:2px 2px 0px #000; padding:4px 8px;"
+              title="Hardware optical beam pulse (+1 Entry)">⚡ Tripwire (+1)</button>
+          </div>
+          <div class="ingress-kpi-subbar">
+            <span class="ingress-kpi-sublabel">MANUAL COUNT:</span>
+            <div class="segmented-stepper ingress-stepper">
+              <button id="btn-cctv-sub-pax-kpi" class="stepper-btn btn-cctv-sub-pax" title="Decrease Headcount (-1)">－</button>
+              <div class="stepper-display">
+                <input type="number" class="cctv-manual-pax-input" min="0" max="1000"
+                  value="0" title="Directly set attendee headcount manually">
+                <span style="font-size:0.7rem; color:#555;">Pax</span>
+              </div>
+              <button id="btn-cctv-add-pax-kpi" class="stepper-btn btn-cctv-add-pax" title="Increase Headcount (+1)">＋</button>
+            </div>
+          </div>
+          <div class="ingress-kpi-actions">
+            <button id="btn-cctv-trigger-80-kpi" class="btn btn-sm btn-yellow btn-cctv-trigger-80"
+              style="flex:1; font-weight:800; font-size:0.68rem; border:1.5px solid #000; box-shadow:1.5px 1.5px 0px #000; padding:3px 4px;"
+              title="Trigger 80% Occupancy Warning">⚠️ 80% Alert</button>
+            <button id="btn-cctv-trigger-full-kpi" class="btn btn-sm btn-red btn-cctv-trigger-full"
+              style="flex:1; font-weight:800; font-size:0.68rem; border:1.5px solid #000; box-shadow:1.5px 1.5px 0px #000; padding:3px 4px;"
+              title="Trigger 100% Critical Capacity Breach">🚨 100% Alert</button>
+            <a href="#admin-section-swarm-lab" class="btn btn-sm btn-purple" id="btn-open-scenario-hub"
+              style="font-weight:800; font-size:0.68rem; border:1.5px solid #000; box-shadow:1.5px 1.5px 0px #000; padding:3px 6px; text-decoration:none;"
+              title="Jump to Swarm & Resilience Lab">⚡ Lab ↗</a>
+          </div>
+        </div>
+      </div>
+    </section>
 
     <!-- SECTION 0: FEATURED LIVE / UPCOMING EVENT & ASSIGNED VOLUNTEERS MONITOR -->
     <div class="dash-card admin-card mb-6">
@@ -334,7 +521,7 @@
           <div>
             <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
               <span style="font-family:var(--font-mono); font-size:0.82rem; font-weight:800;">🙋‍♂️ ASSIGNED VOLUNTEERS
-                & CREW (4)</span>
+                & CREW (<span id="featured-volunteers-count-header">3</span>)</span>
               <span class="card-badge green">ALL ON DUTY</span>
             </div>
 
@@ -353,29 +540,41 @@
       <div class="dash-card admin-card">
         <div class="card-header">
           <span class="card-title">🖥️ Backend Infrastructure & Diagnostics</span>
-          <span class="card-badge green">ALL SYSTEMS GO</span>
+          <span id="admin-system-health-badge" class="card-badge green">ALL SYSTEMS GO</span>
         </div>
         <div class="card-body">
           <div class="admin-diag-grid">
             <div class="diag-item">
               <span class="diag-label">Graph DB (Neo4j / Engine):</span>
-              <span class="diag-val success">🟢 1ms (Healthy)</span>
+              <span id="admin-diag-graph-db" class="diag-val success">🟢 1ms (Healthy)</span>
             </div>
             <div class="diag-item">
               <span class="diag-label">WebSocket Dispatcher:</span>
-              <span class="diag-val success">🟢 Active (WS Port 3000)</span>
+              <span id="admin-diag-ws-status" class="diag-val success">🟢 Active (WS Port 3000)</span>
             </div>
             <div class="diag-item">
               <span class="diag-label">Groq LLM API Gateway:</span>
-              <span class="diag-val success">🟢 Llama-3 70B (38ms)</span>
+              <span id="admin-diag-llm-gateway" class="diag-val success">🟢 Llama-3 70B (38ms)</span>
             </div>
             <div class="diag-item">
               <span class="diag-label">Supabase Sync Engine:</span>
-              <span class="diag-val success">🟢 Connected</span>
+              <span id="admin-diag-supabase-status" class="diag-val success">🟢 Connected</span>
+            </div>
+            <div class="diag-item">
+              <span class="diag-label">Cluster Pub/Sub Broker:</span>
+              <span id="admin-diag-cluster-broker" class="diag-val success">🟢 Standalone Mesh (Cluster Ready)</span>
+            </div>
+            <div class="diag-item">
+              <span class="diag-label">Edge CCTV Gateways:</span>
+              <span id="admin-diag-edge-streams" class="diag-val success">4 Active Streams (<100ms)</span>
             </div>
             <div class="diag-item">
               <span class="diag-label">System Uptime:</span>
               <span id="admin-system-uptime" class="diag-val">99.98% (Online)</span>
+            </div>
+            <div class="diag-item">
+              <span class="diag-label">Active Operator Sessions:</span>
+              <span id="admin-diag-sessions" class="diag-val success">1 Active Session</span>
             </div>
           </div>
         </div>
@@ -429,7 +628,7 @@
     <div class="dash-card admin-card mb-6">
       <div class="card-header">
         <span class="card-title">⚡ ACTIVE CLOUD AI & MESSAGING INFRASTRUCTURE</span>
-        <span class="card-badge green">4 CLOUD ENGINES INTEGRATED</span>
+        <span class="card-badge green" id="admin-integrations-count-badge">5 CLOUD ENGINES CONNECTED</span>
       </div>
       <div class="card-body">
         <div class="integrations-summary-bar">
@@ -439,15 +638,15 @@
             <div>
               <div class="integration-header">
                 <span class="integration-title">⚡ Supabase Cloud</span>
-                <span class="integration-status-pill active">POSTGRESQL</span>
+                <span class="integration-status-pill active" id="admin-status-pill-supabase">POSTGRESQL</span>
               </div>
               <div class="integration-meta">
                 <strong>Project:</strong> <code>frlrazzskbzmtlqrswjl</code><br>
                 <strong>Engine:</strong> PostgreSQL + Auth SDK<br>
-                <strong>Status:</strong> Cloud Hydration Armed
+                <strong>Status:</strong> <span id="admin-status-text-supabase">Connected & Synced</span>
               </div>
             </div>
-            <div class="badge-mini-green w-full" style="display:flex; align-items:center; justify-content:center; gap:6px; padding:6px 10px; font-weight:800; font-size:0.75rem; border-radius:6px; background:#ecfdf5; color:#065f46; border:1px solid #a7f3d0;">
+            <div class="badge-mini-green w-full" id="admin-badge-supabase" style="display:flex; align-items:center; justify-content:center; gap:6px; padding:6px 10px; font-weight:800; font-size:0.75rem; border-radius:6px; background:#ecfdf5; color:#065f46; border:1px solid #a7f3d0;">
               <span class="pulse-dot" style="display:inline-block; width:8px; height:8px; border-radius:50%; background:#10b981;"></span>
               ☁️ POSTGRESQL CONNECTED
             </div>
@@ -456,12 +655,12 @@
             <div>
               <div class="integration-header">
                 <span class="integration-title">📧 Resend Cloud</span>
-                <span class="integration-status-pill active">LIVE DKIM</span>
+                <span class="integration-status-pill active" id="admin-status-pill-resend">LIVE DKIM</span>
               </div>
               <div class="integration-meta">
-                <strong>Provider:</strong> Resend API<br>
+                <strong>Provider:</strong> Resend API (DKIM/SPF)<br>
                 <strong>Sender:</strong> <code>onboarding@resend.dev</code><br>
-                <strong>Verified Admin:</strong> <code>aryan.pandey777hyd@gmail.com</code>
+                <strong>Verified Recipient:</strong> <code id="admin-resend-verified-email">aryan.pandey777hyd@gmail.com</code>
               </div>
             </div>
             <button id="btn-admin-test-resend" class="btn btn-sm btn-blue w-full" style="font-weight:800; font-size:0.75rem;">
@@ -474,7 +673,7 @@
             <div>
               <div class="integration-header">
                 <span class="integration-title">🎙️ ElevenLabs Voice</span>
-                <span class="integration-status-pill active">FLASH v2.5</span>
+                <span class="integration-status-pill active" id="admin-status-pill-eleven">FLASH v2.5</span>
               </div>
               <div class="integration-meta">
                 <strong>Model:</strong> <code>eleven_flash_v2_5</code><br>
@@ -492,18 +691,17 @@
             <div>
               <div class="integration-header">
                 <span class="integration-title">🧠 Google Gemini</span>
-                <span class="integration-status-pill active">3.5 / 3.8 FLASH</span>
+                <span class="integration-status-pill active" id="admin-status-pill-gemini">3.5 / 3.8 FLASH</span>
               </div>
               <div class="integration-meta">
-                <strong>Autonomous Mode:</strong> Tesla-Style Continuous Guard<br>
-                <strong>Trigger:</strong> Auto-Fires at 80%+ Capacity / Surge<br>
-                <strong>Action:</strong> Autonomous Occlusion & Reallocation
+                <strong>Monitoring Mode:</strong> Continuous Active Perception<br>
+                <strong>Trigger:</strong> Activates at 80%+ Capacity or Surge<br>
+                <strong>Action:</strong> Vision Occlusion & Flow Analysis
               </div>
             </div>
-            <div class="badge-mini-green w-full" style="display:flex; align-items:center; justify-content:center; gap:6px; padding:6px 10px; font-weight:800; font-size:0.75rem; border-radius:6px; background:#ecfdf5; color:#065f46; border:1px solid #a7f3d0;">
-              <span class="pulse-dot" style="display:inline-block; width:8px; height:8px; border-radius:50%; background:#10b981;"></span>
-              🤖 AUTONOMOUS PERCEPTION ACTIVE
-            </div>
+            <button id="btn-admin-test-gemini" class="btn btn-sm btn-purple w-full" style="font-weight:800; font-size:0.75rem;">
+              🤖 Run Gemini Safety Audit
+            </button>
           </div>
 
           <!-- TWILIO WHATSAPP -->
@@ -511,15 +709,15 @@
             <div>
               <div class="integration-header">
                 <span class="integration-title">💬 Twilio Messaging</span>
-                <span class="integration-status-pill ready">CLICK-TO-CHAT</span>
+                <span class="integration-status-pill active" id="admin-status-pill-twilio">LIVE ACTIVE</span>
               </div>
               <div class="integration-meta">
-                <strong>API Status:</strong> Ready for SID/Token<br>
-                <strong>Mode:</strong> Direct WhatsApp Intent<br>
+                <strong>API Status:</strong> <span id="admin-twilio-status-text">Active Twilio API (+91)</span><br>
+                <strong>Mode:</strong> Multi-Channel WhatsApp Dispatch<br>
                 <strong>Active Lines:</strong> 3 Coordinators (+91)
               </div>
             </div>
-            <button id="btn-admin-test-twilio" class="btn btn-sm btn-white w-full" style="font-weight:800; font-size:0.75rem;">
+            <button id="btn-admin-test-twilio" class="btn btn-sm btn-green w-full" style="font-weight:800; font-size:0.75rem;">
               💬 Test WhatsApp Alert
             </button>
           </div>
@@ -531,17 +729,17 @@
           <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px; flex-wrap:wrap; gap:8px;">
             <div style="display:flex; align-items:center; gap:8px;">
               <span style="font-size:1.1rem;">🤖</span>
-              <strong style="font-size:0.9rem; color:#0f172a;">Autonomous Vision & Occlusion Guard (Tesla FSD Mode)</strong>
-              <span id="gemini-audit-model-badge" style="font-size:0.72rem; background:#ecfdf5; color:#065f46; font-weight:800; padding:2px 8px; border-radius:4px; border:1px solid #a7f3d0;">Gemini 3.5 Flash • Zero-Click</span>
+              <strong style="font-size:0.9rem; color:#0f172a;">Autonomous Vision & Occlusion Detection</strong>
+              <span id="gemini-audit-model-badge" style="font-size:0.72rem; background:#ecfdf5; color:#065f46; font-weight:800; padding:2px 8px; border-radius:4px; border:1px solid #a7f3d0;">Gemini 3.5 Flash • Automated</span>
             </div>
             <div id="gemini-audit-rating-box">
               <span class="gemini-rating-badge rating-nominal" style="font-size:0.7rem; font-weight:800; padding:2px 8px; border-radius:4px;">
-                AUTONOMOUS SELF-HEALING ARMED
+                AUTOMATED MONITORING ACTIVE
               </span>
             </div>
           </div>
           <div style="font-size:0.82rem; color:#475569; margin-bottom:8px;" id="gemini-audit-summary">
-            Continuous on-device WebGL perception running at 30 FPS. Auto-triggers Gemini multimodal vision reasoning when capacity reaches 80% to resolve pillar occlusions and crowd bottlenecks with zero human intervention.
+            Continuous camera perception running at 30 FPS. Analyzes room imagery when capacity reaches 80% to detect doorway bottlenecks and hidden crowd clusters.
           </div>
           <div style="display:grid; grid-template-columns: 1fr 1fr; gap:8px;">
             <div style="background:#ffffff; border:1px solid #e2e8f0; border-radius:6px; padding:8px; font-size:0.78rem;">
@@ -566,8 +764,7 @@
         </div>
         <div class="card-body">
           <div id="admin-whatsapp-log-container" class="admin-audit-box">
-            <div class="admin-audit-line info">[02:54:10 AM] 💬 WhatsApp AI Liaison dispatched alert to Suryansh
-              (+1-555-234-8901): "⚠️ System Initialization Complete. Ready for event coordination."</div>
+            <div class="admin-audit-line info">💬 WhatsApp AI Liaison active. Monitoring live incident triggers & volunteer dispatches...</div>
           </div>
         </div>
       </div>
@@ -580,8 +777,7 @@
         </div>
         <div class="card-body">
           <div id="admin-email-log-container" class="admin-audit-box">
-            <div class="admin-audit-line info">[02:54:10 AM] 📧 [Supabase AI Mailer] Dispatched official DKIM-signed
-              notice to 4 personnel: "[DELTA ENGINE] System Initialization Complete."</div>
+            <div class="admin-audit-line info">📧 Supabase AI Mailer active. Official DKIM-signed dispatch audit stream nominal...</div>
           </div>
         </div>
       </div>
@@ -617,7 +813,7 @@
             <button id="btn-admin-purge-locks" class="btn btn-white btn-sm">🔓 Clear Locks</button>
           </div>
           <div id="admin-audit-log-container" class="admin-audit-box mt-2" style="height: 100px;">
-            <div class="admin-audit-line info">[02:50:12 AM] Super Admin "Marcus Aurelius" authenticated.</div>
+            <div class="admin-audit-line info">[02:50:12 AM] Super Administrator authenticated with cryptographic session.</div>
           </div>
         </div>
       </div>
@@ -713,8 +909,31 @@
             </div>
           </div>
 
-          <div class="cctv-canvas-frame">
+          <div class="cctv-canvas-frame" style="position: relative; overflow: hidden;">
+            <!-- YouTube Player Wrap (Underneath Canvas with z-index: 1) -->
+            <div id="modal-cctv-youtube-frame-wrap" class="cctv-youtube-frame-wrap" style="display: none; position: absolute; inset: 0; width: 100%; height: 100%; z-index: 1; background: #000;">
+              <iframe id="modal-cctv-youtube-player" style="width: 100%; height: 100%; border: 0;" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture" allowfullscreen></iframe>
+              <div style="position: absolute; top: 8px; right: 8px; display: flex; gap: 6px; z-index: 25;">
+                <button id="btn-modal-close-yt-stream" class="btn btn-sm btn-white font-bold" style="padding: 3px 10px; font-size: 0.75rem; border: 2px solid #000; box-shadow: 2px 2px 0px #000;">
+                  ✖ Stop Video
+                </button>
+              </div>
+            </div>
+            <!-- CCTV Vision Canvas (Overlaid on top with bounding boxes, z-index: 10) -->
             <canvas id="modal-cctv-hud-canvas" width="640" height="480" class="cctv-canvas"></canvas>
+          </div>
+
+          <!-- Direct Inline YouTube / Video URL & File Upload Bar inside Modal -->
+          <div class="cctv-inline-yt-bar mt-2 mb-2" style="display:flex; flex-wrap:wrap; gap:6px; align-items:center; background:#fff1f2; border:2px solid #000; border-radius:8px; padding:6px 10px; box-shadow:2px 2px 0px #000;">
+            <span style="font-weight:800; font-size:0.75rem; color:#b91c1c; white-space:nowrap;">📺 Video URL / File:</span>
+            <input type="text" class="cctv-inline-yt-input" placeholder="Paste YouTube link or MP4 URL (e.g. /TESTING_IMAGES/cam_fixx.mp4)..." style="flex:1; min-width:180px; padding:5px 8px; font-size:0.75rem; border:2px solid #000; border-radius:6px; font-family:var(--font-mono); background:#fff;">
+            <button class="btn btn-sm btn-cctv-inline-yt-play font-bold" style="background:#ef4444; color:#fff; padding:5px 12px; font-size:0.75rem; border:2px solid #000; box-shadow:2px 2px 0px #000;">▶ Play</button>
+            <label class="btn btn-sm btn-yellow font-bold" style="padding:5px 8px; font-size:0.75rem; border:2px solid #000; box-shadow:2px 2px 0px #000; cursor:pointer; margin:0;" title="Upload or Select an MP4 video file from your laptop">
+              📁 Choose MP4 File
+              <input type="file" class="cctv-video-file-input" accept="video/mp4,video/webm,video/*" style="display:none;">
+            </label>
+            <button class="btn btn-sm btn-green btn-load-sample-video font-bold" style="padding:5px 8px; font-size:0.75rem; border:2px solid #000; box-shadow:2px 2px 0px #000;" title="Instantly load bundled test video cam_fixx.mp4 with real-time face detection">🎬 Test Video</button>
+            <button class="btn btn-sm btn-white btn-cctv-youtube-stream font-bold" style="padding:5px 8px; font-size:0.75rem; border:2px solid #000;" title="Open Presets & YouTube Modal">⚡ Presets</button>
           </div>
 
           <div class="cctv-camera-action-bar">
@@ -722,6 +941,8 @@
               Start Camera</button>
             <button id="btn-modal-cctv-stop" class="btn btn-sm btn-white btn-cctv-stop" style="font-weight:800;">⏹️ Stop
               Camera</button>
+            <button id="btn-modal-cctv-connect-real" class="btn btn-sm btn-yellow btn-cctv-connect-real" style="font-weight:800;" title="Connect Physical Web Camera">📷 Connect Real Camera</button>
+            <button id="btn-modal-cctv-youtube-stream" class="btn btn-sm btn-cctv-youtube-stream" style="font-weight:800; background:#ef4444; color:#ffffff; border:2px solid #000; box-shadow:2px 2px 0px #000;" title="Play YouTube Video by URL">📺 Paste YouTube URL</button>
             <span class="cctv-device-sub">Live CCTV & Optical AI Perception Feed</span>
           </div>
         </div>
@@ -750,7 +971,7 @@
 
             <div class="cctv-headcount-sub">
               <span><span class="cctv-venue-detected-lbl">👥 Detected In Turing Hall:</span> <strong
-                  id="cctv-metric-headcount">0 / 25 Pax</strong></span>
+                  id="modal-cctv-metric-headcount" class="cctv-metric-headcount">0 / 250 Pax</strong></span>
               <span id="cctv-occupancy-status-pill" class="status-pill neutral">⚪ ROOM EMPTY (0%)</span>
             </div>
           </div>
@@ -762,18 +983,18 @@
               <label for="cctv-capacity-slider"><strong class="cctv-target-venue-lbl">🎯 Target Room Capacity (Turing
                   Hall):</strong></label>
               <div style="display:flex; align-items:center; gap:6px;">
-                <input type="number" class="cctv-capacity-input" min="2" max="1000" value="25"
+                <input type="number" class="cctv-capacity-input" min="2" max="1000" value="250"
                   style="width:74px; padding:3px 6px; font-weight:800; border:2px solid #000; border-radius:6px; font-size:0.85rem; text-align:center; box-shadow:2px 2px 0px #000;"
                   title="Directly type target venue capacity">
-                <span class="capacity-val-badge">25 Pax</span>
+                <span class="capacity-val-badge">250 Pax</span>
               </div>
             </div>
-            <input type="range" class="cctv-capacity-slider neubrutalist-slider" min="2" max="500" value="25" step="1">
+            <input type="range" class="cctv-capacity-slider neubrutalist-slider" min="2" max="500" value="250" step="1">
             <div
               style="display:flex; justify-content:space-between; font-size:0.75rem; font-weight:700; color:#555; margin-top:4px;">
               <span>Min: 2 Pax</span>
-              <span style="color:#d97706;">⚠️ 80% Alert: <strong class="cctv-80-threshold-lbl">20 Pax</strong></span>
-              <span style="color:#dc2626;">🚨 100% Alert: <strong class="cctv-100-threshold-lbl">25 Pax</strong></span>
+              <span style="color:#d97706;">⚠️ 80% Alert: <strong class="cctv-80-threshold-lbl">200 Pax</strong></span>
+              <span style="color:#dc2626;">🚨 100% Alert: <strong class="cctv-100-threshold-lbl">250 Pax</strong></span>
               <span class="cctv-max-capacity-lbl">Max: 500 Pax</span>
             </div>
             <span class="capacity-hint">💡 Operational Guidance: Set target room capacity to calibrate automated 80% & 100% safety threshold alerts in real time.</span>
@@ -865,7 +1086,7 @@
             <div style="margin-top:10px; display:flex; flex-direction:column; gap:6px;">
               <button class="btn btn-sm btn-green w-full btn-dispatch-send-all"
                 style="font-weight:900; font-size:0.8rem; border:2px solid #000; box-shadow:3px 3px 0px #000; display:flex; align-items:center; justify-content:center; gap:6px; padding:6px 10px;">
-                <span>📢 SEND ALL (ONE-CLICK DISPATCH)</span>
+                <span>📢 SEND TO ALL COORDINATORS</span>
               </button>
               <div style="display:flex; gap:6px;">
                 <button class="btn btn-sm btn-white btn-open-speaker-directory"
@@ -926,6 +1147,232 @@
           <button type="submit" class="btn btn-sm btn-green" style="font-weight:800; padding:6px 14px;">💾 Save Volunteer</button>
         </div>
       </form>
+    </div>
+  </div>
+
+  <!-- YOUTUBE & ONLINE VIDEO STREAM PLAYER MODAL -->
+  <div id="modal-youtube-stream" class="modal-backdrop hidden" style="z-index: 100030;">
+    <div class="modal-card" style="max-width: 640px; width: 95%;">
+      <div class="modal-header">
+        <div class="modal-title-group">
+          <span class="dot red"></span>
+          <span class="dot yellow"></span>
+          <span class="dot green"></span>
+          <h2 class="modal-title">📺 LOAD YOUTUBE / VIDEO URL</h2>
+        </div>
+        <button id="btn-close-youtube-modal" class="btn-close-modal" aria-label="Close Modal">&times;</button>
+      </div>
+      <div class="modal-body" style="padding: 20px;">
+        <div style="background: #eff6ff; border: 2px solid #3b82f6; border-radius: 8px; padding: 10px 14px; margin-bottom: 16px;">
+          <strong style="color: #1e40af; font-size: 0.85rem;">🎬 Test DELTA Engine with Live Video:</strong>
+          <div style="font-size: 0.75rem; color: #1e3a8a; margin-top: 2px;">
+            Paste any YouTube video link or direct MP4 URL to stream video directly into the CCTV Perception Hub. You can monitor the crowd, trigger alerts, and test audio announcements alongside the video.
+          </div>
+        </div>
+
+        <label style="display: block; font-weight: 800; font-size: 0.8rem; margin-bottom: 6px; color: #0f172a;">
+          YouTube / Video Stream URL:
+        </label>
+        <div style="display: flex; gap: 8px; margin-bottom: 14px;">
+          <input id="input-youtube-url" type="text" placeholder="https://www.youtube.com/watch?v=... or https://youtu.be/..."
+            style="flex: 1; padding: 10px 12px; border: 2px solid #000; border-radius: 8px; font-family: var(--font-mono); font-size: 0.85rem; box-shadow: 2px 2px 0px #000;">
+          <button id="btn-submit-youtube-url" class="btn btn-green font-bold" style="border: 2px solid #000; box-shadow: 3px 3px 0px #000; padding: 0 16px;">
+            ▶️ Play Feed
+          </button>
+        </div>
+
+        <!-- Real-Time Face Detection MP4 & File Option -->
+        <div style="background: #f0fdf4; border: 2px solid #22c55e; border-radius: 8px; padding: 12px 14px; margin-bottom: 16px;">
+          <div style="display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px; margin-bottom: 6px;">
+            <strong style="color: #15803d; font-size: 0.85rem;">🤖 Full Face Detection & Vision AI on Video:</strong>
+            <span class="badge-mini-green" style="font-size: 0.7rem;">Pico.js + COCO-SSD</span>
+          </div>
+          <div style="font-size: 0.75rem; color: #166534; margin-bottom: 10px;">
+            Direct MP4 videos and local video files feed raw frame buffers directly to the vision AI engine for instant facial detection bounding boxes, optical flow headcount, and automated self-healing alerts!
+          </div>
+          <div style="display: flex; flex-wrap: wrap; gap: 8px; align-items: center;">
+            <button class="btn btn-sm btn-green btn-load-sample-video font-bold" style="border: 2px solid #000; box-shadow: 2px 2px 0px #000; padding: 6px 12px;">
+              🎬 Load Bundled Test Video (cam_fixx.mp4)
+            </button>
+            <label class="btn btn-sm btn-yellow font-bold" style="border: 2px solid #000; box-shadow: 2px 2px 0px #000; cursor: pointer; margin: 0; padding: 6px 12px;">
+              📁 Choose Video File from Laptop
+              <input type="file" class="cctv-video-file-input" accept="video/mp4,video/webm,video/*" style="display: none;">
+            </label>
+          </div>
+        </div>
+
+        <!-- Edge IP Surveillance Camera Presets (RTSP / WebRTC Gateway) -->
+        <div style="background: #f8fafc; border: 2px solid #3b82f6; border-radius: 8px; padding: 12px 14px; margin-bottom: 16px;">
+          <div style="display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px; margin-bottom: 6px;">
+            <strong style="color: #1d4ed8; font-size: 0.85rem;">📡 Venue Edge CCTV Gateways (RTSP / WebRTC):</strong>
+            <span class="badge-mini-green" style="font-size: 0.7rem; background: #dbeafe; color: #1e40af; border-color: #3b82f6;">Sub-100ms Ingestion</span>
+          </div>
+          <div style="font-size: 0.75rem; color: #334155; margin-bottom: 10px;">
+            Ingest live video streams directly from venue physical surveillance cameras via edge gateway proxies. Offloaded to background Web Workers at full frame rate.
+          </div>
+          <div style="display: flex; flex-wrap: wrap; gap: 6px;">
+            <button class="btn btn-sm btn-white btn-youtube-preset" data-url="cam-turing-01" style="font-size: 0.75rem; border: 2px solid #000; box-shadow: 2px 2px 0px #000;">
+              📹 Turing Hall 4K Dome
+            </button>
+            <button class="btn btn-sm btn-white btn-youtube-preset" data-url="cam-lovelace-02" style="font-size: 0.75rem; border: 2px solid #000; box-shadow: 2px 2px 0px #000;">
+              📹 Lovelace Suite Axis P3245
+            </button>
+            <button class="btn btn-sm btn-white btn-youtube-preset" data-url="cam-hopper-03" style="font-size: 0.75rem; border: 2px solid #000; box-shadow: 2px 2px 0px #000;">
+              📹 Hopper Entrance Hikvision PTZ
+            </button>
+            <button class="btn btn-sm btn-white btn-youtube-preset" data-url="cam-keynote-04" style="font-size: 0.75rem; border: 2px solid #000; box-shadow: 2px 2px 0px #000;">
+              📹 Keynote Arena Hanwha 360
+            </button>
+          </div>
+        </div>
+
+        <!-- Quick Test Presets -->
+        <div style="margin-bottom: 16px;">
+          <span style="font-size: 0.75rem; font-weight: 800; color: #64748b; text-transform: uppercase;">⚡ Quick YouTube Crowd Presets:</span>
+          <div style="display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px;">
+            <button class="btn btn-sm btn-white btn-youtube-preset" data-url="https://www.youtube.com/watch?v=0e3GPea1Tyg" style="font-size: 0.75rem;">
+              👥 Keynote Auditorium
+            </button>
+            <button class="btn btn-sm btn-white btn-youtube-preset" data-url="https://www.youtube.com/watch?v=21X5lGlDOfg" style="font-size: 0.75rem;">
+              🌊 Stadium Crowd
+            </button>
+            <button class="btn btn-sm btn-white btn-youtube-preset" data-url="https://www.youtube.com/watch?v=iCvmsMzlF7o" style="font-size: 0.75rem;">
+              🏛️ Conference Hall
+            </button>
+            <button class="btn btn-sm btn-white btn-youtube-preset" data-url="https://www.youtube.com/watch?v=UqQYV4kK4y8" style="font-size: 0.75rem;">
+              🚩 Public Gathering
+            </button>
+          </div>
+        </div>
+
+        <div style="display: flex; justify-content: flex-end; gap: 8px; border-top: 2px solid #e2e8f0; padding-top: 14px;">
+          <button id="btn-clear-youtube-player" class="btn btn-sm btn-white font-bold" style="border: 2px solid #000;">
+            ⏹️ Clear / Stop Video
+          </button>
+          <button id="btn-cancel-youtube-modal" class="btn btn-sm btn-yellow font-bold" style="border: 2px solid #000;">
+            Done
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- OFFICIAL FIRE MARSHAL & LIFE-SAFETY AUDIT REPORT MODAL -->
+  <div id="modal-fire-marshal-audit" class="modal-backdrop hidden" style="z-index: 10002;">
+    <div class="modal-card" style="max-width: 880px; width: 92%; max-height: 90vh; overflow-y: auto; border: 3px solid #000; box-shadow: 10px 10px 0px #000; border-radius: 12px; background: #fff; padding: 24px;">
+      <!-- Header -->
+      <div style="display:flex; justify-content:space-between; align-items:flex-start; border-bottom: 2px solid #000; padding-bottom: 14px; margin-bottom: 16px;">
+        <div>
+          <div style="display:flex; align-items:center; gap:8px; margin-bottom:4px;">
+            <span style="font-size:1.5rem;">🛡️</span>
+            <h2 style="font-size:1.25rem; font-weight:900; margin:0; font-family:var(--font-mono); color:#0f172a;">
+              OFFICIAL LIFE-SAFETY & FIRE MARSHAL EGRESS AUDIT
+            </h2>
+          </div>
+          <div style="font-size:0.78rem; font-weight:700; color:#475569; font-family:var(--font-mono);">
+            Jurisdiction Standard: <span style="background:#fef08a; padding:2px 6px; border:1px solid #000; border-radius:4px;">NFPA-101 (§ 12.7) / IBC-2024 Chapter 10</span> • St. Peter's Systems Complex
+          </div>
+        </div>
+        <button id="btn-close-fire-marshal-modal" class="btn-close-modal" aria-label="Close" style="font-size:1.5rem; line-height:1; cursor:pointer; background:none; border:none; font-weight:900;">&times;</button>
+      </div>
+
+      <!-- Seal & Timestamp Banner -->
+      <div style="display:flex; justify-content:space-between; align-items:center; background:#f8fafc; border:2px solid #000; border-radius:8px; padding:12px 16px; margin-bottom:16px; flex-wrap:wrap; gap:10px;">
+        <div>
+          <div style="font-size:0.7rem; font-weight:800; color:#64748b; font-family:var(--font-mono);">CRYPTOGRAPHIC AUDIT SEAL:</div>
+          <div id="fm-modal-seal" style="font-family:var(--font-mono); font-weight:900; font-size:0.95rem; color:#0f172a;">SEAL-NFPA-CALCULATING...</div>
+        </div>
+        <div>
+          <div style="font-size:0.7rem; font-weight:800; color:#64748b; font-family:var(--font-mono);">GENERATED TIMESTAMP:</div>
+          <div id="fm-modal-timestamp" style="font-family:var(--font-mono); font-weight:800; font-size:0.85rem; color:#334155;">--</div>
+        </div>
+        <div>
+          <div style="font-size:0.7rem; font-weight:800; color:#64748b; font-family:var(--font-mono);">REGULATORY STATUS:</div>
+          <span id="fm-modal-status-pill" class="badge-mini-green" style="font-size:0.8rem; font-weight:900; padding:4px 10px; border:2px solid #000;">
+            CERTIFIED COMPLIANT
+          </span>
+        </div>
+      </div>
+
+      <!-- Top Metrics 4-Box Grid -->
+      <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(180px, 1fr)); gap:12px; margin-bottom:18px;">
+        <div style="background:#f1f5f9; border:2px solid #000; border-radius:8px; padding:10px 12px; box-shadow:3px 3px 0px #000;">
+          <div style="font-size:0.68rem; font-weight:800; color:#475569; font-family:var(--font-mono);">LICENSED CAPACITY</div>
+          <div id="fm-modal-metric-capacity" style="font-size:1.35rem; font-weight:900; font-family:var(--font-mono); color:#0f172a;">--</div>
+          <div style="font-size:0.7rem; color:#64748b; font-weight:600;">Approved Occupancy Load</div>
+        </div>
+        <div style="background:#f1f5f9; border:2px solid #000; border-radius:8px; padding:10px 12px; box-shadow:3px 3px 0px #000;">
+          <div style="font-size:0.68rem; font-weight:800; color:#475569; font-family:var(--font-mono);">LIVE OCCUPANCY</div>
+          <div id="fm-modal-metric-occupancy" style="font-size:1.35rem; font-weight:900; font-family:var(--font-mono); color:#0f172a;">--</div>
+          <div id="fm-modal-metric-pct" style="font-size:0.7rem; color:#16a34a; font-weight:800;">--% of Max Load</div>
+        </div>
+        <div style="background:#f1f5f9; border:2px solid #000; border-radius:8px; padding:10px 12px; box-shadow:3px 3px 0px #000;">
+          <div style="font-size:0.68rem; font-weight:800; color:#475569; font-family:var(--font-mono);">AVG EGRESS DENSITY</div>
+          <div id="fm-modal-metric-density" style="font-size:1.35rem; font-weight:900; font-family:var(--font-mono); color:#0f172a;">-- m²/pax</div>
+          <div style="font-size:0.7rem; color:#64748b; font-weight:600;">Min Req: ≥ 1.4 m²/pax</div>
+        </div>
+        <div style="background:#f1f5f9; border:2px solid #000; border-radius:8px; padding:10px 12px; box-shadow:3px 3px 0px #000;">
+          <div style="font-size:0.68rem; font-weight:800; color:#475569; font-family:var(--font-mono);">TOTAL PORTAL FLOW</div>
+          <div id="fm-modal-metric-flow" style="font-size:1.35rem; font-weight:900; font-family:var(--font-mono); color:#0f172a;">-- pax/min</div>
+          <div style="font-size:0.7rem; color:#64748b; font-weight:600;">Egress Discharge Rate</div>
+        </div>
+      </div>
+
+      <!-- Zone-by-Zone Egress Compliance Table -->
+      <div style="margin-bottom:18px;">
+        <div style="font-size:0.8rem; font-weight:900; font-family:var(--font-mono); color:#0f172a; margin-bottom:8px; display:flex; justify-content:space-between; align-items:center;">
+          <span>ZONE-BY-ZONE OCCUPANCY & DENSITY MATRIX (IBC CHAPTER 10):</span>
+          <span style="font-size:0.7rem; color:#64748b;">Optical LiDAR Tripwires Active</span>
+        </div>
+        <div style="border:2px solid #000; border-radius:8px; overflow-x:auto;">
+          <table style="width:100%; border-collapse:collapse; font-size:0.78rem; text-align:left; font-family:var(--font-mono);">
+            <thead style="background:#e2e8f0; border-bottom:2px solid #000;">
+              <tr>
+                <th style="padding:8px 10px; border-right:1px solid #000;">ZONE / HALL NAME</th>
+                <th style="padding:8px 10px; border-right:1px solid #000;">CAPACITY</th>
+                <th style="padding:8px 10px; border-right:1px solid #000;">OCCUPANCY</th>
+                <th style="padding:8px 10px; border-right:1px solid #000;">LOAD %</th>
+                <th style="padding:8px 10px; border-right:1px solid #000;">DENSITY (m²/pax)</th>
+                <th style="padding:8px 10px; border-right:1px solid #000;">EGRESS FLOW</th>
+                <th style="padding:8px 10px;">LIFE-SAFETY STATUS</th>
+              </tr>
+            </thead>
+            <tbody id="fm-modal-table-body" style="background:#fff;">
+              <!-- Populated dynamically via JS -->
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- Supervisor Interventions Audit Trail -->
+      <div style="background:#fefce8; border:2px solid #000; border-radius:8px; padding:12px; margin-bottom:18px;">
+        <div style="font-size:0.75rem; font-weight:900; color:#854d0e; font-family:var(--font-mono); margin-bottom:6px;">
+          🔒 HUMAN-IN-THE-LOOP INTERVENTION LOG (TAMPER-PROOF LEDGER):
+        </div>
+        <div id="fm-modal-interventions-log" style="font-size:0.73rem; font-family:var(--font-mono); color:#713f12; max-height:100px; overflow-y:auto; line-height:1.4;">
+          No emergency supervisor overrides recorded during this monitoring session.
+        </div>
+      </div>
+
+      <!-- Certified Inspector Note -->
+      <div style="font-size:0.72rem; color:#64748b; font-family:var(--font-mono); margin-bottom:18px; line-height:1.4; border-left:3px solid #22c55e; padding-left:10px;">
+        <strong>Auditor Statement:</strong> Autonomous real-time egress flow monitored via DELTA Engine optical sensor tripwires, IoT passage counters, and CCTV computer vision. All calculations adhere to NFPA-101 Life Safety Code Table 7.3.1.2 occupant load factors.
+      </div>
+
+      <!-- Action Buttons -->
+      <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; border-top:2px solid #000; padding-top:14px;">
+        <button id="btn-copy-fm-seal" class="btn btn-sm btn-white" style="font-weight:800; font-family:var(--font-mono); font-size:0.75rem; border:2px solid #000; box-shadow:2px 2px 0px #000;">
+          📋 Copy Verification Seal
+        </button>
+        <div style="display:flex; gap:8px;">
+          <button id="btn-download-fm-json" class="btn btn-sm btn-yellow" style="font-weight:800; font-family:var(--font-mono); font-size:0.75rem; border:2px solid #000; box-shadow:2px 2px 0px #000;">
+            ⬇️ Export JSON Seal
+          </button>
+          <button id="btn-print-fm-report" class="btn btn-sm btn-green" style="font-weight:900; font-family:var(--font-mono); font-size:0.75rem; border:2px solid #000; box-shadow:2px 2px 0px #000;">
+            🖨️ Print / Save Official PDF
+          </button>
+        </div>
+      </div>
     </div>
   </div>
 

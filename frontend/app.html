@@ -1911,6 +1911,9 @@
       <a href="index.html" class="btn-top">
         💻 Web OS
       </a>
+      <a href="volunteer.html" class="btn-top" style="background:#FFDD4A; color:#000; font-weight:800;">
+        🛡️ Field Clicker ↗
+      </a>
       <a href="admin.html" class="btn-top">
         👑 Admin
       </a>
@@ -2509,7 +2512,7 @@
                 <div style="font-size:1.3rem;">🎙️</div>
                 <div>
                   <div style="font-weight:800; font-size:0.85rem;">Voice Dispatch Sent to Room 1</div>
-                  <div style="font-size:0.75rem; color:#64748b;">Autonomous coordinator audio notice broadcasted.</div>
+                  <div style="font-size:0.75rem; color:#64748b;">Coordinator audio announcement broadcasted.</div>
                   <div style="font-size:0.65rem; color:#94a3b8; margin-top:2px;">8 mins ago</div>
                 </div>
               </div>
@@ -2540,8 +2543,8 @@
               <div class="settings-group">
                 <div class="settings-item">
                   <div>
-                    <div>⚡ Tesla Autopilot (Zero-Touch)</div>
-                    <div style="font-size:0.7rem; color:#64748b;">Autonomous crowd mitigation</div>
+                    <div>⚡ Automated Mitigation</div>
+                    <div style="font-size:0.7rem; color:#64748b;">Auto-resolve room conflicts</div>
                   </div>
                   <label class="switch-ui">
                     <input type="checkbox" id="setting-autopilot" checked>
@@ -4086,6 +4089,100 @@
                         desc: `${packet.data.attendee.name} (${packet.data.attendee.passType}) at Door`,
                         time: packet.data.timestamp || 'Just now'
                       });
+                    }
+                  }
+                  break;
+
+                case 'VOLUNTEER_SOS_ALERT':
+                  if (packet.data) {
+                    playSound('alarm');
+                    showToast(`🚨 SOS: ${packet.data.volunteerName || 'Field Marshal'} at ${packet.data.hallName || 'Venue'}`);
+                    addAlertNotification({
+                      icon: '🚨',
+                      title: `EMERGENCY SOS: ${packet.data.volunteerName || 'Field Marshal'}`,
+                      desc: `${packet.data.note || 'Urgent escalation requested'} (${packet.data.hallName || 'Hall'})`,
+                      time: packet.data.timestamp || 'Just now'
+                    });
+                  }
+                  break;
+
+                case 'GATE_RELEASE_PULSE':
+                  if (packet.data) {
+                    playSound('ping');
+                    showToast(`🚪 Gate Release: ${packet.data.gateName || 'Barricade'} (${packet.data.pressurePsi || 8.5} PSI)`);
+                    addAlertNotification({
+                      icon: '🚪',
+                      title: `Gate Release Pulse: ${packet.data.gateName || 'Egress'}`,
+                      desc: `Pressure relief pulse active. Flow steady.`,
+                      time: 'Just now'
+                    });
+                  }
+                  break;
+
+                case 'CRITICAL_ALERT':
+                  if (packet.data) {
+                    playSound('alarm');
+                    showToast(`⚠️ ${packet.data.title || packet.data.message || 'Critical Alert'}`);
+                    addAlertNotification({
+                      icon: '⚠️',
+                      title: packet.data.title || 'Critical Alert',
+                      desc: packet.data.message || 'Venue threshold safety alert',
+                      time: 'Just now'
+                    });
+                  }
+                  break;
+
+                case 'EMERGENCY_TRIGGERED':
+                  if (packet.data) {
+                    playSound('alarm');
+                    showToast(`🛑 EMERGENCY ACTIVE: ${packet.data.reason || 'Safety Threshold Exceeded'}`);
+                    addAlertNotification({
+                      icon: '🛑',
+                      title: 'EMERGENCY ACTIVE',
+                      desc: packet.data.reason || 'Immediate attention required',
+                      time: 'Just now'
+                    });
+                  }
+                  break;
+
+                case 'EMERGENCY_CLEARED':
+                  playSound('ping');
+                  showToast(`✅ Emergency cleared. Venue nominal.`);
+                  addAlertNotification({
+                    icon: '✅',
+                    title: 'Emergency Cleared',
+                    desc: 'All zones returned to nominal safety status.',
+                    time: 'Just now'
+                  });
+                  break;
+
+                case 'AI_ADVISORY':
+                  if (packet.data) {
+                    showToast(`🤖 Copilot: ${packet.data.advisory || packet.data.summary || 'New recommendation'}`);
+                    addAlertNotification({
+                      icon: '🤖',
+                      title: 'AI Copilot Advisory',
+                      desc: packet.data.advisory || packet.data.summary || '',
+                      time: 'Just now'
+                    });
+                  }
+                  break;
+
+                case 'VOICE_ANNOUNCEMENT':
+                  if (packet.data) {
+                    playSound('ping');
+                    showToast(`📢 ${packet.data.text || packet.data.message || 'Announcement'}`);
+                    addAlertNotification({
+                      icon: '📢',
+                      title: 'Venue PA Announcement',
+                      desc: packet.data.text || packet.data.message || '',
+                      time: 'Just now'
+                    });
+                    if (packet.data.audioBase64) {
+                      try {
+                        const audio = new Audio(`data:audio/mp3;base64,${packet.data.audioBase64}`);
+                        audio.play().catch(() => {});
+                      } catch (e) {}
                     }
                   }
                   break;

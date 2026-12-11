@@ -505,6 +505,107 @@
       color: #dc2626;
       letter-spacing: -0.5px;
     }
+
+    /* Coming Soon Single-Page Showcase Styles */
+    #signage-coming-soon-view {
+      min-height: 100vh;
+      box-sizing: border-box;
+      padding: 20px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      position: relative;
+      z-index: 10;
+    }
+    .coming-soon-single-card {
+      width: 100%;
+      max-width: 1060px;
+      background: #ffffff;
+      border: 3.5px solid #000000;
+      border-radius: 20px;
+      box-shadow: 10px 10px 0px #000000;
+      padding: 28px 36px;
+      box-sizing: border-box;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+    .coming-soon-top-bar {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 12px;
+      padding-bottom: 12px;
+      border-bottom: 2px solid #e2e8f0;
+    }
+    .coming-soon-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      background: #facc15;
+      color: #000000;
+      font-family: var(--font-mono, 'Space Grotesk', monospace);
+      font-weight: 900;
+      font-size: 0.82rem;
+      padding: 5px 14px;
+      border: 2px solid #000000;
+      border-radius: 20px;
+      box-shadow: 2px 2px 0px #000000;
+      letter-spacing: 0.5px;
+    }
+    .coming-soon-giant-title {
+      font-size: clamp(3rem, 7vw, 5.5rem);
+      font-weight: 950;
+      font-family: var(--font-title, 'Josefin Sans', sans-serif);
+      line-height: 0.95;
+      letter-spacing: -2px;
+      color: #000000;
+      text-transform: uppercase;
+      margin: 10px 0 6px 0;
+      text-shadow: 4px 4px 0px #facc15;
+    }
+    .coming-soon-summary-box {
+      background: #eff6ff;
+      border: 2.5px solid #000000;
+      border-radius: 12px;
+      padding: 14px 18px;
+      box-shadow: 4px 4px 0px #000000;
+      display: flex;
+      align-items: center;
+      gap: 14px;
+    }
+    .coming-soon-feature-strip {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+      gap: 10px;
+    }
+    .coming-soon-feature-chip {
+      background: #f8fafc;
+      border: 2px solid #000000;
+      border-radius: 10px;
+      padding: 10px 14px;
+      box-shadow: 3px 3px 0px #000000;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-size: 0.85rem;
+      color: #000000;
+      transition: transform 0.15s ease, box-shadow 0.15s ease;
+    }
+    .coming-soon-feature-chip:hover {
+      transform: translate(-2px, -2px);
+      box-shadow: 5px 5px 0px #000000;
+    }
+    .coming-soon-actions {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 12px;
+      padding-top: 14px;
+      border-top: 2px solid #000000;
+    }
   </style>
 </head>
 
@@ -519,7 +620,114 @@
     <img src="doodles/2057748.png" class="doodle-img doodle-205" alt="Doodle">
   </div>
 
+  <!-- ===================================================================== -->
+  <!-- ===================================================================== -->
+  <!-- 1. STATIC SHOWCASE VIEW: COMING SOON OVERVIEW (SINGLE-PAGE HERO VIEW) -->
+  <!-- ===================================================================== -->
+  <div id="signage-coming-soon-view" style="display:none;">
+    <div class="coming-soon-single-card">
+      <!-- Top Navigation Sub-Bar -->
+      <div class="coming-soon-top-bar">
+        <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
+          <span style="font-family:var(--font-mono); font-weight:900; font-size:1.05rem; display:flex; align-items:center; gap:8px;">
+            📺 <span style="color:#2563eb;">DELTA ENGINE</span> • SIGNAGE TV
+          </span>
+          <span class="badge badge-yellow" style="font-weight:800; font-size:0.75rem;">
+            🚀 HARDWARE SPECIFICATION
+          </span>
+        </div>
+        <div style="display:flex; align-items:center; gap:10px;">
+          <button type="button" id="btn-open-live-kiosk" class="btn btn-sm btn-blue" style="font-weight:800; font-size:0.82rem; padding:6px 14px; border:2px solid #000; box-shadow:3px 3px 0px #000; cursor:pointer;" title="Launch Live Kiosk / TV Display Mode">
+            📺 Live Kiosk ↗
+          </button>
+          <a href="index.html" class="btn btn-sm btn-white" style="font-weight:800; text-decoration:none; font-size:0.82rem; padding:6px 14px; border:2px solid #000; box-shadow:3px 3px 0px #000;" title="Return to Coordinator Dashboard">
+            💻 Dashboard
+          </a>
+        </div>
+      </div>
+
+      <!-- Hero Section: Dynamic TV Architecture -->
+      <div style="text-align:left; margin: 4px 0;">
+        <div class="coming-soon-badge">
+          <span class="autopilot-indicator-dot pulse" style="background:#16a34a; width:9px; height:9px;"></span>
+          <span>HARDWARE SPECIFICATION • DIGITAL OVERHEAD KIOSK</span>
+        </div>
+        <h1 class="coming-soon-giant-title">
+          DIGITAL TV SIGNAGE
+        </h1>
+        <div style="font-size:clamp(1.1rem, 2.1vw, 1.5rem); font-weight:800; font-family:var(--font-mono, monospace); color:#2563eb; letter-spacing:-0.5px;">
+          Dynamic Hallway TV Signage & Real-Time Wayfinding Portal
+        </div>
+      </div>
+
+      <!-- Concise Info: What it does -->
+      <div class="coming-soon-summary-box">
+        <span style="font-size:1.8rem; line-height:1; flex-shrink:0;">💡</span>
+        <div style="font-size:0.94rem; color:#1e3a8a; line-height:1.55; font-weight:600;">
+          <strong>What it does:</strong> Public hallway display designed for wall-mounted TVs and doorway kiosks. When room delays or capacity limits occur, the display updates session timetables, shows live room occupancy, and displays wayfinding directions to help attendees navigate safely.
+        </div>
+      </div>
+
+      <!-- 4 Compact Feature Chips -->
+      <div class="coming-soon-feature-strip">
+        <div class="coming-soon-feature-chip">
+          <span style="font-size:1.35rem;">📺</span>
+          <div>
+            <div style="font-weight:800; font-size:0.84rem;">4K Live Timetable</div>
+            <div style="font-size:0.73rem; color:#64748b;">Active session & agenda</div>
+          </div>
+        </div>
+        <div class="coming-soon-feature-chip">
+          <span style="font-size:1.35rem;">🚪</span>
+          <div>
+            <div style="font-weight:800; font-size:0.84rem;">Door Ingress Gauges</div>
+            <div style="font-size:0.73rem; color:#64748b;">Laser & CCTV Pax counts</div>
+          </div>
+        </div>
+        <div class="coming-soon-feature-chip">
+          <span style="font-size:1.35rem;">⚡</span>
+          <div>
+            <div style="font-weight:800; font-size:0.84rem;">12ms Swarm Rerouting</div>
+            <div style="font-size:0.73rem; color:#64748b;">Auto overflow billboarding</div>
+          </div>
+        </div>
+        <div class="coming-soon-feature-chip">
+          <span style="font-size:1.35rem;">🚨</span>
+          <div>
+            <div style="font-weight:800; font-size:0.84rem;">NFPA-101 Evacuation</div>
+            <div style="font-size:0.73rem; color:#64748b;">Life-safety screen inversion</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Bottom Actions -->
+      <div class="coming-soon-actions">
+        <div style="display:flex; align-items:center; gap:12px; flex-wrap:wrap;">
+          <button type="button" id="btn-hero-launch-preview" class="btn btn-yellow" style="font-weight:900; font-size:0.95rem; padding:10px 24px; border:3px solid #000; box-shadow:4px 4px 0px #000; cursor:pointer;" title="Launch Live Kiosk / TV Display Mode">
+            📺 Launch Live Signage TV Preview ↗
+          </button>
+          <a href="index.html" class="btn btn-white" style="font-weight:800; font-size:0.9rem; padding:10px 18px; border:2px solid #000; box-shadow:3px 3px 0px #000; text-decoration:none;" title="Return to Coordinator Dashboard">
+            ⬅️ Back to Main Dashboard
+          </a>
+        </div>
+        <div style="font-family:var(--font-mono); font-size:0.78rem; font-weight:800; color:#475569; display:flex; align-items:center; gap:6px;">
+          <span class="autopilot-indicator-dot pulse" style="background:#16a34a; width:8px; height:8px;"></span>
+          <span>Live Telemetry Engine Standby • All Kiosk Features Preserved</span>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ===================================================================== -->
+  <!-- 2. FULL PRESERVED LIVE SIGNAGE TV KIOSK VIEW (TOGGLEABLE)             -->
+  <!-- ===================================================================== -->
+  <div id="live-signage-kiosk-view" style="display:block;">
   <div class="container">
+    <!-- AUDIO UNLOCK BANNER (Auto-dismisses on first click) -->
+    <div id="signage-audio-unlock-banner" style="background:#fef08a; color:#854d0e; padding:8px 16px; font-size:0.75rem; font-weight:900; font-family:var(--font-mono, monospace); text-align:center; border:2px solid #ca8a04; border-radius:8px; margin-bottom:12px; cursor:pointer; display:flex; justify-content:center; align-items:center; gap:10px; box-shadow:0 2px 4px rgba(0,0,0,0.1);">
+      <span>🔊 LIVE VENUE AUDIO PA: TAP OR CLICK ANYWHERE ON SCREEN TO ACTIVATE ELEVENLABS VOICE DISPATCH</span>
+      <span style="background:#ca8a04; color:#fff; border-radius:4px; padding:2px 8px; font-size:0.7rem; font-weight:900;">UNMUTE</span>
+    </div>
     <!-- TOP NAVIGATION BAR -->
     <div class="signage-nav-bar">
       <div class="signage-nav-left">
@@ -547,7 +755,7 @@
         </div>
 
         <!-- Tesla Autopilot Pill -->
-        <div class="autopilot-pill active" title="Tesla Zero-Touch Autonomous Swarm Mode Active">
+        <div class="autopilot-pill active" title="Automated mitigation enabled">
           <span class="autopilot-indicator-dot pulse"></span>
           <span>⚡ AUTOPILOT: <strong class="autopilot-status-text">ENGAGED</strong></span>
         </div>
@@ -555,6 +763,10 @@
         <!-- Fullscreen Toggle Button -->
         <button id="btn-fullscreen-toggle" class="btn btn-sm btn-yellow" style="font-weight:800;"
           title="Toggle Fullscreen for Hallway TV Display">⛶ Fullscreen</button>
+
+        <!-- Toggle Back to Coming Soon Overview -->
+        <button type="button" id="btn-show-coming-soon" class="btn btn-sm btn-yellow" style="font-weight:800; border:2px solid #000; box-shadow:2px 2px 0px #000;"
+          title="Return to Feature Info & Coming Soon Overview">ℹ️ Feature Overview</button>
 
         <!-- Navigation Link to Dashboard -->
         <a href="index.html" class="btn btn-sm btn-white" style="font-weight:700; text-decoration:none;"
@@ -686,7 +898,7 @@
             </div>
 
             <div style="font-size:0.75rem; color:#666; font-weight:600; line-height:1.4; margin-top:2px;">
-              ⚡ Autonomous Agent Swarm monitors capacity 24/7. Any hall reallocations will flash on this display and alert your mobile pass immediately.
+              ⚡ Continuous capacity monitoring. Any room updates or reallocations appear here and update mobile passes in real time.
             </div>
           </div>
         </div>
@@ -751,15 +963,47 @@
     </div>
 
     <div style="margin-top:20px; font-family:var(--font-mono, 'Space Grotesk', monospace); font-size:0.9rem; font-weight:800; color:#fef7e0;">
-      ⚡ Autonomous Mitigated by DELTA Engine • Zero-Touch Solver Applied in 12ms
+      ⚡ Resolved by DELTA Engine • Real-time schedule optimization
     </div>
 
     <button id="btn-dismiss-emergency" class="btn btn-sm btn-yellow" style="margin-top:16px; font-weight:800;">
       Dismiss Overlay (Return to TV Mode)
     </button>
   </div>
+  </div> <!-- End #live-signage-kiosk-view -->
 
   <script>
+    // --- COMING SOON / LIVE KIOSK VIEW CONTROLLER ---
+    const viewComingSoon = document.getElementById('signage-coming-soon-view');
+    const viewLiveKiosk = document.getElementById('live-signage-kiosk-view');
+    const btnOpenLive = document.getElementById('btn-open-live-kiosk');
+    const btnHeroLaunch = document.getElementById('btn-hero-launch-preview');
+    const btnShowComingSoon = document.getElementById('btn-show-coming-soon');
+
+    function showLiveKiosk() {
+      if (viewComingSoon) viewComingSoon.style.display = 'none';
+      if (viewLiveKiosk) viewLiveKiosk.style.display = 'block';
+      if (typeof renderSignage === 'function') renderSignage();
+      if (typeof renderSignageCoordinators === 'function') renderSignageCoordinators();
+    }
+
+    function showComingSoon() {
+      if (viewLiveKiosk) viewLiveKiosk.style.display = 'none';
+      if (viewComingSoon) viewComingSoon.style.display = 'flex';
+    }
+
+    if (btnOpenLive) btnOpenLive.addEventListener('click', showLiveKiosk);
+    if (btnHeroLaunch) btnHeroLaunch.addEventListener('click', showLiveKiosk);
+    if (btnShowComingSoon) btnShowComingSoon.addEventListener('click', showComingSoon);
+
+    // Default to live TV kiosk mode on load (unless info/overview is explicitly requested)
+    const urlParams = new URLSearchParams(window.location.search);
+    if (urlParams.get('info') === '1' || urlParams.get('overview') === '1') {
+      showComingSoon();
+    } else {
+      showLiveKiosk();
+    }
+
     // --- REAL-TIME SIGNAGE PORTAL CONTROLLER ---
     let activeHallId = new URLSearchParams(window.location.search).get('hall') || 'hall-1';
     let graphData = null;
@@ -910,7 +1154,7 @@
         elTimeBadge.textContent = '⏱️ ALL-DAY STANDBY';
 
         document.getElementById('hero-topic-title').textContent = 'Open Hallway Seating & Standby Overflow Lounge';
-        document.getElementById('hero-topic-summary').textContent = `No presentation is currently scheduled in ${hall.name}. This room is open for attendee seating, informal discussions, and autonomous overflow spillover.`;
+        document.getElementById('hero-topic-summary').textContent = `No presentation is currently scheduled in ${hall.name}. This room is open for attendee seating and overflow.`;
         document.getElementById('hero-tags-row').innerHTML = '<span class="hero-tag">#OverflowLounge</span><span class="hero-tag">#SeatingAvailable</span>';
 
         document.getElementById('hero-speaker-avatar').textContent = '🏛️';
@@ -995,6 +1239,27 @@
         </div>
       `;
       banner.style.display = 'flex';
+
+      // Live Voice PA Audio Playback (ElevenLabs or SpeechSynthesis fallback)
+      if (data && data.audioUrl) {
+        try {
+          const audio = new Audio(data.audioUrl);
+          audio.play().catch(() => {
+            if ('speechSynthesis' in window && data.text) {
+              const utter = new SpeechSynthesisUtterance(data.text);
+              utter.rate = 0.95;
+              window.speechSynthesis.speak(utter);
+            }
+          });
+        } catch (_) {}
+      } else if ('speechSynthesis' in window && data && data.text) {
+        try {
+          const utter = new SpeechSynthesisUtterance(data.text);
+          utter.rate = 0.95;
+          window.speechSynthesis.speak(utter);
+        } catch (_) {}
+      }
+
       setTimeout(() => {
         if (banner) banner.style.display = 'none';
       }, 12000);
@@ -1211,10 +1476,33 @@
               currentOccupancy = payload.data.occupancy ?? (currentOccupancy + 1);
               renderRealCapacityGauge();
             }
-          } else if (payload.type === 'EMERGENCY_EVACUATION' || payload.type === 'MASS_DISRUPTION' || (payload.data && payload.data.isMassDisruption)) {
+          } else if (payload.type === 'GATE_RELEASE_PULSE') {
+            if (payload.data.hallId === activeHallId || !payload.data.hallId) {
+              showSignagePABanner({
+                text: `🚨 BARRICADE PRESSURE RELIEF PULSE ACTIVE AT ${payload.data.gateName ? payload.data.gateName.toUpperCase() : 'MAIN EGRESS GATES'} • PROCEED WITH CALM, STEADY FLOW`,
+                voice: 'Life-Safety System'
+              });
+              renderRealCapacityGauge();
+            }
+          } else if (payload.type === 'VOLUNTEER_OVERFLOW_OPEN') {
+            showSignagePABanner({
+              text: `🏛️ ATTENDEE OVERFLOW LOUNGE IS NOW OPEN • LIVE 4K BROADCAST RELAY IN SECONDARY VENUES`,
+              voice: 'Venue Direction'
+            });
+            renderRealCapacityGauge();
+          } else if (payload.type === 'GRAPH_UPDATED') {
+            graphData = payload.data.graph || graphData;
+            scheduleData = payload.data.schedule || scheduleData;
+            renderSignage();
+          } else if (payload.type === 'EMERGENCY_RELEASE' || payload.type === 'EMERGENCY_TRIGGERED' || payload.type === 'EMERGENCY_EVACUATION' || payload.type === 'MASS_DISRUPTION' || (payload.data && payload.data.isMassDisruption)) {
             triggerEmergencySignageInversion(payload.data || {});
-          } else if (payload.type === 'EMERGENCY_CLEAR' || payload.type === 'SYSTEM_RESET') {
+          } else if (payload.type === 'EMERGENCY_CLEAR' || payload.type === 'EMERGENCY_CLEARED' || payload.type === 'SYSTEM_RESET') {
             clearEmergencySignageInversion();
+          } else if (payload.type === 'CRITICAL_ALERT') {
+            showSignagePABanner({
+              text: `⚠️ ATTENTION: ${payload.data?.message || payload.data?.title || 'Safety Threshold Exceeded'}`,
+              voice: 'Life-Safety System'
+            });
           }
         } catch (err) {
           console.warn('[Signage WS]', err);
@@ -1316,6 +1604,20 @@
       const overlay = document.getElementById('signage-emergency-overlay');
       if (overlay) overlay.remove();
     }
+
+    // Browser Audio Autoplay Unlock Handler (Dismisses banner & primes audio context)
+    const audioBanner = document.getElementById('signage-audio-unlock-banner');
+    function unlockAudio() {
+      if (audioBanner) audioBanner.style.display = 'none';
+      try {
+        const dummy = new Audio('data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA');
+        dummy.play().catch(() => {});
+      } catch (_) {}
+      document.removeEventListener('click', unlockAudio);
+      document.removeEventListener('keydown', unlockAudio);
+    }
+    document.addEventListener('click', unlockAudio);
+    document.addEventListener('keydown', unlockAudio);
   </script>
 </body>
 

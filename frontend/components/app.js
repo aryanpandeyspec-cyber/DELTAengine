@@ -83,6 +83,7 @@ window.addEventListener('DOMContentLoaded', () => {
   initNodeInspectorClose();
   initTourGuide();
   initVisualCustomizer();
+  initSwarmAndMascotToggles();
   initSvgMouseHandlers();
   
   // Phase 2 QoL bindings
@@ -100,6 +101,8 @@ window.addEventListener('DOMContentLoaded', () => {
   initAutopilotController(); // Tesla Autopilot autonomous mode controller
   initFireMarshalCompliance(); // Regulatory NFPA-101 Fire Marshal compliance auditor
   initScheduleImporter(); // Universal dynamic schedule & venue importer
+  initMorningBriefingQRHub(); // 1-Scan Ephemeral QR Onboarding & DELTA Box Offline Mesh
+  initWhatsAppBroadcastManager(); // 2-Way WhatsApp Coordinator Broadcast & Ground Bot
 
   // Custom Node Graph animation loop (sleeps when settled)
   if (typeof wakePhysicsSimulation === 'function') {
@@ -151,18 +154,26 @@ function initAutopilotController() {
   pills.forEach(pill => {
     pill.addEventListener('click', () => {
       const nextState = !autopilotModeActive;
-      window.setAutopilotMode(nextState);
+      const token = localStorage.getItem('delta_auth_token');
       fetch('/api/admin/toggle-autopilot', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 
+          'Content-Type': 'application/json',
+          ...(token ? { 'Authorization': 'Bearer ' + token } : {})
+        },
         body: JSON.stringify({ enabled: nextState })
+      }).then(res => {
+        if (res.status === 401 || res.status === 403) {
+          window.setAutopilotMode(!nextState);
+          if (typeof createToast === 'function') createToast('⛔ Access Denied: Administrator role required to change mitigation mode.', 'warning');
+        }
       }).catch(() => {});
 
       if (nextState) {
         if (typeof playSuccessSfx === 'function') playSuccessSfx();
-        if (typeof createToast === 'function') createToast('⚡ TESLA AUTOPILOT ENGAGED: Zero-Touch Autonomous Operations Active.', 'success');
+        if (typeof createToast === 'function') createToast('⚡ AUTOMATED MITIGATION ENABLED: Conflicts will resolve automatically.', 'success');
       } else {
-        if (typeof createToast === 'function') createToast('🕹️ MANUAL CO-PILOT: Human Confirmation Required for Reallocations.', 'info');
+        if (typeof createToast === 'function') createToast('🕹️ MANUAL REVIEW ENABLED: Confirmation required before reallocating rooms.', 'info');
       }
     });
   });
@@ -180,11 +191,11 @@ window.showAutopilotResolutionHUD = function(conflictText, destText) {
   }
 
   hud.innerHTML = `
-    <div class="hud-badge">⚡ TESLA AUTOPILOT • ZERO-TOUCH MITIGATION</div>
+    <div class="hud-badge">⚡ AUTOMATED MITIGATION • SCHEDULE RESOLVED</div>
     <div class="hud-conflict">${typeof escapeHtml === 'function' ? escapeHtml(conflictText) : conflictText}</div>
     <div class="hud-arrow">➔</div>
     <div class="hud-dest">${typeof escapeHtml === 'function' ? escapeHtml(destText) : destText}</div>
-    <div class="hud-time">Autonomous execution: <span class="latency">12ms</span> • Venue PA & Volunteers Dispatched</div>
+    <div class="hud-time">Resolved in <span class="latency">12ms</span> • Notifications sent to coordinators</div>
   `;
 
   hud.classList.remove('active');
@@ -821,6 +832,62 @@ function initSoundEffects() {
   });
 }
 
+function initSwarmAndMascotToggles() {
+  const btnSwarm = document.getElementById('btn-swarm-intro-toggle');
+  const lblSwarm = document.getElementById('lbl-swarm-intro');
+  const btnReplay = document.getElementById('btn-replay-swarm-intro');
+  const btnMascot = document.getElementById('btn-mascot-toggle');
+  const lblMascot = document.getElementById('lbl-mascot-toggle');
+
+  if (btnSwarm && lblSwarm) {
+    const isSwarmOn = localStorage.getItem('delta_swarm_intro') !== 'false';
+    lblSwarm.textContent = isSwarmOn ? 'Swarm Intro: ON' : 'Swarm Intro: OFF';
+    btnSwarm.classList.toggle('btn-yellow', isSwarmOn);
+    btnSwarm.classList.toggle('btn-white', !isSwarmOn);
+
+    btnSwarm.addEventListener('click', () => {
+      const cur = localStorage.getItem('delta_swarm_intro') !== 'false';
+      const next = !cur;
+      localStorage.setItem('delta_swarm_intro', next ? 'true' : 'false');
+      lblSwarm.textContent = next ? 'Swarm Intro: ON' : 'Swarm Intro: OFF';
+      btnSwarm.classList.toggle('btn-yellow', next);
+      btnSwarm.classList.toggle('btn-white', !next);
+      if (typeof createToast === 'function') {
+        createToast(next ? '🎬 Swarm Intro Movie will play on refresh.' : '⚡ Swarm Intro Movie disabled on refresh.', 'info');
+      }
+    });
+  }
+
+  if (btnReplay) {
+    btnReplay.addEventListener('click', () => {
+      if (typeof window.replaySwarmIntro === 'function') {
+        window.replaySwarmIntro();
+      } else if (window.__swarmRebuild && typeof window.__swarmRebuild.start === 'function') {
+        window.__swarmRebuild.start();
+      }
+    });
+  }
+
+  if (btnMascot && lblMascot) {
+    const isMascotOn = localStorage.getItem('delta_mascot_enabled') !== 'false';
+    lblMascot.textContent = isMascotOn ? 'AI Mascot: ON' : 'AI Mascot: OFF';
+    btnMascot.classList.toggle('btn-yellow', isMascotOn);
+    btnMascot.classList.toggle('btn-white', !isMascotOn);
+
+    btnMascot.addEventListener('click', () => {
+      if (window.deltaMascot && typeof window.deltaMascot.toggle === 'function') {
+        const active = window.deltaMascot.toggle();
+        lblMascot.textContent = active ? 'AI Mascot: ON' : 'AI Mascot: OFF';
+        btnMascot.classList.toggle('btn-yellow', active);
+        btnMascot.classList.toggle('btn-white', !active);
+        if (typeof createToast === 'function') {
+          createToast(active ? '🤖 2D AI Mascot Aero online!' : '🤖 2D AI Mascot hidden.', 'info');
+        }
+      }
+    });
+  }
+}
+
 function triggerReallocationCountdown(conflictReason, destinationTarget, onComplete) {
   const modal = document.getElementById('reallocation-countdown-modal');
   const card = modal ? modal.querySelector('.reallocation-modal-card') : null;
@@ -1363,6 +1430,10 @@ function initFireMarshalCompliance() {
     });
   }
 
+  // Hydrate initial live compliance rating immediately on load
+  fetchAndUpdateAuditReport(false);
+  window.fetchAndUpdateAuditReport = fetchAndUpdateAuditReport;
+
   // Bind Close Button
   if (btnClose && modal) {
     btnClose.addEventListener('click', () => {
@@ -1519,3 +1590,362 @@ function initScheduleImporter() {
     });
   }
 }
+
+// --- MORNING BRIEFING QR HUB & DELTA BOX OFFLINE MESH CONTROLLER ---
+function initMorningBriefingQRHub() {
+  const btnOpen = document.getElementById('btn-morning-briefing-qrs');
+  const modal = document.getElementById('modal-morning-briefing');
+  const btnClose = document.getElementById('btn-close-morning-briefing');
+  const btnCloseFooter = document.getElementById('btn-close-briefing-footer');
+  const btnPrint = document.getElementById('btn-print-briefing-sheet');
+  const btnFullscreen = document.getElementById('btn-fullscreen-briefing');
+  const grid = document.getElementById('briefing-roles-grid');
+  const elSsid = document.getElementById('briefing-box-ssid');
+  const elIp = document.getElementById('briefing-box-ip');
+
+  let briefingLoaded = false;
+
+  async function loadBriefingData() {
+    try {
+      const [resQrs, resOffline] = await Promise.all([
+        fetch('/api/system/morning-briefing-qrs').then(r => r.json()).catch(() => null),
+        fetch('/api/system/offline-mode').then(r => r.json()).catch(() => null)
+      ]);
+
+      if (resOffline && resOffline.venueHotspot) {
+        if (elSsid) elSsid.textContent = resOffline.venueHotspot.recommendedSsid || 'DELTA-HOTSPOT-VENUE-MESH';
+        if (elIp) elIp.textContent = resOffline.venueHotspot.localGatewayUrl || `http://${resOffline.venueHotspot.lanIp}:3000`;
+      }
+
+      if (resQrs && resQrs.roles && grid) {
+        grid.innerHTML = resQrs.roles.map(role => `
+          <div class="briefing-card" style="background:#ffffff; border:3px solid #000; border-top:8px solid ${role.badgeColor || '#094074'}; border-radius:12px; padding:14px; box-shadow:4px 4px 0px #000; display:flex; flex-direction:column; justify-content:space-between; gap:10px;">
+            <div>
+              <div style="font-size:0.68rem; font-weight:900; font-family:monospace; text-transform:uppercase; color:#64748b; letter-spacing:0.5px;">
+                ROLE CARD
+              </div>
+              <h4 style="margin:2px 0 6px; font-size:1.05rem; font-weight:900; font-family:var(--font-mono, monospace); color:#0f172a;">
+                ${role.title}
+              </h4>
+              <p style="margin:0 0 10px; font-size:0.75rem; color:#475569; line-height:1.3;">
+                ${role.duty}
+              </p>
+            </div>
+
+            <div style="background:#f8fafc; border:2px solid #000; border-radius:8px; padding:8px; display:flex; justify-content:center; align-items:center; min-height:180px;">
+              ${role.qrSvg ? role.qrSvg : `<img src="${role.qrDataUrl}" alt="${role.title} QR" style="width:160px; height:160px;" />`}
+            </div>
+
+            <div style="display:flex; flex-direction:column; gap:6px;">
+              <input type="text" readonly value="${role.targetUrl}" style="width:100%; font-size:0.68rem; font-family:monospace; padding:4px 6px; border:1.5px solid #000; border-radius:6px; background:#f1f5f9; text-overflow:ellipsis; overflow:hidden;" />
+              <div style="display:flex; gap:6px;">
+                <button class="btn btn-sm btn-white btn-copy-role-url" data-url="${role.targetUrl}" style="flex:1; font-size:0.7rem; font-weight:800; border:1.5px solid #000; padding:4px;">
+                  📋 Copy Link
+                </button>
+                <a href="${role.targetUrl}" target="_blank" class="btn btn-sm btn-yellow" style="flex:1; font-size:0.7rem; font-weight:800; border:1.5px solid #000; text-decoration:none; text-align:center; padding:4px; display:inline-block;">
+                  🚀 Open ↗
+                </a>
+              </div>
+            </div>
+          </div>
+        `).join('');
+
+        // Bind copy buttons
+        grid.querySelectorAll('.btn-copy-role-url').forEach(btn => {
+          btn.addEventListener('click', () => {
+            const url = btn.dataset.url;
+            if (url) {
+              navigator.clipboard.writeText(url).then(() => {
+                if (typeof createToast === 'function') createToast(`📋 Role link copied to clipboard!`, 'success');
+                if (typeof playSuccessSfx === 'function') playSuccessSfx();
+              });
+            }
+          });
+        });
+        briefingLoaded = true;
+      }
+    } catch (e) {
+      console.warn('[Briefing QR] Error loading data:', e);
+    }
+  }
+
+  if (btnOpen && modal) {
+    btnOpen.addEventListener('click', () => {
+      modal.classList.remove('hidden');
+      if (!briefingLoaded) loadBriefingData();
+      if (typeof playSuccessSfx === 'function') playSuccessSfx();
+    });
+  }
+
+  const closeModal = () => {
+    if (modal) modal.classList.add('hidden');
+  };
+
+  if (btnClose) btnClose.addEventListener('click', closeModal);
+  if (btnCloseFooter) btnCloseFooter.addEventListener('click', closeModal);
+  if (modal) {
+    modal.addEventListener('click', (e) => {
+      if (e.target === modal) closeModal();
+    });
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && !modal.classList.contains('hidden')) closeModal();
+    });
+  }
+
+  if (btnPrint) {
+    btnPrint.addEventListener('click', () => {
+      window.print();
+    });
+  }
+
+  if (btnFullscreen) {
+    btnFullscreen.addEventListener('click', () => {
+      const card = modal?.querySelector('.modal-card');
+      if (card) {
+        if (!document.fullscreenElement) {
+          card.requestFullscreen?.().catch(() => {});
+        } else {
+          document.exitFullscreen?.().catch(() => {});
+        }
+      }
+    });
+  }
+}
+
+// --- WHATSAPP FIELD MARSHAL BROADCAST & BOT CONTROLLER ---
+function initWhatsAppBroadcastManager() {
+  const btnOpen = document.getElementById('btn-open-whatsapp-broadcast');
+  const modal = document.getElementById('modal-whatsapp-broadcast');
+  const btnClose = document.getElementById('btn-close-whatsapp-modal');
+  const btnCancel = document.getElementById('btn-cancel-wa-modal');
+  const btnSubmit = document.getElementById('btn-submit-wa-broadcast');
+  const textarea = document.getElementById('wa-broadcast-message');
+  const presetBtns = document.querySelectorAll('.btn-wa-preset');
+
+  if (btnOpen && modal) {
+    btnOpen.addEventListener('click', () => {
+      modal.classList.remove('hidden');
+      if (textarea) textarea.focus();
+    });
+  }
+
+  const closeModal = () => {
+    if (modal) modal.classList.add('hidden');
+  };
+
+  if (btnClose) btnClose.addEventListener('click', closeModal);
+  if (btnCancel) btnCancel.addEventListener('click', closeModal);
+  if (modal) {
+    modal.addEventListener('click', (e) => {
+      if (e.target === modal) closeModal();
+    });
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && !modal.classList.contains('hidden')) closeModal();
+    });
+  }
+
+  presetBtns.forEach(btn => {
+    btn.addEventListener('click', () => {
+      if (textarea && btn.dataset.preset) {
+        textarea.value = btn.dataset.preset;
+      }
+    });
+  });
+
+  if (btnSubmit) {
+    btnSubmit.addEventListener('click', async () => {
+      const messageText = textarea?.value?.trim();
+      if (!messageText) {
+        if (typeof createToast === 'function') createToast('Please enter a broadcast message.', 'info');
+        return;
+      }
+
+      btnSubmit.textContent = '⏳ Blasting WhatsApp Dispatch...';
+      try {
+        const res = await fetch('/api/notify/whatsapp-all', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ messageText })
+        });
+        const data = await res.json();
+        if (data.success) {
+          if (typeof createToast === 'function') createToast(`💬 WhatsApp broadcast dispatched to ${data.count || 3} coordinators!`, 'success');
+          if (typeof playSuccessSfx === 'function') playSuccessSfx();
+          if (textarea) textarea.value = '';
+          closeModal();
+        } else {
+          if (typeof createToast === 'function') createToast(`Dispatch notice: ${data.error || 'Failed'}`, 'warning');
+        }
+      } catch (err) {
+        if (typeof createToast === 'function') createToast('WhatsApp broadcast network failed.', 'conflict');
+      } finally {
+        btnSubmit.textContent = '🚀 Blast WhatsApp Broadcast';
+      }
+    });
+  }
+}
+
+// ============================================================================
+// WHOLE-SYSTEM CROSS-PLATFORM SYNCHRONIZATION EVENT HANDLERS
+// Ensures edge perception sensors, mobile coordinator dispatches, walkie-talkie
+// mesh, turnstiles, and supervisor audit ledger correlate into Central Command.
+// ============================================================================
+
+window.handleTaskUpdate = function (task) {
+  if (!task) return;
+  const statusIcon = task.status === 'RESOLVED' ? '✅' : task.status === 'CLAIMED' ? '✋' : '📋';
+  const logType = task.status === 'RESOLVED' ? 'success' : task.status === 'CLAIMED' ? 'action' : 'conflict';
+  const claimedText = (task.assignedTo || task.claimedBy) ? ` (by ${task.assignedTo || task.claimedBy})` : '';
+
+  if (typeof appendLog === 'function') {
+    appendLog(`[TASK DISPATCH] ${statusIcon} Task [${task.id || 'task'}]: "${task.title || task.action || 'Incident'}" — Status: ${task.status}${claimedText}`, logType);
+  }
+
+  if (typeof createToast === 'function') {
+    const toastTitle = task.status === 'RESOLVED'
+      ? '✅ Incident Task Resolved'
+      : task.status === 'CLAIMED'
+        ? '✋ Incident Task Claimed'
+        : '📋 New Incident Task Dispatched';
+    createToast(`${toastTitle}: "${task.title || task.action || task.id}"${claimedText}`, task.status === 'RESOLVED' ? 'success' : 'info');
+  }
+
+  const auditBox = document.getElementById('admin-audit-log-container');
+  if (auditBox) {
+    const line = document.createElement('div');
+    line.className = `admin-audit-line ${task.status === 'RESOLVED' ? 'success' : 'info'}`;
+    line.textContent = `[${new Date().toLocaleTimeString()}] ${statusIcon} TASK ${task.status}: ${task.title || task.action} ${claimedText}`;
+    auditBox.insertBefore(line, auditBox.firstChild);
+  }
+};
+
+window.handleQuickActionDispatch = function (data) {
+  if (!data) return;
+  const label = data.label || data.action || 'Tactical Action';
+  const sender = data.sender || 'Mobile Coordinator';
+  const time = data.timestamp || new Date().toLocaleTimeString();
+
+  if (typeof appendLog === 'function') {
+    appendLog(`[TACTICAL DISPATCH] ⚡ Action "${label}" dispatched by ${sender}`, 'action');
+  }
+
+  if (typeof createToast === 'function') {
+    createToast(`⚡ Field Action Dispatched: ${label} (by ${sender})`, 'warning');
+  }
+
+  const auditBox = document.getElementById('admin-audit-log-container');
+  if (auditBox) {
+    const line = document.createElement('div');
+    line.className = 'admin-audit-line conflict';
+    line.textContent = `[${time}] ⚡ TACTICAL DISPATCH: ${label} triggered by ${sender}`;
+    auditBox.insertBefore(line, auditBox.firstChild);
+  }
+};
+
+window.handleMeshMessage = function (data) {
+  if (!data) return;
+  const chatBox = document.getElementById('swarm-chat-messages');
+  if (chatBox) {
+    const bubble = document.createElement('div');
+    bubble.className = 'chat-bubble liaison';
+    bubble.innerHTML = `
+      <span class="chat-time">${data.timestamp || new Date().toLocaleTimeString()}</span>
+      <span class="chat-sender">📱 ${data.sender || 'Mobile Coordinator'} ➔ ${data.recipient || 'All Channels'}</span>
+      <span class="chat-text">${data.text || ''}</span>
+    `;
+    chatBox.appendChild(bubble);
+    if (chatBox.parentElement) {
+      chatBox.parentElement.scrollTop = chatBox.parentElement.scrollHeight;
+    }
+  }
+
+  if (typeof appendLog === 'function') {
+    appendLog(`[WALKIE-TALKIE MESH] 📻 ${data.sender || 'Coordinator'}: "${data.text || ''}"`, 'system');
+  }
+
+  if (typeof createToast === 'function' && data.text) {
+    createToast(`📻 Mesh Comms (${data.sender || 'Field'}): "${data.text}"`, 'info');
+  }
+};
+
+window.handleBadgeScanned = function (data) {
+  if (!data) return;
+  const name = data.attendeeName || 'Attendee';
+  const badgeId = data.badgeId || 'GATE-PASS';
+  const gate = data.gate || data.gateName || 'Main Turnstile';
+
+  if (typeof appendLog === 'function') {
+    appendLog(`[TICKET GATE ADMISSION] 🎟️ ${name} (${badgeId}) validated at ${gate}`, 'system');
+  }
+
+  if (typeof createToast === 'function') {
+    createToast(`🎟️ Admission Verified: ${name} @ ${gate}`, 'info');
+  }
+};
+
+window.handleSupervisorActionLogged = function (data) {
+  if (!data) return;
+  const by = data.overriddenBy || 'Safety Supervisor';
+  const dec = data.decision || 'Manual Override';
+  const sig = data.cryptoSignature || 'SHA-256';
+  const time = data.timestamp || new Date().toLocaleTimeString();
+
+  if (typeof appendLog === 'function') {
+    appendLog(`[SUPERVISOR ACTION] 🛡️ ${dec} authorized by ${by} [Sig: ${sig}]`, 'action');
+  }
+
+  const logBox = document.getElementById('fm-modal-interventions-log');
+  if (logBox) {
+    if (logBox.textContent.includes('No emergency supervisor overrides')) {
+      logBox.innerHTML = '';
+    }
+    const entry = document.createElement('div');
+    entry.style.cssText = 'padding:4px 0; border-bottom:1px dashed #ca8a04; font-family:var(--font-mono);';
+    entry.innerHTML = `<strong>[${time}]</strong> 🛡️ ${dec} — <em>${by}</em> <span style="font-size:0.65rem; color:#854d0e;">(${sig})</span>`;
+    logBox.insertBefore(entry, logBox.firstChild);
+  }
+
+  if (typeof createToast === 'function') {
+    createToast(`🛡️ Supervisor Action Recorded: ${dec}`, 'success');
+  }
+};
+
+window.handleRoomsUpdate = function (data) {
+  if (!data) return;
+  if (data.rooms && typeof graphState !== 'undefined' && graphState && graphState.halls) {
+    Object.keys(data.rooms).forEach(k => {
+      if (graphState.halls[k]) {
+        if (data.rooms[k].occupancy !== undefined) graphState.halls[k].currentOccupancy = data.rooms[k].occupancy;
+        if (data.rooms[k].capacity !== undefined) graphState.halls[k].capacity = data.rooms[k].capacity;
+      }
+    });
+  }
+  if (typeof updateCounters === 'function') updateCounters();
+  if (typeof safeSyncUI === 'function') safeSyncUI(selectedNodeId);
+};
+
+window.handleSessionRevoked = function (data) {
+  if (!data) return;
+  const auditBox = document.getElementById('admin-audit-log-container');
+  if (auditBox) {
+    const line = document.createElement('div');
+    line.className = 'admin-audit-line conflict';
+    line.textContent = `[${data.timestamp || new Date().toLocaleTimeString()}] ⛔ SESSION REVOKED: Terminal for "${data.name || 'Operator'}" (${data.email || 'N/A'}) revoked by ${data.revokedBy || 'Administrator'}`;
+    auditBox.insertBefore(line, auditBox.firstChild);
+  }
+  const diagSessions = document.getElementById('admin-diag-sessions');
+  if (diagSessions) {
+    let token = null;
+    try { token = localStorage.getItem('delta_auth_token'); } catch (_) {}
+    if (token) {
+      fetch('/api/admin/sessions', { headers: { 'Authorization': 'Bearer ' + token } })
+        .then(r => r.ok ? r.json() : null)
+        .then(res => {
+          if (res && typeof res.activeCount === 'number') {
+            diagSessions.textContent = `${res.activeCount} Active Session${res.activeCount === 1 ? '' : 's'}`;
+          }
+        }).catch(() => {});
+    }
+  }
+};
+

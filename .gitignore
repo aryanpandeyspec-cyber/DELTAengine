@@ -10,4 +10,9 @@ extracted_assets/
 __pycache__/
 frontend/audio_announcements/*.mp3
 backend/data/*.json
+backend/data/*.sqlite*
+data/
 scratch/
+
+*.apk
+*.exe

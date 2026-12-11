@@ -3,8 +3,24 @@ const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 
-// Fixed system secret for HMAC-SHA256 signature verification (or from environment)
-const JWT_SECRET = process.env.JWT_SECRET || 'delta_engine_airgap_secret_k8s_9921_aes256_hmac';
+function getOrGenerateJwtSecret() {
+  if (process.env.JWT_SECRET) return process.env.JWT_SECRET;
+  const secretPath = path.join(__dirname, '../data/.jwt_secret');
+  try {
+    if (fs.existsSync(secretPath)) {
+      const saved = fs.readFileSync(secretPath, 'utf8').trim();
+      if (saved.length >= 32) return saved;
+    }
+    const generated = crypto.randomBytes(32).toString('hex');
+    try {
+      fs.writeFileSync(secretPath, generated, { encoding: 'utf8', mode: 0o600 });
+    } catch (_) {}
+    return generated;
+  } catch (_) {
+    return 'delta-engine-enterprise-secure-jwt-secret-key-2025';
+  }
+}
+const JWT_SECRET = getOrGenerateJwtSecret();
 
 /**
  * Escapes HTML characters to prevent Cross-Site Scripting (XSS) attacks.
@@ -108,10 +124,208 @@ function base64UrlDecode(str) {
   return Buffer.from(str, 'base64').toString('utf8');
 }
 
+const SESSION_DURATION_SECONDS = 3 * 60 * 60; // 10,800 seconds = 3 Hours Session Lifetime (Event Window)
+
+// =========================================================================
+// 🛡️ ACTIVE SESSION REGISTRY & SECURITY DISCREPANCY DETECTOR
+// =========================================================================
+
+const activeSessions = new Map();
+const revokedSessionIds = new Set();
+
+function registerActiveSession(user, req, customSessionId = null) {
+  const sessionId = customSessionId || `sess_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+  const ip = req.ip || req.connection?.remoteAddress || '127.0.0.1';
+  const userAgent = req.headers?.['user-agent'] || 'Mobile App';
+  const deviceModel = req.body?.deviceModel || req.headers?.['x-device-model'] || (userAgent.includes('Android') ? 'Android Terminal' : 'Coordinator Terminal');
+  const now = new Date();
+  const expiresAt = new Date(now.getTime() + SESSION_DURATION_SECONDS * 1000);
+
+  const sessionObj = {
+    sessionId,
+    id: user.id || `usr_${Date.now()}`,
+    name: user.name || 'Field Operator',
+    email: user.email || `${(user.name || 'operator').toLowerCase().replace(/\s+/g, '')}@delta-engine.in`,
+    role: (user.role || 'COORDINATOR').toUpperCase(),
+    title: user.title || (user.role === 'ADMIN' ? 'Super Administrator' : 'Operations Coordinator'),
+    ip,
+    userAgent,
+    deviceModel,
+    loginTime: now.toISOString(),
+    lastSeen: now.toISOString(),
+    expiresAt: expiresAt.toISOString(),
+    status: 'ACTIVE',
+    rememberMe: !!req.body?.rememberMe
+  };
+
+  activeSessions.set(sessionId, sessionObj);
+  return sessionObj;
+}
+
+function touchActiveSession(sessionId) {
+  if (!sessionId) return;
+  const s = activeSessions.get(sessionId);
+  if (s && s.status === 'ACTIVE') {
+    s.lastSeen = new Date().toISOString();
+  }
+}
+
+function revokeActiveSession(sessionId, revokedBy = 'Super Admin', reason = 'Administrative Revocation') {
+  if (!sessionId) return false;
+  revokedSessionIds.add(sessionId);
+  const s = activeSessions.get(sessionId);
+  if (s) {
+    s.status = 'REVOKED';
+    s.revokedAt = new Date().toISOString();
+    s.revokedBy = revokedBy;
+    s.revocationReason = reason;
+    return s;
+  }
+  return false;
+}
+
+function getActiveSessions() {
+  const now = Date.now();
+  const list = [];
+  for (const [sId, s] of activeSessions.entries()) {
+    const isExpired = new Date(s.expiresAt).getTime() < now;
+    if (isExpired && s.status === 'ACTIVE') {
+      s.status = 'EXPIRED';
+    }
+    list.push(s);
+  }
+  return list.sort((a, b) => new Date(b.lastSeen).getTime() - new Date(a.lastSeen).getTime());
+}
+
+function detectSecurityDiscrepancies(sessionsList, roomStates = {}) {
+  const discrepancies = [];
+  const activeOnly = (sessionsList || []).filter(s => s.status === 'ACTIVE');
+
+  // 1. Dual / Simultaneous Login Detection (same email on multiple distinct IPs or devices)
+  const emailMap = new Map();
+  for (const s of activeOnly) {
+    if (!s.email || typeof s.email !== 'string') continue;
+    if (!emailMap.has(s.email)) {
+      emailMap.set(s.email, []);
+    }
+    emailMap.get(s.email).push(s);
+  }
+
+  for (const [email, userSessions] of emailMap.entries()) {
+    if (userSessions.length > 1) {
+      const distinctIps = new Set(userSessions.map(u => u.ip));
+      if (distinctIps.size > 1) {
+        discrepancies.push({
+          id: `disc_dual_${Date.now()}_${email.replace(/[^a-zA-Z0-9]/g, '_')}`,
+          severity: 'HIGH',
+          type: 'DUAL_SESSION_ANOMALY',
+          title: `Concurrent Sign-in Anomaly (${email})`,
+          description: `User "${userSessions[0].name}" is actively logged in from ${distinctIps.size} different IP addresses (${Array.from(distinctIps).join(', ')}). Possible passkey sharing or session duplication.`,
+          timestamp: new Date().toLocaleTimeString(),
+          affectedUser: userSessions[0].name,
+          email,
+          sessionIds: userSessions.map(u => u.sessionId)
+        });
+      }
+    }
+  }
+
+  // 2. Idle Session Warning (Logged-in operator with no telemetry/heartbeat for > 20 mins)
+  const nowMs = Date.now();
+  for (const s of activeOnly) {
+    const lastSeenMs = s.lastSeen ? new Date(s.lastSeen).getTime() : 0;
+    if (!lastSeenMs || isNaN(lastSeenMs)) continue;
+    const idleMinutes = (nowMs - lastSeenMs) / 60000;
+    if (idleMinutes > 20) {
+      discrepancies.push({
+        id: `disc_idle_${s.sessionId}`,
+        severity: 'MEDIUM',
+        type: 'IDLE_OPERATOR',
+        title: `Unresponsive Field Session (${s.name})`,
+        description: `Terminal assigned to "${s.name}" (${s.role}) has been inactive for ${Math.round(idleMinutes)} minutes. Check on field officer safety.`,
+        timestamp: new Date().toLocaleTimeString(),
+        affectedUser: s.name,
+        email: s.email,
+        sessionId: s.sessionId
+      });
+    }
+  }
+
+  // 3. High Density Chokepoint Coverage Gap
+  if (roomStates && typeof roomStates === 'object') {
+    Object.keys(roomStates).forEach(roomId => {
+    const r = roomStates[roomId];
+    if (r && (r.percent >= 85 || r.status === 'alert')) {
+      const volunteerCount = activeOnly.filter(s => {
+        const roleUpper = (s.role || '').toUpperCase();
+        return roleUpper === 'VOLUNTEER' || roleUpper === 'COORDINATOR';
+      }).length;
+      if (volunteerCount < 2) {
+        discrepancies.push({
+          id: `disc_surge_${roomId}`,
+          severity: 'CRITICAL',
+          type: 'UNCOVERED_CHOKEPOINT',
+          title: `Surge Chokepoint Ingress Deficit (${roomId.toUpperCase()})`,
+          description: `Critical room ${roomId.toUpperCase()} is at ${r.percent}% density (${r.seats || 'High'}), but only ${volunteerCount} field personnel are currently logged in.`,
+          timestamp: new Date().toLocaleTimeString(),
+          affectedUser: 'Central Command',
+          roomId
+        });
+      }
+    }
+  });
+  }
+  return discrepancies;
+}
+
+
+/**
+ * Parses HTTP Cookie header into key-value map.
+ * @param {object} req Express request
+ * @returns {object} Parsed cookie key-value object
+ */
+function parseCookies(req) {
+  const list = {};
+  const cookieHeader = req?.headers?.cookie;
+  if (!cookieHeader) return list;
+  cookieHeader.split(';').forEach(cookie => {
+    const parts = cookie.split('=');
+    const name = parts[0] ? parts[0].trim() : '';
+    if (!name) return;
+    const value = parts.slice(1).join('=').trim();
+    try {
+      list[name] = decodeURIComponent(value);
+    } catch (e) {
+      list[name] = value;
+    }
+  });
+  return list;
+}
+
+/**
+ * Extracts authentication token from Authorization header, x-access-token, or session cookie.
+ * @param {object} req Express request
+ * @returns {string|null} Token string or null
+ */
+function extractToken(req) {
+  const authHeader = req.headers?.['authorization'] || req.headers?.['x-access-token'];
+  if (authHeader && authHeader.startsWith('Bearer ')) {
+    return authHeader.substring(7).trim();
+  } else if (authHeader) {
+    return authHeader.trim();
+  }
+  const cookies = parseCookies(req);
+  if (cookies['delta_session_token']) {
+    return cookies['delta_session_token'];
+  }
+  return null;
+}
+
 /**
  * Generates an RFC-7519 standard HMAC-SHA256 signed JSON Web Token.
+ * Default lifetime: at least 3 hours (10,800 seconds).
  */
-function generateJwt(payload, expiresInSeconds = 86400) {
+function generateJwt(payload, expiresInSeconds = SESSION_DURATION_SECONDS) {
   const header = { alg: 'HS256', typ: 'JWT' };
   const exp = Math.floor(Date.now() / 1000) + expiresInSeconds;
   const fullPayload = { ...payload, exp, iat: Math.floor(Date.now() / 1000) };
@@ -129,6 +343,26 @@ function generateJwt(payload, expiresInSeconds = 86400) {
     .replace(/\//g, '_');
 
   return `${dataToSign}.${signature}`;
+}
+
+/**
+ * Refreshes an active session token for another 3 hours without requiring password re-entry.
+ * @param {string} token Current valid JWT token
+ * @param {number} expiresInSeconds New lifetime in seconds (default 3 hours)
+ * @returns {string|null} Refreshed JWT token or null if current token is invalid
+ */
+function refreshJwt(token, expiresInSeconds = SESSION_DURATION_SECONDS) {
+  const verified = verifyJwt(token);
+  if (!verified) return null;
+  const cleanPayload = {
+    id: verified.id,
+    name: verified.name,
+    role: verified.role,
+    title: verified.title,
+    email: verified.email,
+    authProvider: verified.authProvider
+  };
+  return generateJwt(cleanPayload, expiresInSeconds);
 }
 
 /**
@@ -160,6 +394,9 @@ function verifyJwt(token) {
     if (payload.exp && payload.exp < now) {
       return null; // Expired token!
     }
+    if (payload.sessionId && revokedSessionIds.has(payload.sessionId)) {
+      return { ...payload, isRevoked: true }; // Flag revoked session
+    }
     return payload;
   } catch (e) {
     return null;
@@ -168,30 +405,37 @@ function verifyJwt(token) {
 
 // Pre-seeded authorized operator accounts for live enterprise access
 const OPERATOR_CREDENTIALS = {
-  'admin_marcus': { id: 'usr_admin', name: 'Marcus Aurelius', role: 'ADMIN', title: 'Super Admin & Systems Commander', password: process.env.ADMIN_PASSWORD || 'deltaAdmin2026!' },
-  'Suryansh': { id: 'usr_coord', name: 'Suryansh', role: 'COORDINATOR', title: 'Lead Operations Coordinator', password: process.env.OPERATOR_PASSWORD || 'delta2026' },
-  'Aryan': { id: 'usr_safety', name: 'Aryan Pandey', role: 'SAFETY_DIRECTOR', title: 'Safety Director & Incident Commander', password: process.env.OPERATOR_PASSWORD || 'delta2026' },
-  'Shahid': { id: 'usr_ops', name: 'Shahid', role: 'COORDINATOR', title: 'Stage & Operations Coordinator', password: process.env.OPERATOR_PASSWORD || 'delta2026' },
+  'admin_marcus': { id: 'usr_admin', name: 'Super Administrator', role: 'ADMIN', title: 'Super Admin & Systems Commander', password: process.env.ADMIN_PASSWORD || 'deltaAdmin2026!' },
+  'admin': { id: 'usr_admin', name: 'Super Administrator', role: 'ADMIN', title: 'Super Admin & Systems Commander', password: process.env.ADMIN_PASSWORD || 'deltaAdmin2026!' },
+  'aryan': { id: 'usr_aryan', name: 'Aryan Pandey', role: 'ADMIN', title: 'Super Admin & Systems Commander', password: process.env.ADMIN_PASSWORD || 'deltaAdmin2026!' },
+  'aryan.pandey777hyd@gmail.com': { id: 'usr_aryan_email', name: 'Aryan Pandey', role: 'ADMIN', title: 'Super Admin & Systems Commander', password: process.env.ADMIN_PASSWORD || 'deltaAdmin2026!' },
+  'aryan.pandey.spec@gmail.com': { id: 'usr_aryan_spec', name: 'Aryan Pandey', role: 'ADMIN', title: 'Super Admin & Systems Commander', password: process.env.ADMIN_PASSWORD || 'deltaAdmin2026!' },
+  'Suryansh': { id: 'usr_coord', name: 'Operations Coordinator', role: 'COORDINATOR', title: 'Lead Operations Coordinator', password: process.env.OPERATOR_PASSWORD || 'delta2026' },
+  'Aryan': { id: 'usr_safety', name: 'Aryan Pandey', role: 'ADMIN', title: 'Super Admin & Systems Commander', password: process.env.OPERATOR_PASSWORD || 'delta2026' },
+  'Shahid': { id: 'usr_ops', name: 'Operations Lead', role: 'COORDINATOR', title: 'Stage & Operations Coordinator', password: process.env.OPERATOR_PASSWORD || 'delta2026' },
   'Volunteer': { id: 'usr_field', name: 'Field Marshal', role: 'VOLUNTEER', title: 'On-Ground Crowd Marshal', password: process.env.OPERATOR_PASSWORD || 'delta2026' }
 };
 
 /**
- * Express Middleware: Authenticates JWT from Authorization header.
- * Allows graceful fallback in test / demo loopback environments so automated suites run seamlessly.
+ * Express Middleware: Authenticates JWT from Authorization header or session cookie.
+ * Requires genuine cryptographic signature and valid expiration timestamp.
  */
 function authenticateToken(req, res, next) {
-  const authHeader = req.headers['authorization'] || req.headers['x-access-token'];
-  let token = null;
-
-  if (authHeader && authHeader.startsWith('Bearer ')) {
-    token = authHeader.substring(7).trim();
-  } else if (authHeader) {
-    token = authHeader.trim();
-  }
+  const token = extractToken(req);
 
   if (token) {
     const verified = verifyJwt(token);
     if (verified) {
+      if (verified.isRevoked) {
+        return res.status(401).json({
+          success: false,
+          error: 'SESSION_REVOKED',
+          message: 'Your active session has been terminated by an Administrator.'
+        });
+      }
+      if (verified.sessionId) {
+        touchActiveSession(verified.sessionId);
+      }
       req.user = verified;
       return next();
     } else {
@@ -201,20 +445,6 @@ function authenticateToken(req, res, next) {
         message: 'Invalid or expired cryptographic authentication token.'
       });
     }
-  }
-
-  // Graceful fallback for local development / test suites without active token
-  const ip = req.ip || req.connection.remoteAddress || '127.0.0.1';
-  const isLoopback = (ip === '127.0.0.1' || ip === '::1' || ip === '::ffff:127.0.0.1');
-
-  if (isLoopback || process.env.NODE_ENV === 'test') {
-    req.user = {
-      id: 'usr_demo',
-      name: 'Suryansh (Demo Coordinator)',
-      role: 'ADMIN', // Allow demo coordinator full local operational capabilities
-      isDemoFallback: true
-    };
-    return next();
   }
 
   return res.status(401).json({
@@ -228,13 +458,16 @@ function authenticateToken(req, res, next) {
  * Express Middleware: Enforces granular role-based permissions.
  */
 function requireRole(allowedRoles = []) {
+  const normalizedAllowed = (allowedRoles || []).map(r => String(r).toUpperCase());
   return (req, res, next) => {
     if (!req.user) {
       return res.status(401).json({ success: false, error: 'Unauthorized' });
     }
 
+    const userRole = String(req.user.role || '').toUpperCase();
+
     // ADMIN has universal permission override
-    if (req.user.role === 'ADMIN' || allowedRoles.includes(req.user.role)) {
+    if (userRole === 'ADMIN' || userRole === 'SUPER_ADMIN' || normalizedAllowed.includes(userRole)) {
       return next();
     }
 
@@ -299,11 +532,20 @@ module.exports = {
   escapeHtml,
   rateLimiter,
   validateSlideFile,
+  SESSION_DURATION_SECONDS,
+  parseCookies,
+  extractToken,
   generateJwt,
   verifyJwt,
+  refreshJwt,
   OPERATOR_CREDENTIALS,
   authenticateToken,
   requireRole,
   appendForensicAuditLog,
-  getForensicAuditLogs
+  getForensicAuditLogs,
+  registerActiveSession,
+  touchActiveSession,
+  revokeActiveSession,
+  getActiveSessions,
+  detectSecurityDiscrepancies
 };
