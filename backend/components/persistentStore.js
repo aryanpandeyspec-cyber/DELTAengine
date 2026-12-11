@@ -117,6 +117,7 @@ function persistStateDebounced(db, delayMs = 600) {
       // 3. Atomic rename to target state file (Guarantees zero 0-byte corruption on power loss)
       fs.renameSync(tmpFile, STATE_FILE);
     } catch (err) {
+      try { if (typeof tmpFile === 'string' && fs.existsSync(tmpFile)) fs.unlinkSync(tmpFile); } catch (_) {}
       console.warn('[PersistentStore] Failed to write atomic state snapshot:', err.message);
     }
   }, delayMs);

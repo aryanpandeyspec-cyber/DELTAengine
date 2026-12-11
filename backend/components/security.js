@@ -2,6 +2,7 @@
 const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
+const sqliteStore = require('./sqliteStore');
 
 function getOrGenerateJwtSecret() {
   if (process.env.JWT_SECRET) return process.env.JWT_SECRET;
@@ -173,6 +174,11 @@ function touchActiveSession(sessionId) {
 function revokeActiveSession(sessionId, revokedBy = 'Super Admin', reason = 'Administrative Revocation') {
   if (!sessionId) return false;
   revokedSessionIds.add(sessionId);
+  try {
+    const s = activeSessions.get(sessionId);
+    const expMs = s?.expiresAt ? new Date(s.expiresAt).getTime() : (Date.now() + SESSION_DURATION_SECONDS * 1000);
+    sqliteStore.recordRevokedToken(sessionId, 'SESSION_ID', expMs, revokedBy, reason);
+  } catch (_) {}
   const s = activeSessions.get(sessionId);
   if (s) {
     s.status = 'REVOKED';
@@ -360,6 +366,7 @@ function refreshJwt(token, expiresInSeconds = SESSION_DURATION_SECONDS) {
     role: verified.role,
     title: verified.title,
     email: verified.email,
+    sessionId: verified.sessionId,
     authProvider: verified.authProvider
   };
   return generateJwt(cleanPayload, expiresInSeconds);
@@ -384,7 +391,9 @@ function verifyJwt(token) {
     .replace(/\+/g, '-')
     .replace(/\//g, '_');
 
-  if (signature !== expectedSignature) {
+  const sigBuf = Buffer.from(signature, 'utf8');
+  const expBuf = Buffer.from(expectedSignature, 'utf8');
+  if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
     return null; // Signature mismatch!
   }
 
@@ -394,7 +403,8 @@ function verifyJwt(token) {
     if (payload.exp && payload.exp < now) {
       return null; // Expired token!
     }
-    if (payload.sessionId && revokedSessionIds.has(payload.sessionId)) {
+    if (payload.sessionId && (revokedSessionIds.has(payload.sessionId) || sqliteStore.isTokenOrSessionRevoked(payload.sessionId))) {
+      revokedSessionIds.add(payload.sessionId);
       return { ...payload, isRevoked: true }; // Flag revoked session
     }
     return payload;
@@ -411,7 +421,7 @@ const OPERATOR_CREDENTIALS = {
   'aryan.pandey777hyd@gmail.com': { id: 'usr_aryan_email', name: 'Aryan Pandey', role: 'ADMIN', title: 'Super Admin & Systems Commander', password: process.env.ADMIN_PASSWORD || 'deltaAdmin2026!' },
   'aryan.pandey.spec@gmail.com': { id: 'usr_aryan_spec', name: 'Aryan Pandey', role: 'ADMIN', title: 'Super Admin & Systems Commander', password: process.env.ADMIN_PASSWORD || 'deltaAdmin2026!' },
   'Suryansh': { id: 'usr_coord', name: 'Operations Coordinator', role: 'COORDINATOR', title: 'Lead Operations Coordinator', password: process.env.OPERATOR_PASSWORD || 'delta2026' },
-  'Aryan': { id: 'usr_safety', name: 'Aryan Pandey', role: 'ADMIN', title: 'Super Admin & Systems Commander', password: process.env.OPERATOR_PASSWORD || 'delta2026' },
+  'Aryan': { id: 'usr_safety', name: 'Aryan Pandey', role: 'SAFETY_DIRECTOR', title: 'Safety & Life-Safety Director', password: process.env.OPERATOR_PASSWORD || 'delta2026' },
   'Shahid': { id: 'usr_ops', name: 'Operations Lead', role: 'COORDINATOR', title: 'Stage & Operations Coordinator', password: process.env.OPERATOR_PASSWORD || 'delta2026' },
   'Volunteer': { id: 'usr_field', name: 'Field Marshal', role: 'VOLUNTEER', title: 'On-Ground Crowd Marshal', password: process.env.OPERATOR_PASSWORD || 'delta2026' }
 };

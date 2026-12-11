@@ -4,7 +4,7 @@
   "description": "Agentic & Self-Healing Event Operating System for DELTA ENGINE",
   "main": "backend/server.js",
   "scripts": {
-    "dev": "node --watch-path=backend backend/server.js",
+    "dev": "node --watch-path=backend/server.js --watch-path=backend/components backend/server.js",
     "start": "node backend/server.js",
     "test": "node tests/runAllTests.js && node tests/admin_auth_session_test.js && node tests/supabase_auth_suite_test.js && node tests/cad_blueprint_suite_test.js",
     "test:cad": "node tests/cad_blueprint_suite_test.js",

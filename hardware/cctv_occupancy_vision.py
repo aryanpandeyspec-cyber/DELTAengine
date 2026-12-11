@@ -9,8 +9,19 @@ and alerts coordinators & volunteers when room is FULL or EMPTY.
 import sys
 import os
 import time
+import random
 import argparse
 import requests
+
+def build_device_headers():
+    ts = str(int(time.time() * 1000))
+    nonce = f"camvis-{ts}-{random.randint(100000, 999999)}"
+    key = os.environ.get("SENSOR_API_KEY") or os.environ.get("DEVICE_SECRET") or os.environ.get("DELTA_DEVICE_KEY") or "delta-sensor-device-key-2026"
+    return {
+        "x-device-token": key,
+        "x-timestamp": ts,
+        "x-nonce": nonce,
+    }
 import cv2
 import numpy as np
 
@@ -362,7 +373,7 @@ def run_vision_loop():
                     "source": "Zebronics ZEB-CRYSTAL PRO 480p CCTV"
                 }
                 try:
-                    res = requests.post(api_url, json=payload, timeout=0.8)
+                    res = requests.post(api_url, json=payload, headers=build_device_headers(), timeout=0.8)
                     if res.status_code == 200:
                         icon = "🔴" if status == "ROOM_FULL" else "⚪" if status == "EMPTY" else "🟢"
                         print(f"{icon} [CCTV POST] Occupied: {occupied_pct}% | Empty: {empty_pct}% | Count: {total_people}/{capacity} | Status: {status}")

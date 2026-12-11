@@ -426,6 +426,9 @@ function initWebSockets() {
         if (typeof window.handleCctvOccupancyUpdate === 'function') {
           window.handleCctvOccupancyUpdate(payload.data);
         }
+        if (typeof window.syncSpatialRenderers === 'function' && payload.data) {
+          window.syncSpatialRenderers(payload.data);
+        }
         break;
 
       case 'VOLUNTEER_ALERT':
@@ -456,6 +459,9 @@ function initWebSockets() {
         if (typeof window.handleRoomOccupancyUpdate === 'function') {
           window.handleRoomOccupancyUpdate(payload.data);
         }
+        if (typeof window.syncSpatialRenderers === 'function' && payload.data) {
+          window.syncSpatialRenderers(payload.data);
+        }
         break;
 
       case 'GEMINI_OCCLUSION_ALERT':
@@ -484,6 +490,9 @@ function initWebSockets() {
         break;
 
       case 'OPERATIONAL_INCIDENT_RESOLVED':
+        if (typeof window.syncSpatialRenderers === 'function' && payload.data) {
+          window.syncSpatialRenderers({ ...payload.data, resolved: true });
+        }
         if (payload.data && payload.data.notifications && payload.data.notifications.length > 0) {
           payload.data.notifications.forEach(n => {
             if (typeof createToast === 'function') createToast(n.message, n.type || 'warning');

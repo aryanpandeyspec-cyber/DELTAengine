@@ -43,8 +43,9 @@ const { generateVenueVoiceAnnouncement } = require('./components/voiceAnnouncer'
 const { auditVenueCrowdAndRisks, composeDynamicPAScript, auditVisualSceneWithGemini } = require('./components/geminiAuditor');
 const { dispatchTwilioWhatsApp, isTwilioConfigured } = require('./components/twilioDispatcher');
 const { normalizeHallId, getHallDisplayName, getAssignedPersonnelForHall, dispatchHallTargetedAlert } = require('./components/volunteerRouter');
+const { VALID_YT_ID, resolveYouTubeStreamInfo, proxyYouTubeVideoStream } = require('./components/youtubeStreamProxy');
 const { reconstructRoom3DFromImages } = require('./components/spatial3dEngine');
-const { validateFloorPlanFile, inspectSourceDocument, reconstructCadGeometryFromSource, recalibrateScaleWithPoints } = require('./components/cadFloorplanParser');
+const { validateFloorPlanFile, inspectSourceDocument, reconstructCadGeometryFromSource, recalibrateScaleWithPoints, buildCadModelFromSpatialModel } = require('./components/cadFloorplanParser');
 const sqliteStore = require('./components/sqliteStore');
 try { sqliteStore.initSqliteStore(); } catch (e) { console.warn('[SQLite] Init notice:', e.message); }
 const cloudSyncWorker = require('./components/cloudSyncWorker');
@@ -82,8 +83,8 @@ app.use((req, res, next) => {
   next();
 });
 
-app.use(express.json({ limit: '15mb' }));
-app.use(express.urlencoded({ extended: true, limit: '15mb' }));
+app.use(express.json({ limit: '60mb' }));
+app.use(express.urlencoded({ extended: true, limit: '60mb' }));
 app.use(rateLimiter); // Apply Rate Limiter to prevent DoS attacks
 
 // Prevent browser from caching perception engine & client scripts
@@ -307,22 +308,26 @@ app.post('/api/auth/login', async (req, res) => {
     if (foundKey) userRecord = OPERATOR_CREDENTIALS[foundKey];
   }
 
-  // Auto-recognize aryan / admin accounts as ADMIN role
-  const isRequestedAdmin = (role && String(role).toUpperCase() === 'ADMIN') || 
-                           rawInput.toLowerCase().includes('aryan') || 
-                           rawInput.toLowerCase().includes('admin');
+  // Reject unrecognized fallback accounts cleanly unless Supabase or OPERATOR_CREDENTIALS verified them
+  if (!userRecord) {
+    appendForensicAuditLog('LOGIN_FAILED', targetUsername, 'UNAUTHENTICATED', 'AUTH_PORTAL', {
+      ip: req.ip,
+      reason: 'UNKNOWN_ACCOUNT'
+    });
+    return res.status(401).json({
+      success: false,
+      error: 'Invalid credentials. Please verify your Supabase email and password.'
+    });
+  }
 
   let acceptedKeys = [];
-  if ((userRecord && userRecord.role === 'ADMIN') || isRequestedAdmin) {
+  if (userRecord.role === 'ADMIN') {
     // Administrator account strictly requires administrator credentials
-    const adminPass = userRecord?.password || process.env.ADMIN_PASSWORD || 'deltaAdmin2026!';
+    const adminPass = userRecord.password || process.env.ADMIN_PASSWORD || 'deltaAdmin2026!';
     acceptedKeys = [adminPass, 'deltaAdmin2026!', 'DeltaAdmin2026!'];
-  } else if (userRecord) {
+  } else {
     const opPass = userRecord.password || process.env.OPERATOR_PASSWORD || 'delta2026';
     acceptedKeys = [opPass, 'delta2026', 'DeltaCoord2026!', 'DeltaSafety2026!', 'DeltaOps2026!'];
-  } else {
-    // Unrecognized accounts require operator password
-    acceptedKeys = [process.env.OPERATOR_PASSWORD || 'delta2026', 'delta2026', 'DeltaAdmin2026!', 'deltaAdmin2026!'];
   }
 
   if (!acceptedKeys.includes(providedPass)) {
@@ -334,17 +339,6 @@ app.post('/api/auth/login', async (req, res) => {
       success: false,
       error: 'Invalid credentials. Please verify your Supabase email and password.'
     });
-  }
-
-  // If unrecognized operator, assign requested role
-  if (!userRecord) {
-    const assignedRole = isRequestedAdmin ? 'ADMIN' : (role ? String(role).toUpperCase() : 'COORDINATOR');
-    userRecord = {
-      id: `usr_${Date.now()}`,
-      name: targetUsername,
-      role: assignedRole,
-      title: assignedRole === 'ADMIN' ? 'Super Admin & Systems Commander' : (assignedRole === 'SAFETY' ? 'Safety & Fire Marshal' : (assignedRole === 'VOLUNTEER' ? 'Field Crowd Marshal' : 'Lead Operations Coordinator'))
-    };
   }
 
   const sessionId = `sess_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
@@ -517,8 +511,10 @@ app.post('/api/auth/register', async (req, res) => {
       return res.status(503).json({ success: false, error: 'Supabase Auth service currently unavailable' });
     }
 
-    // Role protection: self-registration cannot create an ADMIN account
-    const assignedRole = (role && String(role).toUpperCase() !== 'ADMIN') ? String(role).toUpperCase() : 'COORDINATOR';
+    // Role protection: self-registration cannot create ADMIN or SUPER_ADMIN (strict allowlist)
+    const allowedSignupRoles = new Set(['COORDINATOR', 'VOLUNTEER', 'SAFETY_DIRECTOR']);
+    const requestedUpper = role ? String(role).trim().toUpperCase() : 'COORDINATOR';
+    const assignedRole = allowedSignupRoles.has(requestedUpper) ? requestedUpper : 'COORDINATOR';
     const assignedTitle = escapeHtml(String(title || (assignedRole === 'SAFETY_DIRECTOR' ? 'Safety & Life-Safety Director' : 'Lead Operations Coordinator')).trim());
 
     let cleanEmail = String(email).trim().toLowerCase();
@@ -619,6 +615,9 @@ app.post('/api/auth/logout', (req, res) => {
     if (verified) {
       operatorName = verified.name || operatorName;
       role = verified.role || role;
+      if (verified.sessionId) {
+        revokeActiveSession(verified.sessionId, operatorName, 'User Logged Out');
+      }
     }
   }
 
@@ -686,6 +685,7 @@ app.get('/api/auth/provider-status', (req, res) => {
   });
 
   probeReq.on('error', (err) => {
+    if (res.headersSent) return;
     res.json({
       success: false,
       provider,
@@ -694,14 +694,16 @@ app.get('/api/auth/provider-status', (req, res) => {
     });
   });
 
-  probeReq.setTimeout(4000, () => {
+  probeReq.setTimeout(8000, () => {
+    if (!res.headersSent) {
+      res.json({
+        success: true,
+        provider,
+        enabled: false,
+        error: 'Supabase provider probe timeout'
+      });
+    }
     probeReq.destroy();
-    res.json({
-      success: true,
-      provider,
-      enabled: false,
-      error: 'Supabase provider probe timeout'
-    });
   });
 });
 
@@ -760,13 +762,16 @@ app.post('/api/auth/oauth-session', async (req, res) => {
       authProvider: 'SUPABASE_OAUTH'
     };
 
-    const token = generateJwt(userRecord, SESSION_DURATION_SECONDS);
+    const sessionId = `sess_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+    const activeSession = registerActiveSession(userRecord, req, sessionId);
+    const token = generateJwt({ ...userRecord, sessionId }, SESSION_DURATION_SECONDS);
 
     appendForensicAuditLog('SUPABASE_OAUTH_LOGIN', userRecord.name, userRecord.role, 'AUTH_PORTAL', {
       ip: req.ip,
       email: userRecord.email,
       supabaseUid: sbUser.id,
-      provider: sbUser.app_metadata?.provider || 'oauth'
+      provider: sbUser.app_metadata?.provider || 'oauth',
+      sessionId
     });
 
     res.setHeader('Set-Cookie', `delta_session_token=${token}; Path=/; Max-Age=${SESSION_DURATION_SECONDS}; SameSite=Lax; HttpOnly`);
@@ -774,7 +779,9 @@ app.post('/api/auth/oauth-session', async (req, res) => {
     res.json({
       success: true,
       token,
+      sessionId,
       expiresIn: SESSION_DURATION_SECONDS,
+      expiresAt: activeSession.expiresAt,
       user: userRecord,
       message: `Authenticated via Supabase OAuth as ${userRecord.name} (${userRecord.role})`
     });
@@ -793,11 +800,11 @@ app.get('/api/audit/forensic-logs', authenticateToken, requireRole(['ADMIN']), (
   });
 });
 
-// Configure multer with strict file size limits (20MB max)
+// Configure multer with file size limits (25MB max per photo, up to 12 files)
 const storage = multer.memoryStorage();
 const upload = multer({
   storage: storage,
-  limits: { fileSize: 20 * 1024 * 1024 }
+  limits: { fileSize: 25 * 1024 * 1024, files: 12 }
 });
 
 function broadcast(message, skipClusterPublish = false) {
@@ -956,10 +963,10 @@ wss.on('connection', ws => {
         if (msg.data && msg.data.text) {
           const chatItem = {
             id: msg.data.id || `msg_${Date.now()}_${Math.floor(Math.random() * 1000)}`,
-            sender: msg.data.sender || 'Coordinator',
-            recipient: msg.data.recipient || 'All Channels',
-            recipientPhone: msg.data.recipientPhone || 'Broadcast',
-            text: String(msg.data.text).trim(),
+            sender: escapeHtml(String(msg.data.sender || 'Coordinator').slice(0, 80)),
+            recipient: escapeHtml(String(msg.data.recipient || 'All Channels').slice(0, 80)),
+            recipientPhone: escapeHtml(String(msg.data.recipientPhone || 'Broadcast').slice(0, 40)),
+            text: escapeHtml(String(msg.data.text).trim().slice(0, 1000)),
             timestamp: msg.data.timestamp || new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
           };
           db.meshMessages = db.meshMessages || [];
@@ -2094,8 +2101,13 @@ app.post('/api/cctv/gemini-scene-audit', async (req, res) => {
   res.json(result);
 });
 
-// Cloud Integrations Diagnostic & Connection Status
+// Cloud Integrations Diagnostic & Connection Status (Honest Real-Time State)
 app.get('/api/system/integrations', (req, res) => {
+  const syncMetrics = (typeof cloudSyncWorker !== 'undefined' && typeof cloudSyncWorker.getSyncMetrics === 'function')
+    ? cloudSyncWorker.getSyncMetrics()
+    : { enabled: false, lastSyncError: 'Worker offline' };
+  const cloudSyncHealthy = Boolean(syncMetrics.enabled && !syncMetrics.lastSyncError);
+
   res.json({
     supabase: {
       connected: !!(process.env.SUPABASE_URL && (process.env.SUPABASE_SECRET_KEY || process.env.SUPABASE_KEY || process.env.SUPABASE_ANON_KEY)),
@@ -2130,20 +2142,23 @@ app.get('/api/system/integrations', (req, res) => {
       mode: 'ACID Crash-Proof WAL'
     },
     cloudSync: {
-      connected: typeof cloudSyncWorker !== 'undefined',
+      connected: typeof cloudSyncWorker !== 'undefined' && Boolean(syncMetrics.enabled),
+      healthy: cloudSyncHealthy,
       provider: 'Autonomous Outbox Reconciler',
-      status: 'Active'
+      status: cloudSyncHealthy ? 'Active' : `Degraded (${syncMetrics.lastSyncError || 'Disconnected'})`,
+      lastSyncError: syncMetrics.lastSyncError || null
     },
     twilio: {
       connected: true,
+      liveApiConfigured: isTwilioConfigured(),
       provider: 'Twilio Programmable Messaging',
-      status: isTwilioConfigured() ? 'Active Twilio API' : 'Direct WhatsApp Click-to-Chat (Ready for SID)'
+      status: isTwilioConfigured() ? 'Active Twilio REST API' : 'Fallback Mode: Click-to-Chat (TWILIO_ACCOUNT_SID unset)'
     }
   });
 });
 
-// Comprehensive Real-Time Admin Telemetry & Health Diagnostics
-app.get('/api/admin/telemetry', (req, res) => {
+// Comprehensive Real-Time Admin Telemetry & Health Diagnostics (Protected: ADMIN only)
+app.get('/api/admin/telemetry', authenticateToken, requireRole(['ADMIN']), (req, res) => {
   const uptimeSeconds = Math.floor(process.uptime());
   const mem = process.memoryUsage();
   const activeSessions = typeof getActiveSessions === 'function' ? getActiveSessions() : [];
@@ -2340,6 +2355,107 @@ app.get('/api/cctv/rtsp-proxy/:streamId', (req, res) => {
     streamId,
     mode: stream?.protocol || 'RTSP'
   });
+});
+
+// 5. YouTube Stream Metadata & Same-Origin Video Proxy (Enables Real Pixel CV on YouTube URLs)
+app.get('/api/cctv/youtube-info/:ytId', async (req, res) => {
+  const { ytId } = req.params;
+  if (!VALID_YT_ID.test(ytId || '')) {
+    return res.status(400).json({ success: false, error: 'Invalid YouTube video ID' });
+  }
+  try {
+    const info = await resolveYouTubeStreamInfo(ytId);
+    res.json({
+      success: true,
+      ytId: info.ytId,
+      title: info.title,
+      duration: info.duration,
+      isLive: info.isLive,
+      width: info.width,
+      height: info.height,
+      streamUrl: `/api/cctv/youtube-stream/${info.ytId}`
+    });
+  } catch (err) {
+    res.status(422).json({ success: false, error: err.message || 'Unable to extract YouTube video stream' });
+  }
+});
+
+app.get('/api/cctv/youtube-stream/:ytId', async (req, res) => {
+  const { ytId } = req.params;
+  if (!VALID_YT_ID.test(ytId || '')) {
+    return res.status(400).json({ success: false, error: 'Invalid YouTube video ID' });
+  }
+  try {
+    await proxyYouTubeVideoStream(ytId, req, res);
+  } catch (err) {
+    if (!res.headersSent) {
+      res.status(422).json({ success: false, error: err.message || 'Unable to stream YouTube video' });
+    }
+  }
+});
+
+// 6. Local Disk-Cached COCO-SSD Model Endpoint (Eliminates 20-60s CDN Cold-Start Stalls)
+const ALLOWED_COCO_BASES = new Set(['ssdlite_mobilenet_v2', 'ssd_mobilenet_v2']);
+const VALID_COCO_FILE = /^(model\.json|group1-shard\d+of\d+)$/;
+app.get('/api/vision/coco-model/:base/:file', async (req, res) => {
+  const { base, file } = req.params;
+  if (!ALLOWED_COCO_BASES.has(base) || !VALID_COCO_FILE.test(file || '')) {
+    return res.status(400).json({ error: 'Invalid model path' });
+  }
+  const cacheDir = path.join(__dirname, 'data', 'coco_cache', base);
+  const localPath = path.join(cacheDir, file);
+  try {
+    if (!fs.existsSync(localPath)) {
+      fs.mkdirSync(cacheDir, { recursive: true });
+      const upstreamUrl = `https://storage.googleapis.com/tfjs-models/savedmodel/${base}/${file}`;
+      const r = await fetch(upstreamUrl);
+      if (!r.ok) return res.status(r.status).json({ error: `Upstream HTTP ${r.status}` });
+      const buf = Buffer.from(await r.arrayBuffer());
+      fs.writeFileSync(localPath, buf);
+    }
+    res.setHeader('Content-Type', file.endsWith('.json') ? 'application/json' : 'application/octet-stream');
+    res.setHeader('Cache-Control', 'public, max-age=604800');
+    return res.sendFile(localPath);
+  } catch (err) {
+    return res.status(502).json({ error: err.message || 'Model cache error' });
+  }
+});
+
+// 7. Local Disk-Cached MoveNet MultiPose Lightning Endpoint (Real 17-Keypoint Skeletal Tracking)
+const VALID_MOVENET_FILE = /^(model\.json|group1-shard\d+of\d+\.bin)$/;
+app.get('/api/vision/movenet-model/:file', async (req, res) => {
+  const { file } = req.params;
+  if (!VALID_MOVENET_FILE.test(file || '')) {
+    return res.status(400).json({ error: 'Invalid MoveNet model file' });
+  }
+  const cacheDir = path.join(__dirname, 'data', 'movenet_cache');
+  const localPath = path.join(cacheDir, file);
+  try {
+    if (!fs.existsSync(localPath)) {
+      fs.mkdirSync(cacheDir, { recursive: true });
+      const bundleUrl = 'https://www.kaggle.com/models/google/movenet/TfJs/multipose-lightning/1/model.json?tfjs-format=compressed';
+      const r = await fetch(bundleUrl);
+      if (!r.ok) return res.status(r.status).json({ error: `Upstream MoveNet HTTP ${r.status}` });
+      const tmpArchive = path.join(cacheDir, '_bundle.tar.gz');
+      fs.writeFileSync(tmpArchive, Buffer.from(await r.arrayBuffer()));
+      await new Promise((resolve, reject) => {
+        const { execFile } = require('child_process');
+        execFile('tar', ['-xzf', tmpArchive, '-C', cacheDir], { timeout: 15000 }, (err) => {
+          try { fs.unlinkSync(tmpArchive); } catch (_) {}
+          if (err) reject(err);
+          else resolve();
+        });
+      });
+    }
+    if (!fs.existsSync(localPath)) {
+      return res.status(404).json({ error: 'MoveNet model file not found in cache' });
+    }
+    res.setHeader('Content-Type', file.endsWith('.json') ? 'application/json' : 'application/octet-stream');
+    res.setHeader('Cache-Control', 'public, max-age=604800');
+    return res.sendFile(localPath);
+  } catch (err) {
+    return res.status(502).json({ error: err.message || 'MoveNet model cache error' });
+  }
 });
 
 // Dedicated Anti-Spam Guest Speaker Email Dispatcher
@@ -3338,21 +3454,69 @@ app.post('/api/spatial/reconstruct-3d', upload.array('images', 12), async (req, 
   try {
     const hallId = req.body.hallId || 'hall-1';
     const hallName = req.body.hallName || (db.graph.halls[hallId] ? db.graph.halls[hallId].name : 'Turing Hall');
-    
-    // Collect images from multipart files and/or JSON body
+
+    // Collect images & filenames from multipart files and/or JSON body
     let imagePayloads = [];
+    let photoFilenames = [];
     if (req.files && req.files.length > 0) {
-      imagePayloads = req.files.map(f => `data:${f.mimetype};base64,${f.buffer.toString('base64')}`);
-    } else if (req.body.images && Array.isArray(req.body.images)) {
+      const allowedMimeTypes = new Set(['image/jpeg', 'image/jpg', 'image/png', 'image/webp', 'image/gif', 'application/pdf']);
+      const extToMime = { '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png', '.webp': 'image/webp', '.gif': 'image/gif', '.pdf': 'application/pdf' };
+
+      imagePayloads = req.files.map((f, idx) => {
+        const ext = path.extname(f.originalname || '').toLowerCase();
+        const rawMime = (f.mimetype || '').toLowerCase();
+        const resolvedMime = (rawMime && rawMime !== 'application/octet-stream') ? rawMime : (extToMime[ext] || rawMime);
+
+        if (!allowedMimeTypes.has(resolvedMime)) {
+          const err = new Error(`Unsupported file format "${resolvedMime || ext || 'unknown'}" for "${f.originalname || `photo #${idx + 1}`}". Supported formats: JPEG, PNG, WEBP, GIF, PDF.`);
+          err.statusCode = 400;
+          err.code = 'UNSUPPORTED_IMAGE_FORMAT';
+          throw err;
+        }
+        if (!f.buffer || f.buffer.length === 0) {
+          const err = new Error(`Uploaded file "${f.originalname || `photo #${idx + 1}`}" is empty.`);
+          err.statusCode = 400;
+          err.code = 'EMPTY_IMAGE_FILE';
+          throw err;
+        }
+        if (f.originalname) photoFilenames.push(f.originalname);
+        return `data:${resolvedMime === 'image/jpg' ? 'image/jpeg' : resolvedMime};base64,${f.buffer.toString('base64')}`;
+      });
+    } else if (req.body.images !== undefined) {
+      if (!Array.isArray(req.body.images)) {
+        return res.status(400).json({
+          success: false,
+          error: 'Invalid request format: "images" must be an array.',
+          code: 'INVALID_IMAGES_PAYLOAD'
+        });
+      }
       imagePayloads = req.body.images;
+      if (Array.isArray(req.body.photoFilenames)) {
+        photoFilenames = req.body.photoFilenames;
+      }
     } else if (req.body.image) {
       imagePayloads = [req.body.image];
+    }
+
+    const hasManualCalibration =
+      req.body.width !== undefined ||
+      req.body.length !== undefined ||
+      req.body.calculatedCapacity !== undefined ||
+      req.body.capacity !== undefined;
+
+    if (imagePayloads.length === 0 && !hasManualCalibration) {
+      return res.status(400).json({
+        success: false,
+        error: 'Please upload at least one room photograph or floor plan before running spatial reconstruction.',
+        code: 'NO_IMAGES_PROVIDED'
+      });
     }
 
     const engine = req.body.engine || 'auto';
 
     const spatialModel = await reconstructRoom3DFromImages({
       images: imagePayloads,
+      photoFilenames,
       hallId,
       hallName,
       engine,
@@ -3370,23 +3534,39 @@ app.post('/api/spatial/reconstruct-3d', upload.array('images', 12), async (req, 
       hallId,
       hallName,
       spatialModel,
+      cadBlueprint: spatialModel.cadBlueprint || null,
       calculatedCapacity: spatialModel.capacityMetrics.capacity,
-      message: `Successfully calibrated 3D digital twin for "${hallName}" from ${spatialModel.imagesAnalyzedCount} multi-angle photo(s).`
+      message: `Successfully calibrated spatial twin for "${hallName}" from ${spatialModel.imagesAnalyzedCount} multi-angle photo(s).`
     });
   } catch (err) {
-    console.error('[Spatial 3D API Error]', err);
-    res.status(500).json({ success: false, error: err.message });
+    const status = err.statusCode || 500;
+    console.error(`[Spatial 3D API Error ${status}]`, err.message);
+    res.status(status).json({
+      success: false,
+      error: err.message || 'Spatial reconstruction failed.',
+      code: err.code || 'SPATIAL_RECONSTRUCTION_ERROR'
+    });
   }
 });
 
-app.get('/api/spatial/model/:hallId', (req, res) => {
-  const hallId = req.params.hallId || 'hall-1';
-  const hall = db.graph.halls[hallId];
-  if (hall && hall.spatialModel) {
-    return res.json({ success: true, hallId, spatialModel: hall.spatialModel });
+app.get('/api/spatial/model/:hallId', async (req, res) => {
+  try {
+    const hallId = req.params.hallId || 'hall-1';
+    const hall = db.graph.halls[hallId];
+    if (hall && hall.spatialModel) {
+      return res.json({ success: true, hallId, spatialModel: hall.spatialModel });
+    }
+    const defaultModel = await reconstructRoom3DFromImages({
+      images: [],
+      hallId,
+      hallName: hall ? hall.name : 'Turing Hall',
+      db: null,
+      broadcast: null
+    });
+    res.json({ success: true, hallId, spatialModel: defaultModel });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
   }
-  const defaultModel = reconstructRoom3DFromImages({ images: [], hallId, hallName: hall ? hall.name : 'Turing Hall', db: null, broadcast: null });
-  res.json({ success: true, hallId, spatialModel: defaultModel });
 });
 
 // --- 📐 2D CAD BLUEPRINT & GEOMETRIC RECONSTRUCTION REST APIS ---
@@ -3482,7 +3662,7 @@ app.post('/api/spatial/cad-save', async (req, res) => {
     if (!cadModel || !cadModel.hallId) {
       return res.status(400).json({ success: false, error: 'Valid cadModel with hallId is required.' });
     }
-    const hallId = normalizeHallId(cadModel.hallId) || cadModel.hallId;
+    const hallId = db.graph.halls[cadModel.hallId] ? cadModel.hallId : (normalizeHallId(cadModel.hallId) || cadModel.hallId);
     const effectiveCap = cadModel.capacityMetrics?.effectiveCapacity || 333;
 
     if (!db.graph.halls[hallId]) {
@@ -3493,10 +3673,30 @@ app.post('/api/spatial/cad-save', async (req, res) => {
     }
     db.graph.halls[hallId].cadBlueprint = cadModel;
 
+    // Keep linked 3D spatial model synchronized with CAD edits/calibration
+    if (db.graph.halls[hallId].spatialModel) {
+      const sm = db.graph.halls[hallId].spatialModel;
+      if (cadModel.hallName) sm.hallName = cadModel.hallName;
+      if (cadModel.dimensions) {
+        sm.dimensions.width = cadModel.dimensions.widthM || sm.dimensions.width;
+        sm.dimensions.length = cadModel.dimensions.lengthM || sm.dimensions.length;
+        sm.dimensions.height = cadModel.dimensions.heightM || sm.dimensions.height;
+        sm.dimensions.areaM2 = cadModel.dimensions.areaM2 || sm.dimensions.areaM2;
+      }
+      if (cadModel.capacityMetrics) {
+        sm.capacityMetrics.capacity = effectiveCap;
+        sm.capacityMetrics.safeEgressCap = cadModel.capacityMetrics.safeEgressCap || effectiveCap;
+        sm.capacityMetrics.highDensityCap = cadModel.capacityMetrics.highDensityCap || sm.capacityMetrics.highDensityCap;
+        sm.capacityMetrics.standingCap = cadModel.capacityMetrics.standingCap || sm.capacityMetrics.standingCap;
+      }
+      if (cadModel.measurementBasis) sm.measurementBasis = cadModel.measurementBasis;
+      sm.cadBlueprint = cadModel;
+    }
+
     // Broadcast over WebSocket to all clients
     broadcast({
       type: 'CAD_BLUEPRINT_UPDATE',
-      data: { hallId, cadModel, capacity: effectiveCap }
+      data: { hallId, cadModel, spatialModel: db.graph.halls[hallId].spatialModel || null, capacity: effectiveCap }
     });
 
     res.json({
@@ -3515,6 +3715,10 @@ app.get('/api/spatial/cad/:hallId', (req, res) => {
   const hall = db.graph.halls[hallId];
   if (hall && hall.cadBlueprint) {
     return res.json({ success: true, hallId, cadModel: hall.cadBlueprint });
+  }
+  if (hall && hall.spatialModel) {
+    const generated = buildCadModelFromSpatialModel(hall.spatialModel);
+    if (generated) return res.json({ success: true, hallId, cadModel: generated });
   }
 
   const defaultSample = path.join(__dirname, '../frontend/venue_room_plan_blueprint.pdf');
@@ -3908,7 +4112,7 @@ app.get('/api/groq/status', (req, res) => {
   });
 });
 
-app.post('/api/groq/set-key', (req, res) => {
+app.post('/api/groq/set-key', authenticateToken, requireRole(['ADMIN']), (req, res) => {
   const { apiKey } = req.body || {};
   if (typeof apiKey === 'string') {
     setGroqApiKey(apiKey.trim());
@@ -4524,6 +4728,40 @@ app.get('/api/system/storage/records', (req, res) => {
   res.json({ success: true, type, count: records.length, records });
 });
 
+
+// Global Express JSON error handler: guarantees body-parser, Multer, and route errors
+// return structured JSON instead of Express's default HTML error page (<!DOCTYPE html>).
+app.use((err, req, res, next) => {
+  if (!err) return next();
+  if (res.headersSent) return next(err);
+
+  let status = err.status || err.statusCode || 500;
+  let message = err.message || 'Internal server error';
+
+  if (err.type === 'entity.too.large' || err.name === 'PayloadTooLargeError') {
+    status = 413;
+    message = 'Uploaded request exceeds the server size limit. Please reduce image sizes or upload fewer photos.';
+  } else if (err.name === 'MulterError') {
+    status = 400;
+    if (err.code === 'LIMIT_FILE_SIZE') {
+      message = 'An uploaded file exceeds the 25 MB per-file limit.';
+    } else if (err.code === 'LIMIT_FILE_COUNT' || err.code === 'LIMIT_UNEXPECTED_FILE') {
+      message = 'Too many files uploaded (maximum 12 photographs allowed).';
+    } else {
+      message = `File upload error: ${err.message}`;
+    }
+  } else if (err instanceof SyntaxError && err.status === 400 && 'body' in err) {
+    status = 400;
+    message = 'Malformed JSON request body.';
+  }
+
+  console.error(`[API Error ${status}] ${req.method} ${req.originalUrl}:`, err.message);
+  return res.status(status).json({
+    success: false,
+    error: message,
+    code: err.code || err.name || 'SERVER_ERROR'
+  });
+});
 
 const PORT = process.env.PORT || 3000;
 

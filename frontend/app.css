@@ -3605,6 +3605,45 @@ input:checked + .slider:before {
   background: transparent !important;
 }
 
+.cctv-center-play-btn {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  width: 62px;
+  height: 62px;
+  border-radius: 50%;
+  background: rgba(15, 23, 42, 0.62);
+  color: #ffffff;
+  border: 2px solid rgba(255, 255, 255, 0.85);
+  box-shadow: 0 4px 18px rgba(0, 0, 0, 0.45);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 1.55rem;
+  line-height: 1;
+  cursor: pointer;
+  z-index: 15;
+  opacity: 0.35;
+  backdrop-filter: blur(4px);
+  transition: opacity 0.18s ease, transform 0.18s ease, background 0.18s ease;
+}
+
+.cctv-canvas-frame:hover .cctv-center-play-btn,
+.cctv-center-play-btn:focus-visible,
+.cctv-center-play-btn.is-paused {
+  opacity: 0.95;
+}
+
+.cctv-center-play-btn:hover {
+  background: rgba(239, 68, 68, 0.9);
+  transform: translate(-50%, -50%) scale(1.07);
+}
+
+.cctv-center-play-btn.hidden {
+  display: none !important;
+}
+
 .cctv-camera-action-bar {
   display: flex;
   align-items: center;

@@ -38,6 +38,9 @@
   let isCameraActive = false;
   let isSimulatedFeed = false;
   let isYouTubeStreamActive = false;
+  let youtubeEmbedOnly = false;
+  let youtubeErrorReason = '';
+  let youtubeVideoTitle = '';
   let isVideoSourceActive = false;
   let isHudOverlayHidden = false;
   let isCameraBlocked = false;
@@ -89,7 +92,7 @@
 
   function releaseScreenWakeLock() {
     if (screenWakeLock) {
-      screenWakeLock.release().catch(() => {});
+      screenWakeLock.release().catch(() => { });
       screenWakeLock = null;
     }
   }
@@ -143,10 +146,7 @@
   // 2. Cellular crowd density heatmap (people/m² and congestion hotspots).
   // 3. Motion flux velocity vectors [vx, vy] across grid cells.
   // 4. Stampede & Surge Risk Index (detects sudden coherent rushes and counter-flows).
-  let crowdPerceptionMode = 'auto'; // 'auto' | 'mega-crowd' | 'room'
-  try {
-    crowdPerceptionMode = localStorage.getItem('delta_crowd_mode') || 'auto';
-  } catch (e) { }
+  let crowdPerceptionMode = 'auto'; // 'auto' | 'mega-crowd' | 'room' (always boots in dynamic auto-detect mode)
   let syncCrowdModeUI = () => { };
 
   const CROWD_GRID_COLS = 16;
@@ -181,6 +181,37 @@
   let isCocoInferring = false;
   let activeVisionEngine = 'pico'; // 'coco-ssd' | 'pico'
 
+  // --- REAL-TIME MOVENET 17-KEYPOINT SKELETAL POSE TRACKER ---
+  // Tracks anatomical joints (nose, shoulders, elbows, wrists, hips, knees, ankles)
+  // for posture classification (Standing / Seated / Hands Raised / Fall Hazard).
+  let poseDetector = null;
+  let isPoseLoading = false;
+  let isPoseInferring = false;
+  let lastPoseInferTime = 0;
+  let isSkeletonOverlayEnabled = true;
+  let cachedPoses = [];
+  let lastFallAlertToastTime = 0;
+  let latestPostureSummary = { skeletons: 0, standing: 0, seated: 0, handsRaised: 0, fallAlerts: 0 };
+
+  const POSE_SKELETON_EDGES = [
+    ['nose', 'left_eye'],
+    ['nose', 'right_eye'],
+    ['left_eye', 'left_ear'],
+    ['right_eye', 'right_ear'],
+    ['left_shoulder', 'right_shoulder'],
+    ['left_shoulder', 'left_elbow'],
+    ['left_elbow', 'left_wrist'],
+    ['right_shoulder', 'right_elbow'],
+    ['right_elbow', 'right_wrist'],
+    ['left_shoulder', 'left_hip'],
+    ['right_shoulder', 'right_hip'],
+    ['left_hip', 'right_hip'],
+    ['left_hip', 'left_knee'],
+    ['left_knee', 'left_ankle'],
+    ['right_hip', 'right_knee'],
+    ['right_knee', 'right_ankle']
+  ];
+
   async function initCocoSsd() {
     if (cocoModel || isCocoLoading) return;
     const tfLoaded = typeof window !== 'undefined' && (window.tf || typeof tf !== 'undefined');
@@ -190,8 +221,20 @@
       try {
         isCocoLoading = true;
         console.log('⚡ [CCTV] Initializing WebGL GPU COCO-SSD Person Detector...');
+        const tfObj = window.tf || (typeof tf !== 'undefined' ? tf : null);
+        if (tfObj && typeof tfObj.ready === 'function') {
+          await tfObj.ready();
+        }
         const loader = window.cocoSsd || cocoSsd;
-        cocoModel = await loader.load({ base: 'mobilenet_v2' });
+        try {
+          cocoModel = await loader.load({ modelUrl: '/api/vision/coco-model/ssd_mobilenet_v2/model.json' });
+        } catch (localErr) {
+          try {
+            cocoModel = await loader.load({ modelUrl: '/api/vision/coco-model/ssdlite_mobilenet_v2/model.json' });
+          } catch (liteErr) {
+            cocoModel = await loader.load({ base: 'mobilenet_v2' });
+          }
+        }
         activeVisionEngine = 'coco-ssd';
         console.log('✅ [CCTV] WebGL COCO-SSD Loaded! Ready for full-body, rear-facing & occluded attendees.');
         updateVisionEngineTag();
@@ -208,10 +251,53 @@
     }
   }
 
+  async function initPoseDetector() {
+    if (poseDetector || isPoseLoading) return;
+    if (typeof window !== 'undefined' && window.poseDetection && window.tf) {
+      isPoseLoading = true;
+      try {
+        console.log('🦴 [CCTV] Loading MoveNet MultiPose Lightning 17-Keypoint Skeletal Engine...');
+        await window.tf.ready();
+        const modelType = window.poseDetection.movenet?.modelType?.MULTIPOSE_LIGHTNING || 'MultiPose.Lightning';
+        poseDetector = await window.poseDetection.createDetector(
+          window.poseDetection.SupportedModels.MoveNet,
+          {
+            modelType,
+            enableTracking: true,
+            trackerType: window.poseDetection.TrackerType?.BoundingBox || 'boundingBox',
+            modelUrl: '/api/vision/movenet-model/model.json'
+          }
+        );
+        console.log('✅ [CCTV] MoveNet 17-Keypoint Skeletal Pose Tracker Loaded!');
+        updateVisionEngineTag();
+      } catch (err) {
+        console.warn('[CCTV] MoveNet Pose initialization notice:', err.message);
+      } finally {
+        isPoseLoading = false;
+      }
+    } else {
+      setTimeout(() => {
+        if (!poseDetector && !isPoseLoading) initPoseDetector();
+      }, 1500);
+    }
+  }
+
   function updateVisionEngineTag() {
     const tagEl = document.getElementById('cctv-optical-detection-tag');
     if (tagEl && !isCameraBlocked) {
-      tagEl.title = `Active Engine: ${activeVisionEngine === 'coco-ssd' ? 'TensorFlow.js COCO-SSD (WebGL GPU)' : 'Pico Fast Facefinder'}`;
+      const baseEngine = activeVisionEngine === 'coco-ssd' ? 'TensorFlow.js COCO-SSD (WebGL GPU)' : 'Pico Fast Facefinder';
+      const poseSuffix = poseDetector ? ' + MoveNet 17-KP Skeleton' : '';
+      tagEl.title = `Active Engine: ${baseEngine}${poseSuffix}`;
+    }
+    if (typeof window !== 'undefined') {
+      window.DELTA_VISION_TELEMETRY = {
+        cocoReady: Boolean(cocoModel),
+        poseReady: Boolean(poseDetector),
+        skeletonOverlayEnabled: isSkeletonOverlayEnabled,
+        skeletonCount: cachedPoses.length,
+        personBoxesCount: cocoPersonBoxes.length,
+        postureSummary: { ...latestPostureSummary }
+      };
     }
   }
 
@@ -264,24 +350,23 @@
 
     let rawBoxes = [];
     if (!isCameraBlocked) {
-      if (cocoPersonBoxes && cocoPersonBoxes.length > 0) {
-        rawBoxes = cocoPersonBoxes;
-        activeVisionEngine = 'coco-ssd';
-      } else {
-        rawBoxes = boxes || [];
-        activeVisionEngine = 'pico (Worker)';
-      }
+      const cw = canvasEl?.width || 640;
+      const ch = canvasEl?.height || 480;
+      const merged = mergePersonAndFaceBoxes(cocoPersonBoxes, boxes || [], cw, ch);
+      rawBoxes = merged.boxes;
+      activeVisionEngine = merged.engine;
     }
 
     cachedDetectedBoxes = isCameraBlocked ? [] : updateTrackedHeads(rawBoxes);
     cachedEulerianData = eulerianData || computeEulerianCrowdField(320, 240, cachedDetectedBoxes);
 
-    const isMegaVenue = (currentCapacity >= 1000);
-    const isMegaModeActive = (crowdPerceptionMode === 'mega-crowd') ||
-      (crowdPerceptionMode === 'auto' && isMegaVenue);
+    const detectedCount = cachedDetectedBoxes.length;
+    const crowdInfo = computeAutoCrowdTier(detectedCount, currentCapacity, cachedEulerianData);
+    const isMegaModeActive = isMegaCrowdModeEnabled(detectedCount, currentCapacity, cachedEulerianData);
 
     if (isMegaModeActive) {
       activeVisionEngine = 'eulerian-flux';
+      maybeToastAutoHighCrowd(crowdInfo, detectedCount);
     }
 
     const isSensorWindowActive = now < sensorActiveWindowUntil;
@@ -289,7 +374,12 @@
       processFaceAtDoor(cachedDetectedBoxes[0]);
     }
 
-    if (isMegaModeActive && cachedEulerianData) {
+    if (isVideoSourceActive) {
+      const useEulerianHeadcount = (crowdPerceptionMode === 'mega-crowd' || currentCapacity >= 1000) && cachedEulerianData;
+      currentNetOccupancy = useEulerianHeadcount
+        ? Math.max(cachedEulerianData.estimatedHeadcount, cachedDetectedBoxes.length)
+        : cachedDetectedBoxes.length;
+    } else if (isMegaModeActive && cachedEulerianData) {
       currentNetOccupancy = Math.max(cachedEulerianData.estimatedHeadcount, cachedDetectedBoxes.length, doorSensorNetCount, manualCount);
     } else if (cachedDetectedBoxes.length > 0) {
       currentNetOccupancy = Math.max(cachedDetectedBoxes.length, doorSensorNetCount, manualCount);
@@ -347,16 +437,8 @@
     initDetectors();
     initPico();
     initVisionWorker();
-    // Zero-lag deferred initialization: don't block main thread on initial page load
-    if (typeof requestIdleCallback === 'function') {
-      requestIdleCallback(() => {
-        if (!cocoModel && !isCocoLoading) initCocoSsd();
-      }, { timeout: 5000 });
-    } else {
-      setTimeout(() => {
-        if (!cocoModel && !isCocoLoading) initCocoSsd();
-      }, 3500);
-    }
+    if (!cocoModel && !isCocoLoading) initCocoSsd();
+    if (!poseDetector && !isPoseLoading) initPoseDetector();
     bindCctvElements();
     initVolunteerAlertBanner();
     requestPushPermission();
@@ -646,13 +728,22 @@
       });
     }
 
-    // Input Enter key press
+    // Input Enter key & Auto-Play + Scroll on YouTube paste
     const ytInput = document.getElementById('input-youtube-url');
     if (ytInput) {
       ytInput.addEventListener('keydown', (e) => {
         if (e.key === 'Enter') {
           playYouTubeStream(ytInput.value);
         }
+      });
+      ytInput.addEventListener('paste', (e) => {
+        const pasted = (e.clipboardData || window.clipboardData)?.getData('text') || '';
+        setTimeout(() => {
+          const val = (ytInput.value || pasted || '').trim();
+          if (val && extractYouTubeId(val)) {
+            playYouTubeStream(val);
+          }
+        }, 40);
       });
     }
 
@@ -674,6 +765,23 @@
         if (e.key === 'Enter' && inp.value) {
           playYouTubeStream(inp.value);
         }
+      });
+      inp.addEventListener('paste', (e) => {
+        const pasted = (e.clipboardData || window.clipboardData)?.getData('text') || '';
+        setTimeout(() => {
+          const val = (inp.value || pasted || '').trim();
+          if (val && extractYouTubeId(val)) {
+            playYouTubeStream(val);
+          }
+        }, 40);
+      });
+    });
+
+    // Pause / Resume toggle for active YouTube & Video streams (bar + centered video button)
+    document.querySelectorAll('.btn-cctv-pause-video, #btn-cctv-pause-video, #btn-modal-cctv-pause-video, .cctv-center-play-btn, #btn-center-video-toggle, #btn-modal-center-video-toggle').forEach(btn => {
+      btn.addEventListener('click', (e) => {
+        if (e) e.stopPropagation();
+        toggleVideoPlayPause();
       });
     });
 
@@ -744,13 +852,15 @@
       });
     });
 
-    // Direct 1-click on CCTV canvas when in simulation mode to connect real hardware camera
+    // Direct 1-click on CCTV canvas: connect camera in simulation, or pause/resume active video like YouTube
     setTimeout(() => {
       [canvasEl, document.getElementById('modal-cctv-hud-canvas')].forEach(cEl => {
         if (cEl) {
           cEl.addEventListener('click', async () => {
             if (isSimulatedFeed) {
               await connectRealCamera();
+            } else if (isVideoSourceActive && videoEl && videoEl.src) {
+              toggleVideoPlayPause();
             }
           });
         }
@@ -802,26 +912,51 @@
       });
     });
 
-    // Bind Mega-Crowd Perception Mode Toggle Buttons
+    // Bind Mega-Crowd Perception Mode Toggle Buttons (Auto High-Crowd Detection + Manual Override)
     syncCrowdModeUI = () => {
-      const isMegaVenue = (currentCapacity >= 1000);
+      const tierInfo = computeAutoCrowdTier(currentNetOccupancy, currentCapacity, cachedEulerianData || megaCrowdState);
       document.querySelectorAll('#btn-cctv-crowd-mode, .btn-cctv-crowd-mode').forEach(btn => {
+        let nextHtml = '';
+        let nextBg = '#ffffff';
+        let nextBorder = '#000000';
+        let nextColor = '#000000';
         if (crowdPerceptionMode === 'auto') {
-          btn.innerHTML = isMegaVenue ? '👥 Auto: Mega-Crowd (1,000+)' : '👥 Auto: Standard Precision';
-          btn.style.background = '#ffffff';
-          btn.style.borderColor = '#000000';
-          btn.style.color = '#000000';
+          if (tierInfo.isCritical) {
+            nextHtml = '🚨 Auto: CRITICAL HIGH CROWD';
+            nextBg = '#fee2e2';
+            nextBorder = '#dc2626';
+            nextColor = '#991b1b';
+          } else if (tierInfo.isHighCrowd) {
+            nextHtml = '🌊 Auto: HIGH CROWD DETECTED';
+            nextBg = '#fef3c7';
+            nextBorder = '#d97706';
+            nextColor = '#92400e';
+          } else if (tierInfo.isModerateCrowd) {
+            nextHtml = '🟡 Auto: Moderate Crowd';
+            nextBg = '#eff6ff';
+            nextBorder = '#2563eb';
+            nextColor = '#1e40af';
+          } else {
+            nextHtml = '👥 Auto: Low Crowd';
+            nextBg = '#ffffff';
+            nextBorder = '#000000';
+            nextColor = '#000000';
+          }
         } else if (crowdPerceptionMode === 'mega-crowd') {
-          btn.innerHTML = '🌊 Forced: Mega-Crowd Grid';
-          btn.style.background = '#fef3c7';
-          btn.style.borderColor = '#d97706';
-          btn.style.color = '#92400e';
+          nextHtml = '🌊 Forced: Mega-Crowd Grid';
+          nextBg = '#fef3c7';
+          nextBorder = '#d97706';
+          nextColor = '#92400e';
         } else {
-          btn.innerHTML = '👤 Forced: Standard Boxes';
-          btn.style.background = '#ecfdf5';
-          btn.style.borderColor = '#10b981';
-          btn.style.color = '#065f46';
+          nextHtml = '👤 Forced: Standard Boxes';
+          nextBg = '#ecfdf5';
+          nextBorder = '#10b981';
+          nextColor = '#065f46';
         }
+        if (btn.innerHTML !== nextHtml) btn.innerHTML = nextHtml;
+        if (btn.style.background !== nextBg) btn.style.background = nextBg;
+        if (btn.style.borderColor !== nextBorder) btn.style.borderColor = nextBorder;
+        if (btn.style.color !== nextColor) btn.style.color = nextColor;
       });
     };
     syncCrowdModeUI();
@@ -836,11 +971,51 @@
         syncCrowdModeUI();
         if (typeof createToast === 'function') {
           const names = {
-            'auto': `👥 Crowd Mode: Auto (${currentCapacity >= 1000 ? 'Mega-Crowd Grid for 1,000+ gatherings' : 'Standard Precision Detector for Venues & Conference Halls'})`,
+            'auto': '👥 Crowd Mode: Auto (Automatically detects Low, Moderate & High Crowd density live)',
             'mega-crowd': '🌊 Crowd Mode: Forced Eulerian Mega-Crowd Grid (Kumbh Mela / Rally mode)',
             'room': '👤 Crowd Mode: Forced Standard Person Bounding Boxes'
           };
           createToast(names[crowdPerceptionMode] || 'Crowd mode updated', 'info');
+        }
+      });
+    });
+
+    // Bind 17-Keypoint MoveNet Skeletal Pose Overlay Toggle Buttons
+    try {
+      const savedSkel = localStorage.getItem('delta_skeleton_overlay');
+      if (savedSkel === 'off') isSkeletonOverlayEnabled = false;
+    } catch (e) { }
+
+    const syncSkeletonToggleUI = () => {
+      document.querySelectorAll('#btn-cctv-skeleton-toggle, .btn-cctv-skeleton-toggle').forEach(btn => {
+        if (isSkeletonOverlayEnabled) {
+          btn.textContent = '🦴 Skeleton: ON';
+          btn.style.background = '#ecfeff';
+          btn.style.borderColor = '#0891b2';
+          btn.style.color = '#155e75';
+        } else {
+          btn.textContent = '🦴 Skeleton: OFF';
+          btn.style.background = '#ffffff';
+          btn.style.borderColor = '#000000';
+          btn.style.color = '#000000';
+        }
+      });
+      updateVisionEngineTag();
+    };
+    syncSkeletonToggleUI();
+
+    document.querySelectorAll('#btn-cctv-skeleton-toggle, .btn-cctv-skeleton-toggle').forEach(btn => {
+      btn.addEventListener('click', () => {
+        isSkeletonOverlayEnabled = !isSkeletonOverlayEnabled;
+        try { localStorage.setItem('delta_skeleton_overlay', isSkeletonOverlayEnabled ? 'on' : 'off'); } catch (e) { }
+        syncSkeletonToggleUI();
+        if (typeof createToast === 'function') {
+          createToast(
+            isSkeletonOverlayEnabled
+              ? '🦴 17-Keypoint MoveNet Skeletal Pose & Fall Analytics Enabled.'
+              : '🦴 Skeletal wireframe overlay hidden (background detection remains available).',
+            'info'
+          );
         }
       });
     });
@@ -1571,6 +1746,304 @@ Email: ${fromEmail}`;
     }
   }
 
+  let lastAutoHighCrowdToastTime = 0;
+
+  function computeAutoCrowdTier(count, cap, eulerian) {
+    const safeCount = Math.max(0, Number(count) || 0);
+    const safeCap = Math.max(1, Number(cap) || 1);
+    const ratio = safeCount / safeCap;
+    const density = parseFloat(eulerian?.densityIndexPerM2 || '0') || 0;
+    const risk = Number(eulerian?.stampedeRisk || 0) || 0;
+
+    if (safeCount === 0 && risk < 50 && density < 1.5) {
+      return { tier: 'EMPTY', label: 'Empty', isHighCrowd: false, isModerateCrowd: false, isCritical: false };
+    }
+    const isCritical = safeCount > 0 && (ratio >= 0.95 || risk >= 75);
+    const isHigh = !isCritical && (safeCount >= 15 || ratio >= 0.75 || density >= 2.0 || risk >= 50 || safeCap >= 1000);
+    const isModerate = !isCritical && !isHigh && (safeCount >= 6 || ratio >= 0.40);
+    const tier = isCritical ? 'CRITICAL_HIGH' : (isHigh ? 'HIGH' : (isModerate ? 'MODERATE' : 'LOW'));
+    const label = isCritical ? 'Critical High Crowd' : (isHigh ? 'High Crowd' : (isModerate ? 'Moderate Crowd' : 'Low Crowd'));
+    return { tier, label, isHighCrowd: isCritical || isHigh, isModerateCrowd: isModerate, isCritical };
+  }
+
+  function isMegaCrowdModeEnabled(count, cap, eulerian) {
+    if (crowdPerceptionMode === 'room') return false;
+    if (crowdPerceptionMode === 'mega-crowd') return true;
+    return computeAutoCrowdTier(count, cap, eulerian).isHighCrowd;
+  }
+
+  function maybeToastAutoHighCrowd(crowdInfo, count) {
+    if (crowdPerceptionMode !== 'auto' || !crowdInfo?.isHighCrowd) return;
+    const now = Date.now();
+    if (now - lastAutoHighCrowdToastTime < 15000) return;
+    lastAutoHighCrowdToastTime = now;
+    if (typeof createToast === 'function') {
+      const msg = crowdInfo.isCritical
+        ? `🚨 Auto Crowd Alert: Critical high crowd detected (${count} in frame)! High-density tracking engaged.`
+        : `🌊 Auto Crowd Mode: High crowd detected (${count} in frame). High-density flux monitoring active.`;
+      createToast(msg, crowdInfo.isCritical ? 'conflict' : 'warning');
+    }
+  }
+
+  function scrollToVideoPlayingArea() {
+    if (typeof document === 'undefined') return;
+
+    // Cancel active onboarding auto-tour scroll so it cannot override user redirect
+    if (typeof window !== 'undefined' && window.__swarmRebuild && window.__swarmRebuild.app && typeof window.__swarmRebuild.stop === 'function') {
+      try { window.__swarmRebuild.stop(false); } catch (_) { }
+    }
+
+    const modalCctv = document.getElementById('cctv-perception-modal') || document.getElementById('modal-cctv');
+    const isModalOpen = modalCctv && !modalCctv.classList.contains('hidden') && modalCctv.style.display !== 'none';
+
+    if (!isModalOpen) {
+      const hubBody = document.getElementById('cctv-hub-body');
+      if (hubBody && hubBody.classList.contains('collapsed')) {
+        hubBody.classList.remove('collapsed');
+      }
+      const btnToggleView = document.getElementById('btn-toggle-cctv-view');
+      if (btnToggleView) btnToggleView.textContent = '🔼 Minimize View';
+    }
+
+    setTimeout(() => {
+      const targetCanvas = isModalOpen
+        ? (document.getElementById('modal-cctv-hud-canvas') || document.getElementById('modal-cctv-canvas'))
+        : (document.getElementById('cctv-hud-canvas') || document.getElementById('cctv-hub-body'));
+      if (!targetCanvas) return;
+      const scrollEl = targetCanvas.closest('.cctv-canvas-frame') || targetCanvas.closest('.cctv-top-hub') || targetCanvas;
+      if (typeof scrollEl.scrollIntoView === 'function') {
+        scrollEl.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'nearest' });
+      } else {
+        const rect = scrollEl.getBoundingClientRect();
+        const targetY = Math.max(0, Math.round(rect.top + window.scrollY - (window.innerHeight - rect.height) / 2));
+        window.scrollTo({ top: targetY, behavior: 'smooth' });
+      }
+      const prevOutline = targetCanvas.style.outline;
+      const prevShadow = targetCanvas.style.boxShadow;
+      targetCanvas.style.outline = '3px solid #38bdf8';
+      targetCanvas.style.boxShadow = '0 0 20px rgba(56, 189, 248, 0.45)';
+      setTimeout(() => {
+        if (targetCanvas) {
+          targetCanvas.style.outline = prevOutline;
+          targetCanvas.style.boxShadow = prevShadow;
+        }
+      }, 1600);
+    }, 100);
+  }
+
+  function extractYouTubeStartSeconds(url) {
+    if (!url) return 0;
+    try {
+      const parsed = new URL(url.trim().startsWith('http') ? url.trim() : 'https://' + url.trim());
+      const rawT = parsed.searchParams.get('t') || parsed.searchParams.get('start') || '';
+      if (!rawT) return 0;
+      if (/^\d+$/.test(rawT)) return Math.max(0, parseInt(rawT, 10));
+      const m = rawT.match(/(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s?)?/i);
+      if (m) {
+        return (parseInt(m[1] || '0', 10) * 3600) + (parseInt(m[2] || '0', 10) * 60) + parseInt(m[3] || '0', 10);
+      }
+    } catch (_) { }
+    return 0;
+  }
+
+  function resetVideoTrackingState() {
+    cocoPersonBoxes = [];
+    cachedPoses = [];
+    latestPostureSummary = { skeletons: 0, standing: 0, seated: 0, handsRaised: 0, fallAlerts: 0 };
+    lastPoseInferTime = 0;
+    isPoseInferring = false;
+    trackedHeads = [];
+    cachedDetectedBoxes = [];
+    cachedEulerianData = null;
+    lastCocoInferTime = 0;
+    isCocoInferring = false;
+    doorSensorNetCount = 0;
+    manualCount = 0;
+    currentNetOccupancy = 0;
+    totalEntries = 0;
+    totalExits = 0;
+    totalReEntries = 0;
+    isCameraBlocked = false;
+    lastAutoPerceptionTime = 0;
+    if (lastCachedMetrics) lastCachedMetrics.totalCount = -1;
+    updateVisionEngineTag();
+    updateDensityMetrics(false);
+  }
+
+  function syncPauseButtonUI() {
+    const canPause = Boolean(isVideoSourceActive && videoEl && videoEl.src);
+    const isPaused = Boolean(canPause && videoEl.paused);
+    document.querySelectorAll('.btn-cctv-pause-video, #btn-cctv-pause-video, #btn-modal-cctv-pause-video').forEach(btn => {
+      btn.disabled = !canPause;
+      if (!canPause) {
+        btn.textContent = '⏸️ Pause';
+        btn.style.background = '#ffffff';
+        btn.style.color = '#000000';
+      } else if (isPaused) {
+        btn.textContent = '▶️ Resume';
+        btn.style.background = '#fef08a';
+        btn.style.color = '#854d0e';
+      } else {
+        btn.textContent = '⏸️ Pause';
+        btn.style.background = '#ffffff';
+        btn.style.color = '#000000';
+      }
+    });
+    document.querySelectorAll('.cctv-center-play-btn, #btn-center-video-toggle, #btn-modal-center-video-toggle').forEach(cBtn => {
+      if (!canPause) {
+        cBtn.classList.add('hidden');
+        cBtn.classList.remove('is-paused');
+        cBtn.textContent = '⏸';
+      } else {
+        cBtn.classList.remove('hidden');
+        cBtn.classList.toggle('is-paused', isPaused);
+        cBtn.textContent = isPaused ? '▶' : '⏸';
+        cBtn.title = isPaused ? 'Resume Video' : 'Pause Video';
+      }
+    });
+  }
+
+  function toggleVideoPlayPause() {
+    if (!videoEl || !isVideoSourceActive || !videoEl.src) {
+      if (typeof createToast === 'function') {
+        createToast('ℹ️ Load a YouTube video or MP4 stream first to pause/resume it.', 'info');
+      }
+      return;
+    }
+    if (videoEl.paused) {
+      videoEl.play().then(() => {
+        syncPauseButtonUI();
+        updateCameraStateUI(true, false);
+        if (typeof createToast === 'function') {
+          createToast('▶️ Video stream resumed.', 'success');
+        }
+      }).catch(err => console.warn('[CCTV] Resume play notice:', err));
+    } else {
+      videoEl.pause();
+      syncPauseButtonUI();
+      updateCameraStateUI(true, false);
+      if (typeof createToast === 'function') {
+        createToast('⏸️ Video paused on current frame. Live AI detections remain visible.', 'info');
+      }
+    }
+  }
+
+  function suppressOverlappingBoxes(boxes, iouThreshold = 0.45, frameW = 640, frameH = 480) {
+    if (!boxes || boxes.length <= 1) return boxes || [];
+    const frameArea = Math.max(1, frameW * frameH);
+
+    // 1. Dynamically prune oversized multi-person group boxes whenever 2+ smaller detections sit inside them
+    const specific = boxes.filter((b, idx) => {
+      const areaB = b.w * b.h;
+      const isLargeGroup = (areaB > frameArea * 0.11) || (b.w > frameW * 0.34 && b.h > frameH * 0.34);
+      if (!isLargeGroup) return true;
+      let innerCount = 0;
+      for (let j = 0; j < boxes.length; j++) {
+        if (idx === j) continue;
+        const o = boxes[j];
+        const areaO = o.w * o.h;
+        if (areaO >= areaB * 0.45) continue;
+        const cx = o.x + o.w / 2;
+        const cy = o.y + o.h / 2;
+        if (cx >= b.x && cx <= b.x + b.w && cy >= b.y && cy <= b.y + b.h) {
+          innerCount++;
+          if (innerCount >= 2) return false;
+        }
+      }
+      return true;
+    });
+
+    // 2. Size-aware IoU NMS (deduplicates overlapping boxes without swallowing smaller distinct seated people)
+    const sorted = [...specific].sort((a, b) => (b.score || 0) - (a.score || 0));
+    const kept = [];
+    for (const candidate of sorted) {
+      let overlaps = false;
+      for (const existing of kept) {
+        const x1 = Math.max(candidate.x, existing.x);
+        const y1 = Math.max(candidate.y, existing.y);
+        const x2 = Math.min(candidate.x + candidate.w, existing.x + existing.w);
+        const y2 = Math.min(candidate.y + candidate.h, existing.y + existing.h);
+        const inter = Math.max(0, x2 - x1) * Math.max(0, y2 - y1);
+        if (inter > 0) {
+          const areaA = candidate.w * candidate.h;
+          const areaB = existing.w * existing.h;
+          const union = areaA + areaB - inter;
+          const minArea = Math.min(areaA, areaB);
+          const sizeRatio = Math.max(areaA, areaB) / Math.max(1, minArea);
+          if ((union > 0 && inter / union > iouThreshold) || (sizeRatio < 2.4 && minArea > 0 && inter / minArea > 0.68)) {
+            overlaps = true;
+            break;
+          }
+        }
+      }
+      if (!overlaps) kept.push(candidate);
+    }
+    return kept;
+  }
+
+  function mergePersonAndFaceBoxes(cocoBoxes, picoBoxes, canvasW = 640, canvasH = 480) {
+    const validCoco = Array.isArray(cocoBoxes) ? cocoBoxes : [];
+    const validPico = (Array.isArray(picoBoxes) ? picoBoxes : []).map(b => ({
+      x: Math.round((b.x || 0) * (canvasW / 640)),
+      y: Math.round((b.y || 0) * (canvasH / 480)),
+      w: Math.max(12, Math.round((b.w || 0) * (canvasW / 640))),
+      h: Math.max(12, Math.round((b.h || 0) * (canvasH / 480))),
+      score: b.score || 18,
+      label: b.label || 'PICO-FACE'
+    }));
+
+    if (cocoModel) {
+      // Once WebGL COCO-SSD is loaded, trust its deep person detector for empty-seat immunity
+      // and only merge very high-confidence non-overlapping frontal faces (score >= 24).
+      const extraFaces = validPico.filter(fb => {
+        if ((fb.score || 0) < 24) return false;
+        const cx = fb.x + fb.w / 2;
+        const cy = fb.y + fb.h / 2;
+        return !validCoco.some(pb =>
+          cx >= pb.x - 10 && cx <= pb.x + pb.w + 10 &&
+          cy >= pb.y - 10 && cy <= pb.y + pb.h + 10
+        );
+      });
+      // Rescue high-confidence occluded upper-body attendees detected by MoveNet skeletons
+      const extraPoses = [];
+      if (Array.isArray(cachedPoses) && cachedPoses.length > 0) {
+        cachedPoses.forEach(pose => {
+          if ((pose.score || 0) < 0.30 || !pose.box || (pose.confidentCount || 0) < 5) return;
+          const b = pose.box;
+          const cx = b.x + b.w / 2;
+          const cy = b.y + b.h / 2;
+          const covered = validCoco.some(pb =>
+            cx >= pb.x - 14 && cx <= pb.x + pb.w + 14 &&
+            cy >= pb.y - 14 && cy <= pb.y + pb.h + 14
+          );
+          if (!covered && b.w >= 16 && b.h >= 20) {
+            extraPoses.push({
+              x: b.x,
+              y: b.y,
+              w: b.w,
+              h: b.h,
+              score: Math.round(pose.score * 100),
+              label: 'POSE-PERSON',
+              posture: pose.posture
+            });
+          }
+        });
+      }
+      const combined = [...validCoco, ...extraFaces, ...extraPoses];
+      return {
+        boxes: combined,
+        engine: poseDetector
+          ? 'coco-ssd + movenet-17kp'
+          : (extraFaces.length > 0 ? 'coco-ssd + pico' : 'coco-ssd')
+      };
+    }
+
+    return {
+      boxes: validPico.filter(fb => (fb.score || 0) >= 16),
+      engine: 'pico (Worker)'
+    };
+  }
+
   function extractYouTubeId(url) {
     if (!url) return null;
     let trimmed = url.trim();
@@ -1588,7 +2061,7 @@ Email: ${fromEmail}`;
           }
         }
       }
-    } catch (_) {}
+    } catch (_) { }
 
     // 2. Decode URI components in case URL has percent-encoding (e.g. %2F, %3F, %3D)
     try {
@@ -1599,7 +2072,7 @@ Email: ${fromEmail}`;
           if (decodedId) return decodedId;
         }
       }
-    } catch (_) {}
+    } catch (_) { }
 
     try {
       const parsed = new URL(trimmed.startsWith('http') ? trimmed : 'https://' + trimmed);
@@ -1617,7 +2090,7 @@ Email: ${fromEmail}`;
           if (/^[a-zA-Z0-9_-]{11}$/.test(id)) return id;
         }
       }
-    } catch (e) {}
+    } catch (e) { }
 
     const match = trimmed.match(/(?:youtube(?:-nocookie)?\.com\/(?:[^\/\n\s]+\/\S+\/|(?:v|e(?:mbed)?|live|shorts)\/|\S*?[?&]v=)|youtu\.be\/)([a-zA-Z0-9_-]{11})/i);
     return match ? match[1] : null;
@@ -1669,58 +2142,113 @@ Email: ${fromEmail}`;
     }
 
     if (ytId) {
-      // 1. YouTube Live Stream or Recorded Video Mode
+      // 1. YouTube Live Stream or Recorded Video Mode via Same-Origin Pixel Proxy
       stopHardwareCamera();
-      if (videoEl) {
-        videoEl.pause();
-        videoEl.src = '';
-      }
+      if (!cocoModel && !isCocoLoading) initCocoSsd();
+      resetVideoTrackingState();
+
+      youtubeEmbedOnly = false;
+      youtubeErrorReason = '';
+      youtubeVideoTitle = '';
       isYouTubeStreamActive = true;
       isVideoSourceActive = true;
-      doorSensorNetCount = 0;
-      manualCount = 0;
-      totalEntries = 0;
-      totalExits = 0;
-      totalReEntries = 0;
-
-      // Ensure proper embed parameters for guaranteed autoplay and iframe security
-      const embedUrl = `https://www.youtube.com/embed/${ytId}?autoplay=1&mute=1&playsinline=1&enablejsapi=1&controls=1&rel=0`;
-      ytIframes.forEach(iframe => {
-        iframe.src = embedUrl;
-      });
-      ytWrappers.forEach(wrap => {
-        wrap.style.display = 'block';
-      });
-
-      // Canvas as transparent overlay with bounding boxes directly on top of the playing video
-      document.querySelectorAll('#cctv-hud-canvas, #modal-cctv-hud-canvas').forEach(c => {
-        c.classList.add('cctv-canvas-overlay');
-      });
-
       isSimulatedFeed = false;
+      const startSeconds = extractYouTubeStartSeconds(trimmed);
+
+      ytIframes.forEach(iframe => { iframe.src = ''; });
+      ytWrappers.forEach(wrap => { wrap.style.display = 'none'; });
+      document.querySelectorAll('#cctv-hud-canvas, #modal-cctv-hud-canvas').forEach(c => {
+        c.classList.remove('cctv-canvas-overlay');
+      });
+
+      const statusTexts = document.querySelectorAll('#cctv-stream-status, #modal-cctv-stream-status, .cctv-status-badge');
+      statusTexts.forEach(s => {
+        s.innerHTML = `📺 <strong>LOADING YOUTUBE VISION STREAM</strong> (${ytId})...`;
+        s.style.color = '#38bdf8';
+      });
+
+      if (videoEl) {
+        videoEl.pause();
+        videoEl.onloadedmetadata = () => {
+          if (startSeconds > 0 && isFinite(videoEl.duration) && startSeconds < videoEl.duration) {
+            try { videoEl.currentTime = startSeconds; } catch (_) { }
+          }
+          videoEl.play().catch(e => console.warn('[CCTV] YouTube play notice:', e));
+        };
+        videoEl.onerror = () => {
+          console.warn('[CCTV] Direct YouTube proxy stream unavailable for:', ytId);
+          youtubeEmbedOnly = true;
+          youtubeErrorReason = 'Direct frame extraction failed for this YouTube video (video may be private, age-restricted, or unavailable).';
+          cachedDetectedBoxes = [];
+          currentNetOccupancy = 0;
+          updateDensityMetrics(false);
+
+          const statusEls = document.querySelectorAll('#cctv-stream-status, #modal-cctv-stream-status, .cctv-status-badge');
+          statusEls.forEach(s => {
+            s.innerHTML = `⚠️ <strong>YOUTUBE EMBED ONLY</strong> (${ytId} — pixel CV unavailable)`;
+            s.style.color = '#f59e0b';
+          });
+          if (typeof createToast === 'function') {
+            createToast('⚠️ Could not extract raw video frames from this YouTube URL. Showing 0 detected rather than fake boxes.', 'warning');
+          }
+        };
+
+        videoEl.crossOrigin = 'anonymous';
+        videoEl.loop = true;
+        videoEl.muted = true;
+        videoEl.playsInline = true;
+        videoEl.src = `/api/cctv/youtube-stream/${ytId}`;
+        videoEl.play().then(() => {
+          statusTexts.forEach(s => {
+            s.innerHTML = `📺 <strong>YOUTUBE OPTICAL VISION ACTIVE</strong> (${ytId})`;
+            s.style.color = '#22c55e';
+          });
+        }).catch(err => {
+          console.warn('[CCTV] Initial YouTube stream play awaiting metadata/buffer:', err?.message || err);
+        });
+      }
+
+      // Fetch metadata non-blockingly so live stream loop behavior & title stay accurate
+      fetch(`/api/cctv/youtube-info/${ytId}`)
+        .then(r => r.json().then(d => ({ ok: r.ok, d })))
+        .then(({ ok, d }) => {
+          if (!isYouTubeStreamActive) return;
+          if (ok && d && d.success) {
+            youtubeVideoTitle = d.title || '';
+            if (videoEl && d.isLive) videoEl.loop = false;
+            statusTexts.forEach(s => {
+              s.innerHTML = `📺 <strong>YOUTUBE VISION AI</strong> (${ytId}${youtubeVideoTitle ? ' • ' + youtubeVideoTitle.slice(0, 36) : ''})`;
+              s.style.color = '#22c55e';
+            });
+          } else if (!ok && d && d.error && !youtubeErrorReason) {
+            youtubeErrorReason = d.error;
+          }
+        })
+        .catch(() => { });
+
       isCameraActive = true;
       updateCameraStateUI(true, false);
       if (!animFrameId) animFrameId = requestAnimationFrame(processVideoFrame);
 
-      const statusTexts = document.querySelectorAll('#cctv-stream-status, #modal-cctv-stream-status, .cctv-status-badge');
-      statusTexts.forEach(s => {
-        s.innerHTML = `📺 <strong>YOUTUBE LIVE PERCEPTION ACTIVE</strong> (${ytId})`;
-        s.style.color = '#38bdf8';
-      });
-
       if (typeof createToast === 'function') {
-        createToast(`📺 YouTube stream active! Real-time Face & Person Detection HUD running on video.`, 'success');
+        createToast(`📺 Loading real YouTube frames into COCO-SSD & Pico Vision AI (${ytId})...`, 'info');
       }
       closeYouTubeModal();
+      scrollToVideoPlayingArea();
       return;
     }
 
     // 1.5 Edge CCTV IP Camera Gateway (RTSP / WebRTC Surveillance Ingestion)
     const isEdgeStream = trimmed.startsWith('rtsp://') || trimmed.startsWith('webrtc://') ||
-                         trimmed.startsWith('cam-') || trimmed.includes('/api/cctv/rtsp-proxy/');
+      trimmed.startsWith('cam-') || trimmed.includes('/api/cctv/rtsp-proxy/');
     if (isEdgeStream) {
       if (videoEl) {
         stopHardwareCamera();
+        if (!cocoModel && !isCocoLoading) initCocoSsd();
+        resetVideoTrackingState();
+        youtubeEmbedOnly = false;
+        youtubeErrorReason = '';
+        youtubeVideoTitle = '';
         isYouTubeStreamActive = false;
         isVideoSourceActive = true;
         ytWrappers.forEach(wrap => { wrap.style.display = 'none'; });
@@ -1729,12 +2257,6 @@ Email: ${fromEmail}`;
         document.querySelectorAll('#cctv-hud-canvas, #modal-cctv-hud-canvas').forEach(c => {
           c.classList.remove('cctv-canvas-overlay');
         });
-
-        doorSensorNetCount = 0;
-        manualCount = 0;
-        totalEntries = 0;
-        totalExits = 0;
-        totalReEntries = 0;
 
         let streamId = trimmed;
         if (streamId.startsWith('cam-')) {
@@ -1749,8 +2271,8 @@ Email: ${fromEmail}`;
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({ id: streamId, name: `Custom Edge Feed (${streamId})`, url: trimmed, protocol: trimmed.startsWith('webrtc') ? 'webrtc' : 'rtsp' })
-            }).catch(() => {});
-          } catch (e) {}
+            }).catch(() => { });
+          } catch (e) { }
         }
 
         const gatewayUrl = `/api/cctv/rtsp-proxy/${streamId}`;
@@ -1781,7 +2303,7 @@ Email: ${fromEmail}`;
         }).catch(e => {
           console.warn('[CCTV] Edge camera play notice:', e);
           videoEl.src = '/TESTING_IMAGES/cam_fixx.mp4';
-          videoEl.play().catch(() => {});
+          videoEl.play().catch(() => { });
         });
 
         isSimulatedFeed = false;
@@ -1792,6 +2314,7 @@ Email: ${fromEmail}`;
           createToast(`📡 Connected to Edge CCTV Stream (${streamId}) with sub-100ms hardware latency!`, 'success');
         }
         closeYouTubeModal();
+        scrollToVideoPlayingArea();
         return;
       }
     }
@@ -1801,6 +2324,11 @@ Email: ${fromEmail}`;
     if (trimmed.startsWith('http://') || trimmed.startsWith('https://') || trimmed.startsWith('blob:') || trimmed.startsWith('/') || trimmed.startsWith('./') || trimmed.endsWith('.mp4') || trimmed.endsWith('.webm') || trimmed.includes('.mp4')) {
       if (videoEl) {
         stopHardwareCamera();
+        if (!cocoModel && !isCocoLoading) initCocoSsd();
+        resetVideoTrackingState();
+        youtubeEmbedOnly = false;
+        youtubeErrorReason = '';
+        youtubeVideoTitle = '';
         isYouTubeStreamActive = false;
         isVideoSourceActive = true;
         ytWrappers.forEach(wrap => { wrap.style.display = 'none'; });
@@ -1810,12 +2338,7 @@ Email: ${fromEmail}`;
           c.classList.remove('cctv-canvas-overlay');
         });
 
-        doorSensorNetCount = 0;
-        manualCount = 0;
-        totalEntries = 0;
-        totalExits = 0;
-        totalReEntries = 0;
-
+        videoEl.onloadedmetadata = null;
         videoEl.crossOrigin = 'anonymous';
         videoEl.src = normalizedUrl;
         videoEl.loop = true;
@@ -1846,7 +2369,7 @@ Email: ${fromEmail}`;
           console.warn('[CCTV] Video stream play notice:', e);
           if (normalizedUrl !== '/TESTING_IMAGES/cam_fixx.mp4') {
             videoEl.src = '/TESTING_IMAGES/cam_fixx.mp4';
-            videoEl.play().catch(() => {});
+            videoEl.play().catch(() => { });
           }
         });
 
@@ -1858,6 +2381,7 @@ Email: ${fromEmail}`;
           createToast('🎬 Video loaded into Optical Vision Engine with Live Face Detection & Headcount!', 'success');
         }
         closeYouTubeModal();
+        scrollToVideoPlayingArea();
         return;
       }
     }
@@ -1869,7 +2393,11 @@ Email: ${fromEmail}`;
 
   function stopYouTubeStream() {
     isYouTubeStreamActive = false;
+    youtubeEmbedOnly = false;
+    youtubeErrorReason = '';
+    youtubeVideoTitle = '';
     isVideoSourceActive = false;
+    resetVideoTrackingState();
     const ytWrappers = document.querySelectorAll('#cctv-youtube-frame-wrap, #modal-cctv-youtube-frame-wrap');
     const ytIframes = document.querySelectorAll('#cctv-youtube-player, #modal-cctv-youtube-player');
     ytIframes.forEach(iframe => { iframe.src = ''; });
@@ -1880,6 +2408,8 @@ Email: ${fromEmail}`;
     });
 
     if (videoEl && !mediaStream) {
+      videoEl.onloadedmetadata = null;
+      videoEl.onerror = null;
       videoEl.pause();
       videoEl.src = '';
     }
@@ -1922,10 +2452,23 @@ Email: ${fromEmail}`;
 
     statusTexts.forEach(statusText => {
       if (active) {
-        statusText.innerHTML = isSim
-          ? '🟡 <strong>VIRTUAL SIMULATION FEED</strong> (Click to Connect Real Webcam)'
-          : '🟢 <strong>LIVE HARDWARE CAMERA</strong> (640x480)';
-        statusText.style.color = isSim ? '#f59e0b' : '#10b981';
+        if (isSim) {
+          statusText.innerHTML = '🟡 <strong>VIRTUAL SIMULATION FEED</strong> (Click to Connect Real Webcam)';
+          statusText.style.color = '#f59e0b';
+        } else if (isYouTubeStreamActive) {
+          const pausedSuffix = (videoEl && videoEl.paused) ? ' — ⏸️ PAUSED' : '';
+          statusText.innerHTML = youtubeErrorReason
+            ? '⚠️ <strong>YOUTUBE STREAM UNAVAILABLE</strong> (Pixel CV Paused)'
+            : `📺 <strong>YOUTUBE VISION AI</strong>${youtubeVideoTitle ? ' (' + youtubeVideoTitle.slice(0, 34) + ')' : ' (Active)'}${pausedSuffix}`;
+          statusText.style.color = youtubeErrorReason ? '#f59e0b' : ((videoEl && videoEl.paused) ? '#eab308' : '#22c55e');
+        } else if (isVideoSourceActive) {
+          const pausedSuffix = (videoEl && videoEl.paused) ? ' (⏸️ PAUSED)' : ' (COCO-SSD + Pico AI)';
+          statusText.innerHTML = `🟢 <strong>LIVE VIDEO FEED ACTIVE</strong>${pausedSuffix}`;
+          statusText.style.color = (videoEl && videoEl.paused) ? '#eab308' : '#22c55e';
+        } else {
+          statusText.innerHTML = '🟢 <strong>LIVE HARDWARE CAMERA</strong> (640x480)';
+          statusText.style.color = '#10b981';
+        }
       } else {
         statusText.innerHTML = '⚪ <strong>CAMERA READY</strong>';
         statusText.style.color = '#9ca3af';
@@ -1936,7 +2479,7 @@ Email: ${fromEmail}`;
     stopBtns.forEach(b => b.disabled = !active);
 
     connectRealBtns.forEach(b => {
-      if (active && !isSim) {
+      if (active && !isSim && !isYouTubeStreamActive && !isVideoSourceActive) {
         b.innerHTML = '✅ Hardware Cam Active';
         b.style.opacity = '0.75';
       } else {
@@ -1944,6 +2487,7 @@ Email: ${fromEmail}`;
         b.style.opacity = '1.0';
       }
     });
+    syncPauseButtonUI();
   }
 
   // --- ZERO-HALLUCINATION MULTI-SCALE HEAD & FACE PERCEPTION ENGINE ---
@@ -2427,6 +2971,7 @@ Email: ${fromEmail}`;
         track.w = Math.round(track.w * 0.65 + b.w * 0.35);
         track.h = Math.round(track.h * 0.65 + b.h * 0.35);
         track.score = b.score || track.score || 0;
+        track.label = b.label || track.label || 'HEAD';
         track.framesSeen++;
         track.framesLost = 0;
         track.lastSeen = now;
@@ -2455,7 +3000,7 @@ Email: ${fromEmail}`;
           framesSeen: 1,
           framesLost: 0,
           lastSeen: now,
-          label: 'HEAD'
+          label: b.label || 'HEAD'
         });
       }
     }
@@ -2903,6 +3448,7 @@ Email: ${fromEmail}`;
   const CV_PROCESS_INTERVAL_MS = 140; // ~7.1 FPS for heavy CV inference: 60 FPS smooth tracking, zero lag
 
   function drawVideoLoadingScreen(c, w, h, message = '🎬 Loading Video Stream & Syncing Vision AI...') {
+    c.save();
     c.fillStyle = '#0f172a';
     c.fillRect(0, 0, w, h);
     c.strokeStyle = '#38bdf8';
@@ -2917,6 +3463,309 @@ Email: ${fromEmail}`;
     c.fillStyle = '#94a3b8';
     c.font = '12px monospace';
     c.fillText('Optical Face & Person Reticles Calibrating...', w / 2, h / 2 + 18);
+    c.restore();
+  }
+
+  let cocoSnapCanvas = null;
+  let cocoSnapCtx = null;
+  let cocoTileCanvas = null;
+  let cocoTileCtx = null;
+
+  async function runTiledCocoDetection(sourceEl, snapW, snapH) {
+    if (!cocoModel || !sourceEl || !sourceEl.videoWidth) return [];
+    const vw = sourceEl.videoWidth;
+    const vh = sourceEl.videoHeight;
+
+    if (!cocoSnapCanvas) {
+      cocoSnapCanvas = document.createElement('canvas');
+      cocoSnapCtx = cocoSnapCanvas.getContext('2d');
+      cocoTileCanvas = document.createElement('canvas');
+      cocoTileCanvas.width = 480;
+      cocoTileCanvas.height = 360;
+      cocoTileCtx = cocoTileCanvas.getContext('2d');
+    }
+
+    const sw = Math.min(vw, 960);
+    const sh = Math.max(1, Math.round(vh * (sw / vw)));
+    if (cocoSnapCanvas.width !== sw || cocoSnapCanvas.height !== sh) {
+      cocoSnapCanvas.width = sw;
+      cocoSnapCanvas.height = sh;
+    }
+    cocoSnapCtx.drawImage(sourceEl, 0, 0, sw, sh);
+
+    const sxToCanvas = snapW / sw;
+    const syToCanvas = snapH / sh;
+    const candidates = [];
+    const scoreThreshold = 0.27;
+
+    const pushBox = (x, y, w, h, score, maxFrac = 0.65) => {
+      const bx = Math.max(0, Math.round(x * sxToCanvas));
+      const by = Math.max(0, Math.round(y * syToCanvas));
+      const bw = Math.min(snapW - bx, Math.round(w * sxToCanvas));
+      const bh = Math.min(snapH - by, Math.round(h * syToCanvas));
+      if (bw < 10 || bh < 14) return;
+      if (bw * bh > snapW * snapH * maxFrac) return;
+      candidates.push({ x: bx, y: by, w: bw, h: bh, score: Math.round(score * 100), label: 'PERSON' });
+    };
+
+    // 1. Full-frame pass for foreground & standing presenters
+    const fullPreds = await cocoModel.detect(cocoSnapCanvas, 80, scoreThreshold);
+    for (const p of fullPreds) {
+      if (p.class === 'person' && p.score >= scoreThreshold) {
+        pushBox(p.bbox[0], p.bbox[1], p.bbox[2], p.bbox[3], p.score, 0.65);
+      }
+    }
+
+    // 2. 3x2 overlapping zoom grid for packed / distant seated auditorium rows
+    if (sw >= 420) {
+      const cols = [[0, 0.42], [0.29, 0.42], [0.58, 0.42]];
+      const rows = [[0.14, 0.52], [0.42, 0.58]];
+      for (const [ry0, rh] of rows) {
+        for (const [rx0, rw] of cols) {
+          const tx = Math.round(sw * rx0);
+          const ty = Math.round(sh * ry0);
+          const tw = Math.round(sw * rw);
+          const th = Math.round(sh * rh);
+          cocoTileCtx.clearRect(0, 0, 480, 360);
+          cocoTileCtx.drawImage(cocoSnapCanvas, tx, ty, tw, th, 0, 0, 480, 360);
+          const tilePreds = await cocoModel.detect(cocoTileCanvas, 60, scoreThreshold);
+          const rx = tw / 480;
+          const ry = th / 360;
+          for (const p of tilePreds) {
+            if (p.class === 'person' && p.score >= scoreThreshold) {
+              pushBox(tx + p.bbox[0] * rx, ty + p.bbox[1] * ry, p.bbox[2] * rx, p.bbox[3] * ry, p.score, 0.55);
+            }
+          }
+        }
+      }
+    }
+
+    return suppressOverlappingBoxes(candidates, 0.45, snapW, snapH);
+  }
+
+  let poseSnapCanvas = null;
+  let poseSnapCtx = null;
+
+  function classifyPoseGeometry(kpMap, poseBox) {
+    const ls = kpMap.left_shoulder;
+    const rs = kpMap.right_shoulder;
+    const lh = kpMap.left_hip;
+    const rh = kpMap.right_hip;
+    const lk = kpMap.left_knee;
+    const rk = kpMap.right_knee;
+    const la = kpMap.left_ankle;
+    const ra = kpMap.right_ankle;
+    const lw = kpMap.left_wrist;
+    const rw = kpMap.right_wrist;
+    const nose = kpMap.nose;
+
+    const shoulderPts = [ls, rs].filter(Boolean);
+    const hipPts = [lh, rh].filter(Boolean);
+    const kneePts = [lk, rk].filter(Boolean);
+    const anklePts = [la, ra].filter(Boolean);
+
+    const shoulderMid = shoulderPts.length > 0
+      ? {
+          x: shoulderPts.reduce((s, p) => s + p.x, 0) / shoulderPts.length,
+          y: shoulderPts.reduce((s, p) => s + p.y, 0) / shoulderPts.length
+        }
+      : null;
+    const hipMid = hipPts.length > 0
+      ? {
+          x: hipPts.reduce((s, p) => s + p.x, 0) / hipPts.length,
+          y: hipPts.reduce((s, p) => s + p.y, 0) / hipPts.length
+        }
+      : null;
+
+    const torsoLen = (shoulderMid && hipMid)
+      ? Math.hypot(shoulderMid.x - hipMid.x, shoulderMid.y - hipMid.y)
+      : Math.max(24, poseBox.h * 0.45);
+
+    // 1. Fall / horizontal collapse check (requires confident shoulder + hip alignment close to horizontal)
+    if (shoulderMid && hipMid && torsoLen > 12) {
+      const dx = Math.abs(shoulderMid.x - hipMid.x);
+      const dy = Math.abs(shoulderMid.y - hipMid.y);
+      if (dy < dx * 0.65 && poseBox.w > poseBox.h * 1.15) {
+        return 'FALL_HAZARD';
+      }
+    }
+
+    // 2. Raised hand / speaker Q&A / volunteer signal check
+    const leftRaised = lw && ls && lw.y < (ls.y - Math.max(8, torsoLen * 0.12)) && (!nose || lw.y <= nose.y + 18);
+    const rightRaised = rw && rs && rw.y < (rs.y - Math.max(8, torsoLen * 0.12)) && (!nose || rw.y <= nose.y + 18);
+    if (leftRaised || rightRaised) {
+      return 'HANDS_RAISED';
+    }
+
+    // 3. Standing vs Seated geometry check
+    if (hipMid && (anklePts.length > 0 || kneePts.length > 0)) {
+      const lowerPts = anklePts.length > 0 ? anklePts : kneePts;
+      const lowerMidY = lowerPts.reduce((s, p) => s + p.y, 0) / lowerPts.length;
+      const legVertical = lowerMidY - hipMid.y;
+      if (anklePts.length > 0 && legVertical >= Math.max(20, torsoLen * 1.12) && poseBox.h > poseBox.w * 1.55) {
+        return 'STANDING';
+      }
+      if (kneePts.length > 0 && (kneePts[0].y - hipMid.y) < torsoLen * 0.85) {
+        return 'SEATED';
+      }
+    }
+
+    if (poseBox.h >= poseBox.w * 2.1 && (anklePts.length > 0 || (hipMid && poseBox.h > 130))) {
+      return 'STANDING';
+    }
+    if (shoulderPts.length > 0 && hipPts.length === 0 && poseBox.h < poseBox.w * 1.5) {
+      return 'SEATED';
+    }
+    return poseBox.h > poseBox.w * 1.7 ? 'STANDING' : 'SEATED';
+  }
+
+  async function runMoveNetPoseDetection(sourceEl, snapW, snapH) {
+    if (!poseDetector || !sourceEl || !sourceEl.videoWidth) return [];
+    const vw = sourceEl.videoWidth;
+    const vh = sourceEl.videoHeight;
+
+    if (!poseSnapCanvas) {
+      poseSnapCanvas = document.createElement('canvas');
+      poseSnapCtx = poseSnapCanvas.getContext('2d');
+    }
+
+    const pw = Math.min(vw, 448);
+    const ph = Math.max(1, Math.round(vh * (pw / vw)));
+    if (poseSnapCanvas.width !== pw || poseSnapCanvas.height !== ph) {
+      poseSnapCanvas.width = pw;
+      poseSnapCanvas.height = ph;
+    }
+    poseSnapCtx.drawImage(sourceEl, 0, 0, pw, ph);
+
+    const rawPoses = await poseDetector.estimatePoses(poseSnapCanvas, {
+      maxPoses: 6,
+      flipHorizontal: false
+    });
+
+    const sx = snapW / pw;
+    const sy = snapH / ph;
+    const processed = [];
+    const summary = { skeletons: 0, standing: 0, seated: 0, handsRaised: 0, fallAlerts: 0 };
+
+    for (const pose of rawPoses) {
+      const score = Number(pose.score || 0);
+      if (score < 0.25 || !Array.isArray(pose.keypoints)) continue;
+
+      const kpMap = {};
+      const scaledKeypoints = [];
+      let minX = Infinity;
+      let minY = Infinity;
+      let maxX = -Infinity;
+      let maxY = -Infinity;
+
+      for (const kp of pose.keypoints) {
+        const ks = Number(kp.score || 0);
+        const kx = Math.max(0, Math.min(snapW, kp.x * sx));
+        const ky = Math.max(0, Math.min(snapH, kp.y * sy));
+        const mapped = { name: kp.name, x: kx, y: ky, score: ks };
+        scaledKeypoints.push(mapped);
+        if (ks >= 0.25) {
+          kpMap[kp.name] = mapped;
+          if (kx < minX) minX = kx;
+          if (ky < minY) minY = ky;
+          if (kx > maxX) maxX = kx;
+          if (ky > maxY) maxY = ky;
+        }
+      }
+
+      const confidentCount = Object.keys(kpMap).length;
+      if (confidentCount < 4) continue;
+
+      const spanW = Math.max(1, maxX - minX);
+      const spanH = Math.max(1, maxY - minY);
+      if (spanW < 10 && spanH < 14) continue;
+
+      const padX = Math.max(8, spanW * 0.14);
+      const padY = Math.max(10, spanH * 0.16);
+      const bx = Math.max(0, Math.round(minX - padX));
+      const by = Math.max(0, Math.round(minY - padY));
+      const bw = Math.min(snapW - bx, Math.round(spanW + padX * 2));
+      const bh = Math.min(snapH - by, Math.round(spanH + padY * 2));
+      const poseBox = { x: bx, y: by, w: bw, h: bh };
+
+      const posture = classifyPoseGeometry(kpMap, poseBox);
+      summary.skeletons++;
+      if (posture === 'FALL_HAZARD') summary.fallAlerts++;
+      else if (posture === 'HANDS_RAISED') summary.handsRaised++;
+      else if (posture === 'STANDING') summary.standing++;
+      else summary.seated++;
+
+      processed.push({
+        id: pose.id || processed.length + 1,
+        score,
+        confidentCount,
+        posture,
+        box: poseBox,
+        kpMap,
+        keypoints: scaledKeypoints
+      });
+    }
+
+    latestPostureSummary = summary;
+    const now = Date.now();
+    if (summary.fallAlerts > 0 && isSkeletonOverlayEnabled && isCameraActive && !isCameraBlocked && (now - lastFallAlertToastTime > 12000)) {
+      lastFallAlertToastTime = now;
+      if (typeof createToast === 'function') {
+        createToast(`🚨 [POSE SAFETY] Horizontal fall/collapse posture detected in ${currentVenueName || 'Active Hall'}!`, 'warning');
+      }
+    }
+    updateVisionEngineTag();
+    return processed;
+  }
+
+  function drawSkeletonWireframes(c) {
+    if (!isSkeletonOverlayEnabled || !Array.isArray(cachedPoses) || cachedPoses.length === 0) return;
+
+    c.save();
+    cachedPoses.forEach(pose => {
+      const kpMap = pose.kpMap || {};
+      const isFall = pose.posture === 'FALL_HAZARD';
+      const isSignal = pose.posture === 'HANDS_RAISED';
+
+      c.lineCap = 'round';
+      POSE_SKELETON_EDGES.forEach(([aName, bName]) => {
+        const pa = kpMap[aName];
+        const pb = kpMap[bName];
+        if (!pa || !pb) return;
+
+        let boneColor = 'rgba(56, 189, 248, 0.90)';
+        if (isFall) {
+          boneColor = 'rgba(239, 68, 68, 0.95)';
+        } else if (isSignal) {
+          boneColor = 'rgba(251, 191, 36, 0.95)';
+        } else if (aName.includes('wrist') || bName.includes('wrist') || aName.includes('elbow') || bName.includes('elbow')) {
+          boneColor = 'rgba(52, 211, 153, 0.92)';
+        } else if (aName === 'nose' || aName.includes('eye') || bName.includes('ear')) {
+          boneColor = 'rgba(167, 243, 208, 0.85)';
+        }
+
+        c.strokeStyle = boneColor;
+        c.lineWidth = isFall ? 2.6 : 2.0;
+        c.beginPath();
+        c.moveTo(pa.x, pa.y);
+        c.lineTo(pb.x, pb.y);
+        c.stroke();
+      });
+
+      // Draw crisp joint nodes
+      Object.values(kpMap).forEach(pt => {
+        c.fillStyle = isFall ? '#ef4444' : (isSignal ? '#fbbf24' : '#22d3ee');
+        c.beginPath();
+        c.arc(pt.x, pt.y, 3.2, 0, Math.PI * 2);
+        c.fill();
+
+        c.fillStyle = '#ffffff';
+        c.beginPath();
+        c.arc(pt.x, pt.y, 1.4, 0, Math.PI * 2);
+        c.fill();
+      });
+    });
+    c.restore();
   }
 
   // Real-time canvas rendering loop
@@ -2928,67 +3777,13 @@ Email: ${fromEmail}`;
     const h = canvasEl.height || 480;
     const shouldRunCv = (now - lastCvProcessTime >= CV_PROCESS_INTERVAL_MS);
 
-    // 1. YouTube Active Stream Overlay Perception Mode
-    if (isYouTubeStreamActive) {
-      // Clear transparent overlay canvas so YouTube video plays through underneath
-      ctx.clearRect(0, 0, w, h);
-
-      if (shouldRunCv) {
-        lastCvProcessTime = now;
-        const audienceResult = generateDynamicAudienceBoxes(w, h, currentCapacity, now);
-        cachedDetectedBoxes = audienceResult.boxes;
-        cachedEulerianData = computeEulerianCrowdField(320, 240, cachedDetectedBoxes);
-
-        currentNetOccupancy = audienceResult.headcount;
-        totalEntries = Math.round(audienceResult.headcount * 1.15);
-        totalExits = Math.max(0, Math.round(audienceResult.headcount * 0.15));
-        doorSensorNetCount = 0;
-        manualCount = 0;
-
-        updateDensityMetrics(false);
-      }
-
-      const effectiveCount = currentNetOccupancy;
-      if (!isHudOverlayHidden) {
-        drawCanvasHud(ctx, w, h, effectiveCount, currentCapacity, cachedDetectedBoxes);
-      }
-
-      // Update UI detection tag
-      const tagEl = document.getElementById('cctv-optical-detection-tag');
-      if (tagEl) {
-        tagEl.className = 'badge-mini-green';
-        tagEl.textContent = `🎯 VIDEO STREAM: ${effectiveCount} In Hall • ${cachedDetectedBoxes.length} Optical Reticles Active`;
-      }
-
-      // Mirror to modal canvas if open
-      const modalCctv = document.getElementById('cctv-perception-modal') || document.getElementById('modal-cctv');
-      if (modalCctv && !modalCctv.classList.contains('hidden') && modalCctv.style.display !== 'none') {
-        const modalCanvas = document.getElementById('modal-cctv-hud-canvas') || document.getElementById('modal-cctv-canvas');
-        if (modalCanvas && modalCanvas !== canvasEl) {
-          const cOther = modalCanvas.getContext('2d');
-          if (cOther) {
-            cOther.clearRect(0, 0, modalCanvas.width, modalCanvas.height);
-            cOther.drawImage(canvasEl, 0, 0, modalCanvas.width, modalCanvas.height);
-          }
-        }
-      }
-
-      // Telemetry post
-      if (now - lastPostTime > 2500) {
-        lastPostTime = now;
-        postCctvTelemetry(effectiveCount, currentCapacity);
-      }
-
-      animFrameId = requestAnimationFrame(processVideoFrame);
-      return;
-    }
-
     const hasLiveVideo = Boolean(
       !isSimulatedFeed &&
       videoEl &&
-      (videoEl.readyState >= 2 || videoEl.currentTime > 0) &&
+      videoEl.readyState >= 2 &&
+      !videoEl.seeking &&
       videoEl.videoWidth > 0 &&
-      !videoEl.paused
+      (isVideoSourceActive || !videoEl.paused)
     );
 
     if (hasLiveVideo) {
@@ -3008,22 +3803,28 @@ Email: ${fromEmail}`;
       if (shouldRunCv) {
         lastCvProcessTime = now;
 
-        // 1. Asynchronous WebGL GPU Person Detection (COCO-SSD)
-        if (cocoModel && !isCocoInferring && (now - lastCocoInferTime > 160)) {
+        // 1. Asynchronous Multi-Scale Person Detection (3x2 Zoom Tiles + Full Frame + Anti-Group NMS)
+        if (cocoModel && !isCocoInferring && (now - lastCocoInferTime > 360)) {
           isCocoInferring = true;
-          cocoModel.detect(videoEl).then(predictions => {
+          const snapW = w;
+          const snapH = h;
+          runTiledCocoDetection(videoEl, snapW, snapH).then(boxes => {
             lastCocoInferTime = Date.now();
             isCocoInferring = false;
-            const persons = predictions.filter(p => p.class === 'person' && p.score >= 0.35);
-            cocoPersonBoxes = persons.map(p => ({
-              x: Math.max(0, Math.round(p.bbox[0])),
-              y: Math.max(0, Math.round(p.bbox[1])),
-              w: Math.round(p.bbox[2]),
-              h: Math.round(p.bbox[3]),
-              score: Math.round(p.score * 100),
-              label: 'PERSON'
-            }));
+            cocoPersonBoxes = boxes;
           }).catch(() => { isCocoInferring = false; });
+        }
+
+        // 1b. Asynchronous 17-Keypoint MoveNet Skeletal Pose & Posture Analytics (~260ms cadence)
+        if (poseDetector && !isPoseInferring && (now - lastPoseInferTime > 260)) {
+          isPoseInferring = true;
+          const snapW = w;
+          const snapH = h;
+          runMoveNetPoseDetection(videoEl, snapW, snapH).then(poses => {
+            lastPoseInferTime = Date.now();
+            isPoseInferring = false;
+            cachedPoses = poses;
+          }).catch(() => { isPoseInferring = false; });
         }
 
         // 2. Optical Vision Pipeline: Background Web Worker Offloading (or synchronous fallback)
@@ -3049,16 +3850,12 @@ Email: ${fromEmail}`;
           const result = detectFacesZeroHallucination();
           isCameraBlocked = result.blocked;
 
-          // Select candidate detection boxes (prioritize COCO-SSD WebGL GPU)
+          // Merge scaled COCO-SSD person detections with non-overlapping Pico face detections
           let rawBoxes = [];
           if (!isCameraBlocked) {
-            if (cocoPersonBoxes && cocoPersonBoxes.length > 0) {
-              rawBoxes = cocoPersonBoxes;
-              activeVisionEngine = 'coco-ssd';
-            } else {
-              rawBoxes = result.boxes;
-              activeVisionEngine = 'pico';
-            }
+            const merged = mergePersonAndFaceBoxes(cocoPersonBoxes, result.boxes, w, h);
+            rawBoxes = merged.boxes;
+            activeVisionEngine = merged.engine;
           }
 
           // Smooth & track heads/persons over time without jitter
@@ -3067,13 +3864,14 @@ Email: ${fromEmail}`;
           // Compute Eulerian Mega-Crowd Field on 320x240 buffer (O(1) complexity, ~1.2ms)
           cachedEulerianData = computeEulerianCrowdField(320, 240, cachedDetectedBoxes);
 
-          // Mode Selection
-          const isMegaVenue = (currentCapacity >= 1000);
-          const isMegaModeActive = (crowdPerceptionMode === 'mega-crowd') ||
-            (crowdPerceptionMode === 'auto' && isMegaVenue);
+          // Mode Selection (Automatic High-Crowd Detection + Manual Override)
+          const detectedCount = cachedDetectedBoxes.length;
+          const crowdInfo = computeAutoCrowdTier(detectedCount, currentCapacity, cachedEulerianData);
+          const isMegaModeActive = isMegaCrowdModeEnabled(detectedCount, currentCapacity, cachedEulerianData);
 
           if (isMegaModeActive) {
             activeVisionEngine = 'eulerian-flux';
+            maybeToastAutoHighCrowd(crowdInfo, detectedCount);
           }
 
           // Fusion correlation with door sensor
@@ -3082,8 +3880,13 @@ Email: ${fromEmail}`;
             processFaceAtDoor(cachedDetectedBoxes[0]);
           }
 
-          // Calculate reliable net occupancy
-          if (isMegaModeActive && cachedEulerianData) {
+          // Calculate reliable net occupancy (video sources reflect actual in-frame count only)
+          if (isVideoSourceActive) {
+            const useEulerianHeadcount = (crowdPerceptionMode === 'mega-crowd' || currentCapacity >= 1000) && cachedEulerianData;
+            currentNetOccupancy = useEulerianHeadcount
+              ? Math.max(cachedEulerianData.estimatedHeadcount, cachedDetectedBoxes.length)
+              : cachedDetectedBoxes.length;
+          } else if (isMegaModeActive && cachedEulerianData) {
             currentNetOccupancy = Math.max(cachedEulerianData.estimatedHeadcount, cachedDetectedBoxes.length, doorSensorNetCount, manualCount);
           } else if (cachedDetectedBoxes.length > 0) {
             currentNetOccupancy = Math.max(cachedDetectedBoxes.length, doorSensorNetCount, manualCount);
@@ -3142,8 +3945,17 @@ Email: ${fromEmail}`;
         }
       }
     } else if (isVideoSourceActive) {
-      // Direct video stream is loading/buffering: hold clean loading screen instead of showing simulation!
-      drawVideoLoadingScreen(ctx, w, h);
+      // Direct video / YouTube stream is loading or unavailable: keep zero fake boxes
+      cachedDetectedBoxes = [];
+      currentNetOccupancy = 0;
+      if (shouldRunCv) {
+        lastCvProcessTime = now;
+        updateDensityMetrics(false);
+      }
+      const loadMsg = youtubeErrorReason
+        ? '⚠️ YouTube Stream Unavailable for Direct Vision Analysis'
+        : (isYouTubeStreamActive ? '📺 Buffering YouTube Stream for Optical Vision AI...' : '🎬 Loading Video Stream & Syncing Vision AI...');
+      drawVideoLoadingScreen(ctx, w, h, loadMsg);
     } else {
       // High-Fidelity Simulated CCTV Feed Mode (renders realistic animated venue with real-time detection)
       isCameraBlocked = false;
@@ -3155,8 +3967,8 @@ Email: ${fromEmail}`;
         cachedDetectedBoxes = simBoxes;
         cachedEulerianData = computeEulerianCrowdField(320, 240, cachedDetectedBoxes);
 
-        const isMegaVenue = (currentCapacity >= 1000);
-        const isMegaModeActive = (crowdPerceptionMode === 'mega-crowd') || (crowdPerceptionMode === 'auto' && isMegaVenue);
+        const simDetectedCount = cachedDetectedBoxes.length;
+        const isMegaModeActive = isMegaCrowdModeEnabled(simDetectedCount, currentCapacity, cachedEulerianData);
         if (isMegaModeActive) activeVisionEngine = 'eulerian-flux';
         else activeVisionEngine = 'simulation-optical';
 
@@ -3165,7 +3977,7 @@ Email: ${fromEmail}`;
       }
     }
 
-    const effectiveCount = Math.max(currentNetOccupancy, manualCount);
+    const effectiveCount = isVideoSourceActive ? currentNetOccupancy : Math.max(currentNetOccupancy, manualCount);
     const detectedBoxes = cachedDetectedBoxes;
 
     // Draw HUD overlays
@@ -3176,14 +3988,20 @@ Email: ${fromEmail}`;
     // Update UI detection tag (only if changed to eliminate 60fps layout churn)
     const tagEl = document.getElementById('cctv-optical-detection-tag');
     if (tagEl) {
+      const crowdInfo = computeAutoCrowdTier(effectiveCount, currentCapacity, megaCrowdState);
+      const isAutoHighOrMega = isMegaCrowdModeEnabled(effectiveCount, currentCapacity, megaCrowdState);
       let nextClass = '';
       let nextText = '';
       if (isCameraBlocked) {
         nextClass = 'badge-mini-red';
         nextText = '⚠️ Lens Obstructed / Dark';
-      } else if (megaCrowdState.active && ((crowdPerceptionMode === 'mega-crowd') || (currentCapacity >= 1000))) {
-        nextClass = megaCrowdState.stampedeRisk >= 75 ? 'badge-mini-red' : (megaCrowdState.stampedeRisk >= 50 ? 'badge-mini-yellow' : 'badge-mini-green');
-        nextText = `🌊 MEGA-CROWD: ${effectiveCount} Pax • Flux ${megaCrowdState.averageVelocity} m/s • Risk ${megaCrowdState.stampedeRisk}%`;
+      } else if (isAutoHighOrMega) {
+        nextClass = (crowdInfo.isCritical || megaCrowdState.stampedeRisk >= 75) ? 'badge-mini-red' : 'badge-mini-yellow';
+        const tagPrefix = crowdInfo.isCritical ? '🚨 CRITICAL HIGH CROWD' : '🌊 HIGH CROWD';
+        nextText = `${tagPrefix}: ${effectiveCount} Pax • Flux ${megaCrowdState.averageVelocity} m/s • Risk ${megaCrowdState.stampedeRisk}%`;
+      } else if (crowdInfo.isModerateCrowd) {
+        nextClass = 'badge-mini-yellow';
+        nextText = `🟡 MODERATE CROWD: ${effectiveCount} Inside • ${detectedBoxes.length} Tracked`;
       } else {
         const isScanActive = now < sensorActiveWindowUntil;
         nextClass = isScanActive ? 'badge-mini-yellow' : (effectiveCount > 0 ? 'badge-mini-green' : 'badge-mini-blue');
@@ -3220,11 +4038,12 @@ Email: ${fromEmail}`;
   }
 
   function drawCanvasHud(c, w, h, count, cap, boxes) {
+    c.save();
+    c.textAlign = 'left';
+    c.textBaseline = 'alphabetic';
     const occupiedPct = Math.min(100, Math.round((count / cap) * 100));
     const isSensorScanning = Date.now() < sensorActiveWindowUntil;
-    const isMegaVenue = (cap >= 1000);
-    const isMegaModeActive = (crowdPerceptionMode === 'mega-crowd') ||
-      (crowdPerceptionMode === 'auto' && isMegaVenue);
+    const isMegaModeActive = isMegaCrowdModeEnabled(count, cap, megaCrowdState);
 
     if (isMegaModeActive && megaCrowdState.gridCells && megaCrowdState.gridCells.length > 0) {
       // 1. Draw Translucent Eulerian Density Heatmap (only for actual dense clusters >= 2.0)
@@ -3400,27 +4219,61 @@ Email: ${fromEmail}`;
       c.textAlign = 'left';
     }
 
+    // Draw anatomical 17-keypoint skeletal wireframes whenever individual boxes are shown and overlay is enabled
+    if (isSkeletonOverlayEnabled && crowdPerceptionMode !== 'mega-crowd') {
+      drawSkeletonWireframes(c);
+    }
+
     // Draw bounding reticles around tracked attendees
     boxes.forEach((b, idx) => {
       const isFace = (b.label === 'PICO-FACE' || b.label === 'HEAD' || b.label === 'FACE');
       const isScanning = isSensorScanning;
-      
+
+      // Match nearest active MoveNet skeleton inside or overlapping this person box for live posture tag
+      let matchedPosture = b.posture || null;
+      if (!matchedPosture && !isFace && Array.isArray(cachedPoses) && cachedPoses.length > 0) {
+        for (const pose of cachedPoses) {
+          if (!pose.box) continue;
+          const pcx = pose.box.x + pose.box.w / 2;
+          const pcy = pose.box.y + pose.box.h / 2;
+          if (pcx >= b.x - 16 && pcx <= b.x + b.w + 16 && pcy >= b.y - 16 && pcy <= b.y + b.h + 16) {
+            matchedPosture = pose.posture;
+            break;
+          }
+        }
+      }
+
+      const isFallPose = matchedPosture === 'FALL_HAZARD';
+      const isSignalPose = matchedPosture === 'HANDS_RAISED';
+
       const strokeColor = isScanning
         ? 'rgba(245, 158, 11, 0.85)'
-        : (isFace ? 'rgba(34, 197, 94, 0.90)' : 'rgba(6, 182, 212, 0.85)');
+        : (isFallPose
+          ? 'rgba(239, 68, 68, 0.95)'
+          : (isSignalPose
+            ? 'rgba(245, 158, 11, 0.92)'
+            : (isFace ? 'rgba(34, 197, 94, 0.90)' : 'rgba(6, 182, 212, 0.85)')));
       const fillColor = isScanning
         ? 'rgba(245, 158, 11, 0.08)'
-        : (isFace ? 'rgba(34, 197, 94, 0.09)' : 'rgba(6, 182, 212, 0.07)');
+        : (isFallPose
+          ? 'rgba(239, 68, 68, 0.14)'
+          : (isFace ? 'rgba(34, 197, 94, 0.09)' : 'rgba(6, 182, 212, 0.07)'));
       const reticleColor = isScanning
         ? '#f59e0b'
-        : (isFace ? '#22c55e' : '#06b6d4');
+        : (isFallPose ? '#ef4444' : (isSignalPose ? '#f59e0b' : (isFace ? '#22c55e' : '#06b6d4')));
       const textColor = isScanning
         ? '#fbbf24'
-        : (isFace ? '#86efac' : '#67e8f9');
+        : (isFallPose ? '#fecaca' : (isSignalPose ? '#fde68a' : (isFace ? '#86efac' : '#67e8f9')));
+
+      const postureSuffix = matchedPosture === 'FALL_HAZARD'
+        ? ' • 🚨 FALL'
+        : (matchedPosture === 'HANDS_RAISED'
+          ? ' • 🙋 SIGNAL'
+          : (matchedPosture ? ` • ${matchedPosture}` : ''));
 
       let labelText = isFace
         ? `🎯 FACE #${b.id || idx + 1} [${b.score || 95}%]`
-        : `👤 PERSON #${b.id || idx + 1} [${b.score || 91}%]`;
+        : `👤 #${b.id || idx + 1}${postureSuffix} [${b.score || 91}%]`;
       if (isScanning) labelText = '🎯 DOOR SCAN';
 
       // 1. Semi-translucent fill
@@ -3447,110 +4300,134 @@ Email: ${fromEmail}`;
       c.moveTo(b.x + b.w - cornerLen, b.y + b.h); c.lineTo(b.x + b.w, b.y + b.h); c.lineTo(b.x + b.w, b.y + b.h - cornerLen);
       c.stroke();
 
-      // 4. Frosted pill badge label
-      const badgeW = Math.min(135, Math.max(80, b.w + 14));
+      // 4. Frosted pill badge label (clamped cleanly within canvas width so right-edge boxes never clip)
+      c.font = 'bold 9px "Space Grotesk", sans-serif';
+      const measuredTextW = Math.ceil(c.measureText(labelText).width);
+      const badgeW = Math.min(180, Math.max(82, measuredTextW + 10));
       const badgeH = 16;
+      const badgeX = Math.max(4, Math.min(w - badgeW - 4, b.x));
       const badgeY = Math.max(2, b.y - badgeH - 3);
 
-      c.fillStyle = 'rgba(10, 15, 29, 0.75)';
+      c.fillStyle = 'rgba(10, 15, 29, 0.78)';
       c.strokeStyle = strokeColor;
       c.lineWidth = 1.0;
       c.beginPath();
-      c.roundRect ? c.roundRect(b.x, badgeY, badgeW, badgeH, 4) : c.rect(b.x, badgeY, badgeW, badgeH);
+      c.roundRect ? c.roundRect(badgeX, badgeY, badgeW, badgeH, 4) : c.rect(badgeX, badgeY, badgeW, badgeH);
       c.fill();
       c.stroke();
 
       // 5. Crisp glowing text
       c.fillStyle = textColor;
-      c.font = 'bold 9px "Space Grotesk", sans-serif';
-      c.fillText(labelText, b.x + 4, badgeY + 11);
+      c.fillText(labelText, badgeX + 5, badgeY + 11);
     });
 
-  // Top Header Banner (Semi-Transparent Frosted Glass)
-  const bannerW = Math.max(420, Math.min(w - 24, 490));
-  const bannerH = isMegaModeActive ? 102 : 68;
-  c.fillStyle = 'rgba(10, 15, 29, 0.58)';
-  c.beginPath();
-  c.roundRect ? c.roundRect(12, 12, bannerW, bannerH, 8) : c.rect(12, 12, bannerW, bannerH);
-  c.fill();
-  c.strokeStyle = isSensorScanning ? 'rgba(245, 158, 11, 0.75)' : (isMegaModeActive && megaCrowdState.stampedeRisk >= 75 ? 'rgba(239, 68, 68, 0.85)' : 'rgba(59, 130, 246, 0.45)');
-  c.lineWidth = 1.5;
-  c.stroke();
+    // Top Header Banner (Semi-Transparent Frosted Glass)
+    const showPoseSubLine = isSkeletonOverlayEnabled && cachedPoses.length > 0 && crowdPerceptionMode !== 'mega-crowd';
+    const bannerW = Math.max(420, Math.min(w - 24, 510));
+    const bannerH = isMegaModeActive ? (showPoseSubLine ? 116 : 102) : (showPoseSubLine ? 82 : 68);
+    c.fillStyle = 'rgba(10, 15, 29, 0.58)';
+    c.beginPath();
+    c.roundRect ? c.roundRect(12, 12, bannerW, bannerH, 8) : c.rect(12, 12, bannerW, bannerH);
+    c.fill();
+    c.strokeStyle = isSensorScanning ? 'rgba(245, 158, 11, 0.75)' : (isMegaModeActive && megaCrowdState.stampedeRisk >= 75 ? 'rgba(239, 68, 68, 0.85)' : 'rgba(59, 130, 246, 0.45)');
+    c.lineWidth = 1.5;
+    c.stroke();
 
-  // Top Right Feed Mode Pill
-  const indicatorW = isSimulatedFeed ? 210 : 165;
-  const indicatorX = 12 + bannerW - indicatorW - 8;
-  c.fillStyle = isSimulatedFeed ? 'rgba(234, 179, 8, 0.22)' : 'rgba(16, 185, 129, 0.22)';
-  c.strokeStyle = isSimulatedFeed ? 'rgba(234, 179, 8, 0.7)' : 'rgba(16, 185, 129, 0.7)';
-  c.lineWidth = 1;
-  c.beginPath();
-  c.roundRect ? c.roundRect(indicatorX, 18, indicatorW, 18, 4) : c.rect(indicatorX, 18, indicatorW, 18);
-  c.fill();
-  c.stroke();
-  c.fillStyle = isSimulatedFeed ? '#fef08a' : '#a7f3d0';
-  c.font = 'bold 9px "Space Grotesk", sans-serif';
-  c.fillText(isSimulatedFeed ? '🤖 SIMULATION • [CLICK WEBCAM]' : '🟢 LIVE HARDWARE CAMERA', indicatorX + 6, 30);
+    // Top Right Feed Mode Pill
+    const feedPillText = isSimulatedFeed
+      ? '🤖 SIMULATION • [CLICK WEBCAM]'
+      : (isYouTubeStreamActive
+        ? '📺 LIVE YOUTUBE VIDEO AI'
+        : (isVideoSourceActive ? '🎬 LIVE VIDEO STREAM AI' : '🟢 LIVE HARDWARE CAMERA'));
+    const indicatorW = isSimulatedFeed ? 210 : 175;
+    const indicatorX = 12 + bannerW - indicatorW - 8;
+    c.fillStyle = isSimulatedFeed ? 'rgba(234, 179, 8, 0.22)' : 'rgba(16, 185, 129, 0.22)';
+    c.strokeStyle = isSimulatedFeed ? 'rgba(234, 179, 8, 0.7)' : 'rgba(16, 185, 129, 0.7)';
+    c.lineWidth = 1;
+    c.beginPath();
+    c.roundRect ? c.roundRect(indicatorX, 18, indicatorW, 18, 4) : c.rect(indicatorX, 18, indicatorW, 18);
+    c.fill();
+    c.stroke();
+    c.fillStyle = isSimulatedFeed ? '#fef08a' : '#a7f3d0';
+    c.font = 'bold 9px "Space Grotesk", sans-serif';
+    const pillLabel = (isVideoSourceActive && videoEl && videoEl.paused)
+      ? '⏸️ PAUSED FRAME HOLD'
+      : feedPillText;
+    c.fillText(pillLabel, indicatorX + 6, 30);
 
-  c.fillStyle = '#ffffff';
-  c.font = 'bold 13px "Space Grotesk", sans-serif';
-  const venueUpper = (currentVenueName || 'TURING HALL').toUpperCase();
-  const liveTime = new Date().toLocaleTimeString('en-US', { hour12: false });
-  const liveDate = new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short' }).toUpperCase();
-  c.fillText(`CCTV FEED • ${venueUpper} • ${liveDate} ${liveTime}`, 22, 32);
+    c.fillStyle = '#ffffff';
+    c.font = 'bold 13px "Space Grotesk", sans-serif';
+    const venueUpper = (currentVenueName || 'TURING HALL').toUpperCase();
+    const liveTime = new Date().toLocaleTimeString('en-US', { hour12: false });
+    const liveDate = new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short' }).toUpperCase();
+    c.fillText(`CCTV FEED • ${venueUpper} • ${liveDate} ${liveTime}`, 22, 32);
 
-  let statusColor = '#10b981';
-  let statusText = isMegaModeActive
-    ? `🌊 CROWD MASS: ${count} / ${cap} PAX (${occupiedPct}% FULL)`
-    : `🟢 NET INSIDE: ${count} / ${cap} PAX (${occupiedPct}% FULL)`;
+    let statusColor = '#10b981';
+    let statusText = isMegaModeActive
+      ? `🌊 CROWD MASS: ${count} / ${cap} PAX (${occupiedPct}% FULL)`
+      : `🟢 NET INSIDE: ${count} / ${cap} PAX (${occupiedPct}% FULL)`;
 
-  if (isCameraBlocked) {
-    statusColor = '#9ca3af';
-    statusText = '⚪ LENS BLOCKED (0 PAX)';
-  } else if (isMegaModeActive && megaCrowdState.stampedeRisk >= 75) {
-    statusColor = '#ef4444';
-    statusText = `🚨 STAMPEDE SURGE ALERT! (Risk: ${megaCrowdState.stampedeRisk}% • ${megaCrowdState.stampedeStatus})`;
-  } else if (isMegaModeActive && megaCrowdState.stampedeRisk >= 50) {
-    statusColor = '#f59e0b';
-    statusText = `⚠️ ELEVATED CROWD VELOCITY (Risk: ${megaCrowdState.stampedeRisk}%)`;
-  } else if (isSensorScanning) {
-    statusColor = '#f59e0b';
-    statusText = `⚡ DOOR TRIGGERED (${lastTriggerDist}mm) — SCANNING FACE...`;
-  } else if (occupiedPct >= 95) {
-    statusColor = '#ef4444';
-    statusText = `🔴 100% CAPACITY BREACH (${count} PAX)`;
-  } else if (occupiedPct >= 80) {
-    statusColor = '#f59e0b';
-    statusText = `⚠️ 80% CAPACITY WARNING (${occupiedPct}%)`;
-  } else if (occupiedPct <= 5) {
-    statusColor = '#9ca3af';
-    statusText = '⚪ ROOM EMPTY (0%)';
+    if (isCameraBlocked) {
+      statusColor = '#9ca3af';
+      statusText = '⚪ LENS BLOCKED (0 PAX)';
+    } else if (isMegaModeActive && megaCrowdState.stampedeRisk >= 75) {
+      statusColor = '#ef4444';
+      statusText = `🚨 STAMPEDE SURGE ALERT! (Risk: ${megaCrowdState.stampedeRisk}% • ${megaCrowdState.stampedeStatus})`;
+    } else if (isMegaModeActive && megaCrowdState.stampedeRisk >= 50) {
+      statusColor = '#f59e0b';
+      statusText = `⚠️ ELEVATED CROWD VELOCITY (Risk: ${megaCrowdState.stampedeRisk}%)`;
+    } else if (isSensorScanning) {
+      statusColor = '#f59e0b';
+      statusText = `⚡ DOOR TRIGGERED (${lastTriggerDist}mm) — SCANNING FACE...`;
+    } else if (occupiedPct >= 95) {
+      statusColor = '#ef4444';
+      statusText = `🔴 100% CAPACITY BREACH (${count} PAX)`;
+    } else if (occupiedPct >= 80) {
+      statusColor = '#f59e0b';
+      statusText = `⚠️ 80% CAPACITY WARNING (${occupiedPct}%)`;
+    } else if (occupiedPct <= 5) {
+      statusColor = '#9ca3af';
+      statusText = '⚪ ROOM EMPTY (0%)';
+    }
+
+    c.fillStyle = statusColor;
+    c.font = 'bold 12px "Space Grotesk", sans-serif';
+    c.fillText(statusText, 22, 52);
+
+    // Flow & Mega-Crowd sub-metrics
+    c.fillStyle = '#9ca3af';
+    c.font = '10px "Space Grotesk", monospace';
+    if (isMegaModeActive) {
+      c.fillText(`KINETIC FLUX: ${megaCrowdState.averageVelocity} m/s | COHERENCE: ${megaCrowdState.coherence}% | DENSITY: ${megaCrowdState.densityIndexPerM2} Pax/m²`, 22, 70);
+      c.fillText(`HOTSPOTS: ${megaCrowdState.hotspotCount} Cells | SURGE RISK: ${megaCrowdState.stampedeRisk}% [${megaCrowdState.stampedeStatus}]`, 22, 84);
+      c.fillText(`BARRICADE: ${megaCrowdState.gatePressurePsi} PSI ${megaCrowdState.gateReleaseTriggered ? '🚨 [AUTO-RELEASE TRIGGERED]' : '[NOMINAL]'} | COLLISION: ${megaCrowdState.counterFlowDetected ? '⚠️ OPPOSING STREAM' : 'CLEAR'}`, 22, 98);
+      if (showPoseSubLine) {
+        const ps = latestPostureSummary;
+        c.fillStyle = ps.fallAlerts > 0 ? '#fca5a5' : '#67e8f9';
+        const fallTag = ps.fallAlerts > 0 ? `  |  🚨 FALL: ${ps.fallAlerts}` : '';
+        c.fillText(`🦴 SKELETONS: ${ps.skeletons} (Stand ${ps.standing} • Seat ${ps.seated} • Signal ${ps.handsRaised})${fallTag}`, 22, 112);
+      }
+    } else {
+      c.fillText(`IN: ${totalEntries}  |  OUT: ${totalExits}  |  RE-ENTERED: ${totalReEntries}`, 22, 70);
+      if (showPoseSubLine) {
+        const ps = latestPostureSummary;
+        c.fillStyle = ps.fallAlerts > 0 ? '#fca5a5' : '#67e8f9';
+        const fallTag = ps.fallAlerts > 0 ? `  |  🚨 FALL: ${ps.fallAlerts}` : '';
+        c.fillText(`🦴 SKELETONS: ${ps.skeletons} (Stand ${ps.standing} • Seat ${ps.seated} • Signal ${ps.handsRaised})${fallTag}`, 22, 84);
+      }
+    }
+
+    // Center Crosshairs
+    c.strokeStyle = 'rgba(37, 99, 235, 0.35)';
+    c.lineWidth = 1;
+    c.beginPath();
+    c.moveTo(w / 2 - 20, h / 2);
+    c.lineTo(w / 2 + 20, h / 2);
+    c.moveTo(w / 2, h / 2 - 20);
+    c.lineTo(w / 2, h / 2 + 20);
+    c.stroke();
+    c.restore();
   }
-
-  c.fillStyle = statusColor;
-  c.font = 'bold 12px "Space Grotesk", sans-serif';
-  c.fillText(statusText, 22, 52);
-
-  // Flow & Mega-Crowd sub-metrics
-  c.fillStyle = '#9ca3af';
-  c.font = '10px "Space Grotesk", monospace';
-  if (isMegaModeActive) {
-    c.fillText(`KINETIC FLUX: ${megaCrowdState.averageVelocity} m/s | COHERENCE: ${megaCrowdState.coherence}% | DENSITY: ${megaCrowdState.densityIndexPerM2} Pax/m²`, 22, 70);
-    c.fillText(`HOTSPOTS: ${megaCrowdState.hotspotCount} Cells | SURGE RISK: ${megaCrowdState.stampedeRisk}% [${megaCrowdState.stampedeStatus}]`, 22, 84);
-    c.fillText(`BARRICADE: ${megaCrowdState.gatePressurePsi} PSI ${megaCrowdState.gateReleaseTriggered ? '🚨 [AUTO-RELEASE TRIGGERED]' : '[NOMINAL]'} | COLLISION: ${megaCrowdState.counterFlowDetected ? '⚠️ OPPOSING STREAM' : 'CLEAR'}`, 22, 98);
-  } else {
-    c.fillText(`IN: ${totalEntries}  |  OUT: ${totalExits}  |  RE-ENTERED: ${totalReEntries}`, 22, 70);
-  }
-
-  // Center Crosshairs
-  c.strokeStyle = 'rgba(37, 99, 235, 0.35)';
-  c.lineWidth = 1;
-  c.beginPath();
-  c.moveTo(w / 2 - 20, h / 2);
-  c.lineTo(w / 2 + 20, h / 2);
-  c.moveTo(w / 2, h / 2 - 20);
-  c.lineTo(w / 2, h / 2 + 20);
-  c.stroke();
-}
 
   let lastCachedMetrics = {
     totalCount: -1,
@@ -3626,21 +4503,29 @@ Email: ${fromEmail}`;
 
     barEmptyEls.forEach(el => el.style.width = `${emptyPct}%`);
 
+    const crowdTierInfo = computeAutoCrowdTier(totalCount, currentCapacity, cachedEulerianData || megaCrowdState);
     statusBarEls.forEach(el => {
-      if (occupiedPct >= 95) {
-        el.className = 'status-pill critical';
-        el.textContent = '🚨 ROOM FULL (100%)';
-      } else if (occupiedPct >= 80) {
-        el.className = 'status-pill warning';
-        el.textContent = `⚠️ NEAR FULL (${occupiedPct}%)`;
-      } else if (occupiedPct <= 10) {
+      if (totalCount === 0) {
         el.className = 'status-pill neutral';
         el.textContent = '⚪ ROOM EMPTY (0%)';
+      } else if (crowdTierInfo.isCritical || occupiedPct >= 95) {
+        el.className = 'status-pill critical';
+        el.textContent = `🚨 CRITICAL HIGH CROWD (${occupiedPct}%)`;
+      } else if (crowdTierInfo.isHighCrowd || occupiedPct >= 75) {
+        el.className = 'status-pill warning';
+        el.textContent = `🔥 HIGH CROWD (${occupiedPct}%)`;
+      } else if (crowdTierInfo.isModerateCrowd) {
+        el.className = 'status-pill warning';
+        el.textContent = `🟡 MODERATE CROWD (${occupiedPct}%)`;
       } else {
         el.className = 'status-pill optimal';
-        el.textContent = `🟢 OPTIMAL (${occupiedPct}%)`;
+        el.textContent = `🟢 LOW CROWD (${occupiedPct}%)`;
       }
     });
+
+    if (typeof syncCrowdModeUI === 'function') {
+      syncCrowdModeUI();
+    }
 
     // Update Attendee Chips Row in DOM if present
     updateAttendeeChipsDOM();
@@ -3700,18 +4585,22 @@ Email: ${fromEmail}`;
     }
 
     if (adminPill) {
-      if (occupiedPct >= 95) {
-        adminPill.className = 'status-pill critical';
-        adminPill.textContent = `🚨 FULL (${occupiedPct}%)`;
-      } else if (occupiedPct >= 80) {
-        adminPill.className = 'status-pill warning';
-        adminPill.textContent = `⚠️ NEAR FULL (${occupiedPct}%)`;
-      } else if (occupiedPct <= 10) {
+      const adminCrowd = computeAutoCrowdTier(count, cap, cachedEulerianData || megaCrowdState);
+      if (count === 0) {
         adminPill.className = 'status-pill neutral';
         adminPill.textContent = '⚪ EMPTY (0%)';
+      } else if (adminCrowd.isCritical || occupiedPct >= 95) {
+        adminPill.className = 'status-pill critical';
+        adminPill.textContent = `🚨 CRITICAL HIGH CROWD (${occupiedPct}%)`;
+      } else if (adminCrowd.isHighCrowd || occupiedPct >= 75) {
+        adminPill.className = 'status-pill warning';
+        adminPill.textContent = `🔥 HIGH CROWD (${occupiedPct}%)`;
+      } else if (adminCrowd.isModerateCrowd) {
+        adminPill.className = 'status-pill warning';
+        adminPill.textContent = `🟡 MODERATE CROWD (${occupiedPct}%)`;
       } else {
         adminPill.className = 'status-pill optimal';
-        adminPill.textContent = `🟢 OPTIMAL (${occupiedPct}%)`;
+        adminPill.textContent = `🟢 LOW CROWD (${occupiedPct}%)`;
       }
     }
   }
@@ -3870,7 +4759,7 @@ Email: ${fromEmail}`;
   function updateVolunteerDutyCards(alert) {
     if (!alert || !alert.assignedVolunteers) return;
   }
-  window.updateVolunteerDutyCards = function(alert) {
+  window.updateVolunteerDutyCards = function (alert) {
     if (!alert || !alert.assignedVolunteers) return;
 
     alert.assignedVolunteers.forEach(v => {
@@ -3972,6 +4861,7 @@ Email: ${fromEmail}`;
 
   // Inbound Door Sensor Trigger event from ESP32 ToF
   window.handleDoorSensorTrigger = function (data) {
+    if (isVideoSourceActive) return;
     sensorActiveWindowUntil = Date.now() + 3500; // 3.5s active verification window
     lastTriggerDist = data.dist2 || data.dist1 || 750;
     playCctvAlertTone('TRIGGER');
@@ -3993,6 +4883,7 @@ Email: ${fromEmail}`;
 
   // Inbound Attendee Passage confirmation
   window.handleAttendeePassageEvent = function (data) {
+    if (isVideoSourceActive) return;
     if (data.totalEntries !== undefined) totalEntries = data.totalEntries;
     if (data.totalExits !== undefined) totalExits = data.totalExits;
     if (data.reEntries !== undefined) totalReEntries = data.reEntries;
@@ -4005,6 +4896,7 @@ Email: ${fromEmail}`;
 
   // Inbound Occupancy sync from server
   window.handleRoomOccupancyUpdate = function (data) {
+    if (isVideoSourceActive) return;
     if (data.occupancy !== undefined) {
       doorSensorNetCount = data.occupancy;
       currentNetOccupancy = Math.max(currentNetOccupancy, doorSensorNetCount);
@@ -4016,6 +4908,7 @@ Email: ${fromEmail}`;
   };
 
   window.handleCctvOccupancyUpdate = function (data) {
+    if (isVideoSourceActive) return;
     if (data.peopleDetected !== undefined) {
       doorSensorNetCount = data.peopleDetected;
       currentNetOccupancy = Math.max(currentNetOccupancy, doorSensorNetCount);
@@ -4047,7 +4940,7 @@ Email: ${fromEmail}`;
 
   // Multi-gate mesh net occupancy sync hook
   window.handleGateMeshUpdate = function (data) {
-    if (!data) return;
+    if (isVideoSourceActive || !data) return;
     if (data.netOccupancy !== undefined) {
       doorSensorNetCount = data.netOccupancy;
       currentNetOccupancy = Math.max(currentNetOccupancy, doorSensorNetCount);
@@ -4186,7 +5079,7 @@ Email: ${fromEmail}`;
       const data = await res.json();
       if (data && data.success) {
         console.log(`🤖 [Autonomous Perception] Verified: ${data.exactPersonCount} attendees (${data.occludedPersonsCount || 0} occluded).`);
-        if (data.exactPersonCount > currentNetOccupancy) {
+        if (!isVideoSourceActive && data.exactPersonCount > currentNetOccupancy) {
           currentNetOccupancy = data.exactPersonCount;
           manualCount = Math.max(manualCount, data.exactPersonCount);
           syncManualCountControls(manualCount);
@@ -4205,6 +5098,7 @@ Email: ${fromEmail}`;
 
   // Autonomous Inbound Gemini Perception Sync from Swarm WebSockets
   window.handleGeminiOcclusionAlert = function (data) {
+    if (isVideoSourceActive) return;
     if (data && data.count) {
       if (data.count > currentNetOccupancy) {
         currentNetOccupancy = data.count;
@@ -4219,5 +5113,8 @@ Email: ${fromEmail}`;
   window.playYouTubeStream = playYouTubeStream;
   window.extractYouTubeId = extractYouTubeId;
   window.stopYouTubeStream = stopYouTubeStream;
+  window.scrollToVideoPlayingArea = scrollToVideoPlayingArea;
+  window.computeAutoCrowdTier = computeAutoCrowdTier;
+  window.toggleVideoPlayPause = toggleVideoPlayPause;
 
 })();

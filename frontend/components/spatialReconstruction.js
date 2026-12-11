@@ -4,9 +4,61 @@
 
 (function () {
   let stagedRoomPhotos = [];
-  let active3dRenderer = null;
   let activeCadEngine = null;
+  let hybridController = null;
+  let activeRendererMode = 'cad'; // 'cad' | 'hybrid'
   let currentSpatialModel = null;
+  let currentCadModel = null;
+  let userManuallySelectedVenue = false;
+  const spatialModelsByHallId = {};
+  const liveGraphSnapshot = {
+    halls: {},
+    hallOccupancyByHall: {},
+    activeIncidents: [],
+    cctvNetOccupancy: 0,
+    activeCctvHallId: 'hall-1'
+  };
+
+  function hydrateLiveGraphSnapshot() {
+    fetch('/api/state').then(r => r.ok ? r.json() : null).then(data => {
+      if (data && data.graph && data.graph.halls) {
+        liveGraphSnapshot.halls = data.graph.halls;
+      }
+      if (data && data.cctvState) {
+        Object.keys(data.cctvState).forEach(hId => {
+          const d = data.cctvState[hId];
+          if (d && typeof d.peopleDetected === 'number') {
+            liveGraphSnapshot.hallOccupancyByHall[hId] = d.peopleDetected;
+          }
+        });
+      }
+      syncActiveRenderers();
+    }).catch(() => {});
+
+    fetch('/api/operations/incidents').then(r => r.ok ? r.json() : null).then(data => {
+      if (data && Array.isArray(data.incidents)) {
+        liveGraphSnapshot.activeIncidents = data.incidents.filter(i => i.status !== 'RESOLVED');
+        syncActiveRenderers();
+      }
+    }).catch(() => {});
+  }
+
+  function syncActiveRenderers() {
+    const model = currentCadModel || (activeCadEngine && activeCadEngine.cadModel) || null;
+    if (!model) return;
+    currentCadModel = model;
+    if (activeRendererMode === 'hybrid' && hybridController) {
+      hybridController.render(model, liveGraphSnapshot);
+    }
+    if (activeCadEngine && typeof activeCadEngine.updateOccupancy === 'function') {
+      const hId = model.hallId || 'hall-1';
+      const occ = liveGraphSnapshot.hallOccupancyByHall[hId];
+      if (occ !== undefined) {
+        activeCadEngine.liveOccupancy = occ;
+        activeCadEngine.updateOccupancy(occ);
+      }
+    }
+  }
 
   // Initialize once DOM is ready
   window.addEventListener('DOMContentLoaded', () => {
@@ -96,20 +148,85 @@
       });
     }
 
-    // 2D CAD / 3D Spatial Mode Switcher Controls
-    bindModeSwitcherControls();
+    // Target Venue Selector: keep 2D CAD, 3D Digital Twin, and Capacity Metrics synchronized
+    if (hallSelect) {
+      hallSelect.addEventListener('change', async () => {
+        userManuallySelectedVenue = true;
+        const selectedHallId = hallSelect.value || 'hall-1';
+        const selectedHallName = hallSelect.options[hallSelect.selectedIndex]?.text.replace(/\(.*\)/, '').trim() || 'Turing Hall';
 
-    // 3D Canvas View Controls
-    bindCanvas3dControls();
+        if (spatialModelsByHallId[selectedHallId]) {
+          displayReconstructedTwin(spatialModelsByHallId[selectedHallId]);
+          return;
+        }
 
-    // Calibration Sliders
+        if (activeCadEngine && typeof activeCadEngine.setTargetVenueName === 'function') {
+          activeCadEngine.setTargetVenueName(selectedHallName, selectedHallId);
+        }
+
+        try {
+          const res = await fetch(`/api/spatial/model/${encodeURIComponent(selectedHallId)}`);
+          const data = await parseApiJsonResponse(res);
+          if (data.success && data.spatialModel) {
+            const sm = { ...data.spatialModel, hallId: selectedHallId, hallName: selectedHallName };
+            displayReconstructedTwin(sm);
+          }
+        } catch (err) {
+          console.warn('[Target Venue Sync Warning]', err.message);
+        }
+      });
+    }
+
+    // Calibration Sliders & Renderer Mode Switcher
     bindCalibrationSliders();
+    bindRendererSwitcher();
+    hydrateLiveGraphSnapshot();
 
-    // Auto-initialize default 2D CAD blueprint and 3D canvas view on load
+    // Auto-initialize default 2D CAD blueprint on load
     setTimeout(() => {
       initDefaultCadEngine();
-      initDefault3dCanvas();
     }, 200);
+  }
+
+  function bindRendererSwitcher() {
+    const sel = document.getElementById('spatial-renderer-select');
+    const descEl = document.getElementById('spatial-renderer-description');
+    const cadBox = document.getElementById('spatial-cad-view-container');
+    const hybridBox = document.getElementById('spatial-hybrid-view-container');
+    if (!sel) return;
+
+    const applyMode = (mode) => {
+      activeRendererMode = mode === 'hybrid' ? 'hybrid' : 'cad';
+      if (descEl) {
+        descEl.textContent = activeRendererMode === 'hybrid'
+          ? 'Hybrid Renderer: Interactive spatial digital twin with live crowd visualization.'
+          : 'CAD Renderer: Traditional architectural visualization.';
+      }
+      if (cadBox) cadBox.style.display = activeRendererMode === 'cad' ? 'block' : 'none';
+      if (hybridBox) hybridBox.style.display = activeRendererMode === 'hybrid' ? 'block' : 'none';
+
+      if (activeRendererMode === 'hybrid') {
+        if (!hybridController && typeof window.HybridBlueprintController === 'function') {
+          hybridController = new window.HybridBlueprintController('spatial-hybrid-mount');
+        }
+        const model = currentCadModel || (activeCadEngine && activeCadEngine.cadModel) || null;
+        if (hybridController && model) {
+          hybridController.render(model, liveGraphSnapshot);
+        }
+      } else {
+        if (hybridController) {
+          hybridController.destroy();
+        }
+        if (activeCadEngine) {
+          if (currentCadModel) activeCadEngine.loadCadModel(currentCadModel);
+          setTimeout(() => activeCadEngine && activeCadEngine.fitToScreen(), 50);
+        }
+      }
+    };
+
+    sel.addEventListener('change', (e) => {
+      applyMode(e.target.value);
+    });
   }
 
   /**
@@ -126,21 +243,21 @@
    * Reads selected image files into staged photos array
    */
   function handleFilesSelected(files) {
-    const validImageFiles = files.filter(f => f.type.startsWith('image/') || /\.(png|jpe?g|webp|svg|pdf)$/i.test(f.name));
+    const validImageFiles = files.filter(f => f.type.startsWith('image/') || f.type === 'application/pdf' || /\.(png|jpe?g|webp|gif|pdf)$/i.test(f.name));
 
     if (validImageFiles.length === 0) {
       if (typeof createToast === 'function') {
-        createToast('⚠️ Please upload architectural drawings or photos (.png, .jpg, .webp, .pdf).', 'warning');
+        createToast('⚠️ Unsupported file format. Please upload JPEG, PNG, WEBP, GIF, or PDF floor plans.', 'warning');
       }
       return;
     }
 
-    // Automatically derive room and venue name from the first uploaded image name
+    // Preserve image filenames as metadata; only prefill Target Venue if user hasn't picked one manually
     const primaryFile = validImageFiles[0];
     const derivedName = formatTitleFromFilename(primaryFile.name);
-    if (derivedName) {
+    if (derivedName && !userManuallySelectedVenue && stagedRoomPhotos.length === 0) {
       const hallSelect = document.getElementById('spatial-target-hall-select');
-      if (hallSelect) {
+      if (hallSelect && hallSelect.value === 'hall-1') {
         let opt = Array.from(hallSelect.options).find(o => o.text.includes(derivedName));
         if (!opt) {
           opt = document.createElement('option');
@@ -149,9 +266,9 @@
           hallSelect.add(opt);
         }
         hallSelect.value = opt.value;
-      }
-      if (activeCadEngine && typeof activeCadEngine.updateNamesFromImageName === 'function') {
-        activeCadEngine.updateNamesFromImageName(primaryFile.name);
+        if (activeCadEngine && typeof activeCadEngine.setTargetVenueName === 'function') {
+          activeCadEngine.setTargetVenueName(derivedName, opt.value);
+        }
       }
     }
 
@@ -172,7 +289,9 @@
         stagedRoomPhotos.push({
           id,
           name: file.name,
+          mimeType: file.type || '',
           sizeKB: Math.round(file.size / 1024),
+          file,
           dataUrl: e.target.result,
           label: defaultLabels[labelIdx]
         });
@@ -183,7 +302,7 @@
     });
 
     if (typeof createToast === 'function') {
-      createToast(`📸 Loaded "${derivedName || primaryFile.name}". Rooms updated to match image name.`, 'info');
+      createToast(`📸 Staged ${validImageFiles.length} photo(s) (${primaryFile.name}). Target venue preserved.`, 'info');
     }
   }
 
@@ -229,9 +348,14 @@
       card.className = 'staged-photo-card';
       card.style.cssText = 'background:#ffffff; border:2px solid #000; border-radius:8px; padding:6px; width:140px; display:flex; flex-direction:column; gap:6px; box-shadow:2px 2px 0px #000; position:relative;';
 
+      const isPdf = item.mimeType === 'application/pdf' || /\.pdf$/i.test(item.name);
+      const previewMarkup = isPdf
+        ? `<div style="width:100%; height:100%; display:flex; flex-direction:column; align-items:center; justify-content:center; color:#f8fafc; font-family:var(--font-mono); font-size:0.7rem; font-weight:800;"><span>📄 PDF</span><span style="font-size:0.58rem; color:#94a3b8;">BLUEPRINT</span></div>`
+        : `<img src="${item.dataUrl}" alt="${item.name}" style="width:100%; height:100%; object-fit:cover; display:block;">`;
+
       card.innerHTML = `
         <div style="position:relative; width:100%; height:85px; border:1.5px solid #000; border-radius:5px; overflow:hidden; background:#1e293b;">
-          <img src="${item.dataUrl}" alt="${item.name}" style="width:100%; height:100%; object-fit:cover; display:block;">
+          ${previewMarkup}
           <span style="position:absolute; top:3px; left:3px; background:rgba(0,0,0,0.75); color:#fff; font-size:0.62rem; font-family:var(--font-mono); font-weight:800; padding:1px 4px; border-radius:3px;">
             #${index + 1}
           </span>
@@ -288,7 +412,9 @@
         loaded.push({
           id: `sample_lab_${i + 1}`,
           name: p.name,
+          mimeType: blob.type || 'image/png',
           sizeKB: Math.round(blob.size / 1024),
+          blob,
           dataUrl,
           label: p.label
         });
@@ -302,11 +428,12 @@
         const labOpt = Array.from(hallSelect.options).find(o => o.value === 'hall-lab' || o.text.toLowerCase().includes('lab'));
         if (labOpt) {
           hallSelect.value = labOpt.value;
+          userManuallySelectedVenue = true;
         }
       }
 
-      if (activeCadEngine && typeof activeCadEngine.updateNamesFromImageName === 'function') {
-        activeCadEngine.updateNamesFromImageName("St. Peter's College Systems Lab");
+      if (activeCadEngine && typeof activeCadEngine.setTargetVenueName === 'function') {
+        activeCadEngine.setTargetVenueName("St. Peter's Systems Lab", 'hall-lab');
       }
 
       if (typeof createToast === 'function') {
@@ -433,8 +560,14 @@
 
     renderStagedPhotosTray();
 
-    if (activeCadEngine && typeof activeCadEngine.updateNamesFromImageName === 'function') {
-      activeCadEngine.updateNamesFromImageName("Turing Hall");
+    const hallSelect = document.getElementById('spatial-target-hall-select');
+    if (hallSelect) {
+      hallSelect.value = 'hall-1';
+      userManuallySelectedVenue = true;
+    }
+
+    if (activeCadEngine && typeof activeCadEngine.setTargetVenueName === 'function') {
+      activeCadEngine.setTargetVenueName('Turing Hall', 'hall-1');
     }
 
     if (typeof createToast === 'function') {
@@ -443,7 +576,56 @@
   }
 
   /**
-   * Executes the multi-image 3D spatial reconstruction via Gemini Vision API
+   * Converts a base64 Data URI into a binary Blob for multipart FormData transmission
+   */
+  function dataUrlToBlob(dataUrl) {
+    if (!dataUrl || typeof dataUrl !== 'string') return null;
+    const parts = dataUrl.split(',');
+    if (parts.length < 2) return null;
+    const mimeMatch = parts[0].match(/data:([^;]+);base64/i);
+    const mimeType = mimeMatch ? mimeMatch[1] : 'image/jpeg';
+    const binary = atob(parts[1]);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+    return new Blob([bytes], { type: mimeType });
+  }
+
+  /**
+   * Safely validates HTTP status & Content-Type before parsing JSON
+   */
+  async function parseApiJsonResponse(res) {
+    const contentType = (res.headers.get('content-type') || '').toLowerCase();
+    const rawText = await res.text();
+
+    if (!contentType.includes('application/json')) {
+      const isHtml = /^\s*</.test(rawText) || /<!DOCTYPE/i.test(rawText);
+      if (res.status === 413) {
+        throw new Error('Uploaded photographs exceed the server request size limit (HTTP 413).');
+      }
+      if (isHtml) {
+        throw new Error(`Server returned an unexpected HTML page (HTTP ${res.status}${res.statusText ? ' ' + res.statusText : ''}) instead of JSON.`);
+      }
+      throw new Error(`Unexpected server response (HTTP ${res.status}): ${rawText.slice(0, 120) || 'Empty response'}`);
+    }
+
+    let data;
+    try {
+      data = JSON.parse(rawText);
+    } catch (parseErr) {
+      throw new Error(`Server returned invalid JSON (HTTP ${res.status}): ${parseErr.message}`);
+    }
+
+    if (!res.ok || !data.success) {
+      throw new Error(data.error || data.message || `Request failed with HTTP ${res.status}`);
+    }
+
+    return data;
+  }
+
+  /**
+   * Executes the multi-image 3D spatial reconstruction via Vision AI API
    */
   async function executeSpatialReconstruction() {
     if (stagedRoomPhotos.length === 0) {
@@ -456,6 +638,10 @@
     const hallSelect = document.getElementById('spatial-target-hall-select');
     const hallId = hallSelect ? hallSelect.value : 'hall-1';
     const hallName = hallSelect ? hallSelect.options[hallSelect.selectedIndex].text.replace(/\(.*\)/, '').trim() : 'Turing Hall';
+
+    const engineSelect = document.getElementById('spatial-engine-select');
+    const engine = engineSelect ? engineSelect.value : 'auto';
+    const engineLabel = engineSelect ? engineSelect.options[engineSelect.selectedIndex].text.trim() : 'Vision AI';
 
     const loader = document.getElementById('spatial-loader');
     const stageItems = [
@@ -475,14 +661,14 @@
 
     if (stageItems[0]) {
       stageItems[0].classList.add('active');
-      stageItems[0].innerHTML = `<span class="stage-dot"></span> Ingesting ${stagedRoomPhotos.length} multi-angle photo(s)...`;
+      stageItems[0].innerHTML = `<span class="stage-dot"></span> Uploading ${stagedRoomPhotos.length} multi-angle photo(s)...`;
     }
 
     const t1 = setTimeout(() => {
       if (stageItems[0]) stageItems[0].className = 'stage-item done';
       if (stageItems[1]) {
         stageItems[1].classList.add('active');
-        stageItems[1].innerHTML = `<span class="stage-dot"></span> Triangulating dimensions & ceiling via Gemini 2.0 Flash...`;
+        stageItems[1].innerHTML = `<span class="stage-dot"></span> Analyzing room dimensions via ${engineLabel}...`;
       }
     }, 400);
 
@@ -490,7 +676,7 @@
       if (stageItems[1]) stageItems[1].className = 'stage-item done';
       if (stageItems[2]) {
         stageItems[2].classList.add('active');
-        stageItems[2].innerHTML = `<span class="stage-dot"></span> Mapping doors, stage deck & laser tripwire sensors...`;
+        stageItems[2].innerHTML = `<span class="stage-dot"></span> Detecting doors, stages, and entry sensors...`;
       }
     }, 900);
 
@@ -498,34 +684,50 @@
       if (stageItems[2]) stageItems[2].className = 'stage-item done';
       if (stageItems[3]) {
         stageItems[3].classList.add('active');
-        stageItems[3].innerHTML = `<span class="stage-dot"></span> Calibrating egress flow & life-safety capacity...`;
+        stageItems[3].innerHTML = `<span class="stage-dot"></span> Calculating room capacity and exit routes...`;
       }
     }, 1400);
 
-    const engineSelect = document.getElementById('spatial-engine-select');
-    const engine = engineSelect ? engineSelect.value : 'auto';
-
     try {
-      const payload = {
-        hallId,
-        hallName,
-        engine,
-        images: stagedRoomPhotos.map(p => p.dataUrl)
-      };
+      const formData = new FormData();
+      formData.append('hallId', hallId);
+      formData.append('hallName', hallName);
+      formData.append('engine', engine);
 
-      const res = await fetch('/api/spatial/reconstruct-3d', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload)
-      });
+      let appendedCount = 0;
+      for (const item of stagedRoomPhotos) {
+        if (item.file instanceof Blob) {
+          formData.append('images', item.file, item.name || `photo_${appendedCount + 1}.jpg`);
+          appendedCount++;
+        } else if (item.blob instanceof Blob) {
+          formData.append('images', item.blob, item.name || `photo_${appendedCount + 1}.png`);
+          appendedCount++;
+        } else if (item.dataUrl) {
+          const converted = dataUrlToBlob(item.dataUrl);
+          if (converted) {
+            formData.append('images', converted, item.name || `photo_${appendedCount + 1}.png`);
+            appendedCount++;
+          }
+        }
+      }
+
+      if (appendedCount === 0) {
+        throw new Error('Could not read staged image files for upload.');
+      }
+
+      let res;
+      try {
+        res = await fetch('/api/spatial/reconstruct-3d', {
+          method: 'POST',
+          body: formData
+        });
+      } catch (networkErr) {
+        throw new Error('Could not reach the DELTA ENGINE backend server. Ensure the server is running and try again.');
+      }
 
       clearTimeout(t1); clearTimeout(t2); clearTimeout(t3);
+      const data = await parseApiJsonResponse(res);
       stageItems.forEach(s => { if (s) s.className = 'stage-item done'; });
-
-      const data = await res.json();
-      if (!res.ok || !data.success) {
-        throw new Error(data.error || 'Spatial reconstruction failed');
-      }
 
       if (loader) loader.style.display = 'none';
       if (btnReconstruct) btnReconstruct.disabled = false;
@@ -539,6 +741,7 @@
     } catch (err) {
       clearTimeout(t1); clearTimeout(t2); clearTimeout(t3);
       if (loader) loader.style.display = 'none';
+      if (resultsContainer) resultsContainer.style.display = 'block';
       if (btnReconstruct) btnReconstruct.disabled = false;
       console.error('[Spatial Reconstruction Error]', err);
       if (typeof createToast === 'function') {
@@ -551,8 +754,29 @@
    * Displays the reconstructed 3D digital twin on canvas and fills in metrics
    */
   function displayReconstructedTwin(sm) {
+    if (!sm) return;
+    currentSpatialModel = sm;
+    if (sm.hallId) spatialModelsByHallId[sm.hallId] = sm;
+
     const resultsContainer = document.getElementById('spatial-results-container');
     if (resultsContainer) resultsContainer.style.display = 'block';
+
+    // Ensure Target Venue dropdown stays aligned with active spatial model
+    const hallSelect = document.getElementById('spatial-target-hall-select');
+    if (hallSelect && sm.hallId) {
+      let opt = Array.from(hallSelect.options).find(o => o.value === sm.hallId);
+      if (!opt && sm.hallName) {
+        opt = document.createElement('option');
+        opt.value = sm.hallId;
+        opt.text = sm.hallName;
+        hallSelect.add(opt);
+      }
+      if (opt) hallSelect.value = sm.hallId;
+    }
+
+    const isEstimate = Boolean(sm.measurementBasis?.isEstimate && !sm.measurementBasis?.calibrated);
+    const estPrefix = isEstimate ? '~' : '';
+    const estBadge = isEstimate ? ' (AI Est.)' : ' (Calibrated)';
 
     // Populate Metrics UI
     const elTitle = document.getElementById('spatial-twin-title');
@@ -564,17 +788,31 @@
     const elStage = document.getElementById('spatial-metric-stage');
     const elFeatures = document.getElementById('spatial-features-list');
 
-    if (elTitle) elTitle.textContent = `🏛️ ${sm.hallName} — 3D Digital Twin`;
-    if (elEngine) elEngine.textContent = `${sm.modelEngine || 'NVIDIA Nemotron / Gemini 3'} (${Math.round((sm.confidenceScore || 0.95) * 100)}% Confidence)`;
-    if (elDim) elDim.textContent = `${sm.dimensions.width}m × ${sm.dimensions.length}m (H: ${sm.dimensions.height}m)`;
-    if (elArea) elArea.textContent = `${sm.dimensions.areaM2} m²`;
-    if (elCap) elCap.textContent = `${sm.capacityMetrics.capacity} Pax (Safe Egress)`;
-    if (elDoors) elDoors.textContent = `${sm.doorsCount} Gates (${sm.capacityMetrics.egressFlowRatePaxPerMin} pax/min)`;
+    if (elEngine) {
+      const confPct = Math.round((sm.confidenceScore || 0.90) * 100);
+      elEngine.textContent = `${sm.modelEngine || 'Google Gemini Vision'} (${confPct}% • ${isEstimate ? 'AI Estimate' : 'Calibrated'})`;
+    }
+    if (elDim) elDim.textContent = `${estPrefix}${sm.dimensions.width}m × ${estPrefix}${sm.dimensions.length}m (H: ${estPrefix}${sm.dimensions.height}m)${estBadge}`;
+    if (elArea) elArea.textContent = `${estPrefix}${sm.dimensions.areaM2} m² Floor${estBadge}`;
+    if (elCap) {
+      const seating = sm.seating || {};
+      let capDetail = isEstimate ? 'Est. Seat Capacity' : 'Safe Capacity';
+      if (seating.arrangement === 'ROUND_TABLES' && seating.roundTablesCount > 0) {
+        capDetail = `${seating.roundTablesCount} Round Tables × ${seating.seatsPerTable || 8} chairs`;
+      } else if (seating.rowsCount > 0 && seating.seatsPerRow > 0 && (seating.arrangement === 'ROWS' || seating.arrangement === 'RECT_TABLES')) {
+        capDetail = `${seating.rowsCount} Rows × ${seating.seatsPerRow} seats`;
+      } else if (seating.totalCountedChairs > 0) {
+        capDetail = `${seating.totalCountedChairs} Counted Chairs`;
+      }
+      elCap.textContent = `${estPrefix}${sm.capacityMetrics.capacity} Pax (${capDetail})`;
+    }
+    if (elDoors) elDoors.textContent = `${sm.doorsCount} Gate${sm.doorsCount === 1 ? '' : 's'} (${sm.capacityMetrics.egressFlowRatePaxPerMin} pax/min)`;
     if (elStage) {
       if (!sm.stage || sm.stage.exists === false) {
-        elStage.textContent = 'None (Computer Workstation Lab)';
+        const arrLabel = (sm.seating?.arrangement || sm.venueType || 'Flat Floor').replace(/_/g, ' ');
+        elStage.textContent = `None (${arrLabel})`;
       } else {
-        elStage.textContent = `${sm.stage.width}m × ${sm.stage.length}m (Raised ${sm.stage.elevatedM}m)`;
+        elStage.textContent = `${estPrefix}${sm.stage.width}m × ${estPrefix}${sm.stage.length}m (Raised ${sm.stage.elevatedM || 0.85}m)`;
       }
     }
 
@@ -591,41 +829,19 @@
 
     updateSliderLabels();
 
-    if (elFeatures && sm.featuresIdentified) {
-      elFeatures.innerHTML = sm.featuresIdentified.map(f =>
-        `<div style="font-size:0.75rem; color:#1e293b; padding:3px 0; border-bottom:1px dashed #cbd5e1;">✓ <strong>${f}</strong></div>`
+    if (elFeatures) {
+      const detected = sm.detectedFeatures || sm.featuresIdentified || [];
+      const estimated = sm.estimatedFeatures || [];
+      const detectedHtml = detected.map(f =>
+        `<div style="font-size:0.75rem; color:#1e293b; padding:3px 0; border-bottom:1px dashed #cbd5e1;">✓ <strong>[Detected]</strong> ${f}</div>`
       ).join('');
+      const estimatedHtml = estimated.map(f =>
+        `<div style="font-size:0.75rem; color:#92400e; padding:3px 0; border-bottom:1px dashed #fde68a;">≈ <strong>[Estimated]</strong> ${f}</div>`
+      ).join('');
+      elFeatures.innerHTML = detectedHtml + estimatedHtml;
     }
 
-    // Render Canvas
-    const canvas = document.getElementById('spatial-reconstruction-canvas');
-    if (canvas && typeof RoomSpatialModelRenderer === 'function') {
-      const renderOptions = {
-        width: sm.dimensions.width,
-        length: sm.dimensions.length,
-        height: sm.dimensions.height,
-        capacity: sm.capacityMetrics.capacity,
-        hallName: sm.hallName,
-        doorsCount: sm.doorsCount,
-        currentOccupancy: window.cctvNetOccupancy || 8,
-        venueType: sm.venueType,
-        furniture: sm.furniture,
-        stage: sm.stage,
-        seating: sm.seating,
-        doors: sm.doors,
-        columns: sm.columns,
-        colorPalette: sm.colorPalette
-      };
-
-      if (!active3dRenderer) {
-        active3dRenderer = new RoomSpatialModelRenderer(canvas, renderOptions);
-      } else {
-        active3dRenderer.setDimensions(renderOptions);
-      }
-      active3dRenderer.requestRender();
-    }
-
-    // Render & Sync with 2D CAD Blueprint Engine
+    // Render & Sync with 2D CAD Blueprint Engine using the exact spatial model
     if (typeof CadBlueprint2DEngine === 'function') {
       const mount = document.getElementById('spatial-cad-mount');
       if (mount) {
@@ -637,18 +853,21 @@
           window.activeCadEngine = activeCadEngine;
         }
         if (sm.cadBlueprint) {
+          currentCadModel = sm.cadBlueprint;
           activeCadEngine.loadCadModel(sm.cadBlueprint);
+          syncActiveRenderers();
         } else {
-          fetch(`/api/spatial/cad/${sm.hallId || 'hall-1'}`)
-            .then(res => res.json())
+          fetch(`/api/spatial/cad/${encodeURIComponent(sm.hallId || 'hall-1')}`)
+            .then(res => parseApiJsonResponse(res))
             .then(data => {
               if (data.success && data.cadModel && activeCadEngine) {
                 data.cadModel.dimensions.widthM = sm.dimensions.width;
                 data.cadModel.dimensions.lengthM = sm.dimensions.length;
                 data.cadModel.capacityMetrics.effectiveCapacity = sm.capacityMetrics.capacity;
                 data.cadModel.hallName = sm.hallName;
+                currentCadModel = data.cadModel;
                 activeCadEngine.loadCadModel(data.cadModel);
-                activeCadEngine.updateNamesFromImageName(sm.hallName);
+                syncActiveRenderers();
               }
             })
             .catch(e => console.warn('[CAD Blueprint Sync Warning]', e));
@@ -662,114 +881,23 @@
     if (mount && typeof CadBlueprint2DEngine === 'function' && !activeCadEngine) {
       activeCadEngine = new CadBlueprint2DEngine(mount, {
         hallId: 'hall-1',
-        hallName: 'Turing Hall'
+        hallName: 'Turing Hall',
+        onSave: (savedModel) => {
+          currentCadModel = savedModel;
+          syncActiveRenderers();
+        }
       });
       window.activeCadEngine = activeCadEngine;
-    }
-  }
-
-  function bindModeSwitcherControls() {
-    const modeSelect = document.getElementById('blueprint-view-mode-select');
-    const btn2D = document.getElementById('btn-toggle-view-2d');
-    const btn3D = document.getElementById('btn-toggle-view-3d');
-    const container2D = document.getElementById('spatial-cad-view-container');
-    const container3D = document.getElementById('spatial-3d-view-container');
-
-    function applyViewMode(mode) {
-      if (mode === '3d') {
-        if (container2D) container2D.style.display = 'none';
-        if (container3D) container3D.style.display = 'block';
-        if (modeSelect) modeSelect.value = '3d';
-        if (btn2D) {
-          btn2D.className = 'btn btn-sm btn-white font-bold';
-          btn2D.textContent = '📐 2D CAD Blueprint';
-        }
-        if (btn3D) {
-          btn3D.className = 'btn btn-sm btn-blue font-bold';
-          btn3D.textContent = '🌐 3D Spatial Perspective (Active)';
-        }
-        if (active3dRenderer) {
-          active3dRenderer.requestRender();
-        }
-      } else {
-        // Default: 2D CAD Blueprint
-        if (container2D) container2D.style.display = 'block';
-        if (container3D) container3D.style.display = 'none';
-        if (modeSelect) modeSelect.value = '2d';
-        if (btn2D) {
-          btn2D.className = 'btn btn-sm btn-blue font-bold';
-          btn2D.textContent = '📐 2D CAD Blueprint (Active)';
-        }
-        if (btn3D) {
-          btn3D.className = 'btn btn-sm btn-white font-bold';
-          btn3D.textContent = '🌐 3D Spatial Perspective';
-        }
+      setTimeout(() => {
         if (activeCadEngine) {
+          if (!currentCadModel && activeCadEngine.cadModel) {
+            currentCadModel = activeCadEngine.cadModel;
+          }
           activeCadEngine.fitToScreen();
-          requestAnimationFrame(() => activeCadEngine.fitToScreen());
-          setTimeout(() => activeCadEngine.fitToScreen(), 80);
+          syncActiveRenderers();
         }
-      }
+      }, 150);
     }
-
-    if (modeSelect) {
-      modeSelect.addEventListener('change', (e) => {
-        applyViewMode(e.target.value);
-      });
-    }
-
-    if (btn2D) {
-      btn2D.addEventListener('click', () => applyViewMode('2d'));
-    }
-    if (btn3D) {
-      btn3D.addEventListener('click', () => applyViewMode('3d'));
-    }
-
-    // Default to 2D view on load
-    applyViewMode('2d');
-  }
-
-  function initDefault3dCanvas() {
-    const canvas = document.getElementById('spatial-reconstruction-canvas');
-    if (canvas && typeof RoomSpatialModelRenderer === 'function' && !active3dRenderer) {
-      active3dRenderer = new RoomSpatialModelRenderer(canvas, {
-        width: 10,
-        length: 13,
-        height: 3.2,
-        capacity: 20,
-        hallName: "St. Peter's College Systems Lab",
-        doorsCount: 1,
-        currentOccupancy: 8,
-        venueType: 'COMPUTER_LAB',
-        stage: { exists: false },
-        furniture: {
-          hasPerimeterComputerDesks: true,
-          desktopMonitorsCount: 16,
-          chairsCount: 18,
-          hasLargeWindowWall: true,
-          windowWall: 'NORTH',
-          hasGlassPartitions: true,
-          hasStorageCupboard: true,
-          hasEvaporativeCooler: true,
-          hasAcUnit: true,
-          deskArrangement: 'PERIMETER_WALLS'
-        }
-      });
-    }
-  }
-
-  function bindCanvas3dControls() {
-    const btnRotL = document.getElementById('btn-3d-rotate-left');
-    const btnRotR = document.getElementById('btn-3d-rotate-right');
-    const btnTiltU = document.getElementById('btn-3d-tilt-up');
-    const btnTiltD = document.getElementById('btn-3d-tilt-down');
-    const btnReset = document.getElementById('btn-3d-reset-view');
-
-    if (btnRotL) btnRotL.addEventListener('click', () => active3dRenderer && active3dRenderer.rotate(-0.25));
-    if (btnRotR) btnRotR.addEventListener('click', () => active3dRenderer && active3dRenderer.rotate(0.25));
-    if (btnTiltU) btnTiltU.addEventListener('click', () => active3dRenderer && active3dRenderer.tilt(-0.1));
-    if (btnTiltD) btnTiltD.addEventListener('click', () => active3dRenderer && active3dRenderer.tilt(0.1));
-    if (btnReset) btnReset.addEventListener('click', () => active3dRenderer && active3dRenderer.resetView());
   }
 
   function bindCalibrationSliders() {
@@ -787,22 +915,36 @@
 
       updateSliderLabels();
 
-      if (active3dRenderer) {
-        active3dRenderer.setDimensions({
-          width,
-          length,
-          doorsCount: doors,
-          capacity: cap
-        });
-      }
-
       if (activeCadEngine && activeCadEngine.cadModel) {
         activeCadEngine.cadModel.dimensions.widthM = width;
         activeCadEngine.cadModel.dimensions.lengthM = length;
         activeCadEngine.cadModel.dimensions.areaM2 = Math.round(width * length);
         activeCadEngine.cadModel.capacityMetrics.effectiveCapacity = cap;
-        activeCadEngine.renderAll();
+        activeCadEngine.cadModel.capacityMetrics.safeEgressCap = cap;
+        activeCadEngine.cadModel.measurementBasis = {
+          isEstimate: false,
+          calibrated: true,
+          method: 'MANUAL_SLIDER_CALIBRATION',
+          label: 'Manually Calibrated Dimensions'
+        };
+        activeCadEngine.loadCadModel(activeCadEngine.cadModel);
+        currentCadModel = activeCadEngine.cadModel;
       }
+
+      if (currentSpatialModel) {
+        currentSpatialModel.dimensions.width = width;
+        currentSpatialModel.dimensions.length = length;
+        currentSpatialModel.dimensions.areaM2 = Math.round(width * length);
+        currentSpatialModel.doorsCount = doors;
+        currentSpatialModel.capacityMetrics.capacity = cap;
+        currentSpatialModel.measurementBasis = {
+          isEstimate: false,
+          calibrated: true,
+          method: 'MANUAL_SLIDER_CALIBRATION',
+          label: 'Manually Calibrated Dimensions'
+        };
+      }
+      syncActiveRenderers();
     };
 
     if (sWidth) sWidth.addEventListener('input', onSliderChange);
@@ -833,12 +975,18 @@
               calculatedCapacity: capacity
             })
           });
-          const data = await res.json();
+          const data = await parseApiJsonResponse(res);
+          if (data.success && data.spatialModel) {
+            displayReconstructedTwin(data.spatialModel);
+          }
           if (data.success && typeof createToast === 'function') {
-            createToast(`✅ Calibrated 3D twin for "${hallName}" deployed to Self-Healing Engine (${capacity} Pax)!`, 'success');
+            createToast(`✅ Calibrated spatial twin for "${hallName}" deployed to Self-Healing Engine (${capacity} Pax)!`, 'success');
           }
         } catch (e) {
           console.warn('[Deploy Twin]', e);
+          if (typeof createToast === 'function') {
+            createToast(`Deploy Calibration Error: ${e.message}`, 'warning');
+          }
         }
       });
     }
@@ -861,20 +1009,68 @@
     if (lCap && sCap) lCap.textContent = `${sCap.value} Pax`;
   }
 
+  // Hook for 2D CAD 2-Point Calibration syncing back into 3D Twin & Metrics
+  window.handleCadModelCalibrated = function (cadModel) {
+    if (!cadModel) return;
+    if (currentSpatialModel) {
+      currentSpatialModel.dimensions.width = cadModel.dimensions.widthM;
+      currentSpatialModel.dimensions.length = cadModel.dimensions.lengthM;
+      currentSpatialModel.dimensions.areaM2 = cadModel.dimensions.areaM2;
+      currentSpatialModel.capacityMetrics.capacity = cadModel.capacityMetrics.effectiveCapacity;
+      currentSpatialModel.capacityMetrics.safeEgressCap = cadModel.capacityMetrics.safeEgressCap;
+      currentSpatialModel.measurementBasis = cadModel.measurementBasis || {
+        isEstimate: false,
+        calibrated: true,
+        method: 'MANUAL_2POINT_CALIBRATION'
+      };
+      currentSpatialModel.cadBlueprint = cadModel;
+      displayReconstructedTwin(currentSpatialModel);
+    }
+  };
+
   // Hook for WebSocket model updates
   window.handleSpatialModelUpdate = function (data) {
     if (data && data.spatialModel) {
       displayReconstructedTwin(data.spatialModel);
-    }
-    if (data && data.cadBlueprint && activeCadEngine) {
+    } else if (data && data.cadBlueprint && activeCadEngine) {
+      currentCadModel = data.cadBlueprint;
       activeCadEngine.loadCadModel(data.cadBlueprint);
+      syncActiveRenderers();
     }
   };
 
   // Hook for dedicated CAD Blueprint WebSocket broadcasts
   window.handleCadBlueprintUpdate = function (data) {
-    if (data && data.cadModel && activeCadEngine) {
+    if (data && data.spatialModel) {
+      displayReconstructedTwin(data.spatialModel);
+    } else if (data && data.cadModel && activeCadEngine) {
+      currentCadModel = data.cadModel;
       activeCadEngine.loadCadModel(data.cadModel);
+      syncActiveRenderers();
     }
+  };
+
+  // Live graph & occupancy sync hook invoked by websockets.js & app.js
+  window.syncSpatialRenderers = function (eventData = {}) {
+    if (eventData.hallId && typeof eventData.occupancy === 'number') {
+      liveGraphSnapshot.hallOccupancyByHall[eventData.hallId] = eventData.occupancy;
+    }
+    if (typeof eventData.peopleDetected === 'number' && eventData.hallId) {
+      liveGraphSnapshot.hallOccupancyByHall[eventData.hallId] = eventData.peopleDetected;
+    }
+    if (eventData.graph && eventData.graph.halls) {
+      liveGraphSnapshot.halls = eventData.graph.halls;
+    }
+    if (eventData.incident) {
+      const existsIdx = liveGraphSnapshot.activeIncidents.findIndex(i => i.id === eventData.incident.id);
+      if (eventData.resolved) {
+        if (existsIdx >= 0) liveGraphSnapshot.activeIncidents.splice(existsIdx, 1);
+      } else if (existsIdx >= 0) {
+        liveGraphSnapshot.activeIncidents[existsIdx] = eventData.incident;
+      } else {
+        liveGraphSnapshot.activeIncidents.unshift(eventData.incident);
+      }
+    }
+    syncActiveRenderers();
   };
 })();

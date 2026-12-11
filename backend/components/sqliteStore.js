@@ -104,6 +104,19 @@ function initSqliteStore() {
       );
     `);
 
+    // 8. Schema: Persistent Session & Token Revocations across restarts
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS revoked_tokens (
+        identifier TEXT PRIMARY KEY,
+        type TEXT NOT NULL,
+        revoked_at INTEGER NOT NULL,
+        expires_at INTEGER NOT NULL,
+        revoked_by TEXT,
+        reason TEXT
+      );
+      CREATE INDEX IF NOT EXISTS idx_revoked_tokens_expires ON revoked_tokens(expires_at);
+    `);
+
     isInitialized = true;
     console.log('🏛️ [SQLite WAL Engine] Initialized embedded ACID storage:', DB_FILE);
     return db;
@@ -364,6 +377,48 @@ function getPersistedTasks() {
   }
 }
 
+function recordRevokedToken(identifier, type = 'SESSION_ID', expiresAt = Date.now() + 14400000, revokedBy = 'System', reason = 'User Logout') {
+  if (!identifier) return false;
+  if (!db && !initSqliteStore()) return false;
+  try {
+    const stmt = db.prepare(`
+      INSERT INTO revoked_tokens (identifier, type, revoked_at, expires_at, revoked_by, reason)
+      VALUES (?, ?, ?, ?, ?, ?)
+      ON CONFLICT(identifier) DO UPDATE SET
+        revoked_at = excluded.revoked_at,
+        expires_at = excluded.expires_at,
+        revoked_by = excluded.revoked_by,
+        reason = excluded.reason
+    `);
+    stmt.run(String(identifier), type, Date.now(), Number(expiresAt) || (Date.now() + 14400000), revokedBy, reason);
+    return true;
+  } catch (err) {
+    console.warn('[SQLite] recordRevokedToken error:', err.message);
+    return false;
+  }
+}
+
+function isTokenOrSessionRevoked(identifier) {
+  if (!identifier) return false;
+  if (!db && !initSqliteStore()) return false;
+  try {
+    const row = db.prepare('SELECT 1 FROM revoked_tokens WHERE identifier = ? AND expires_at > ? LIMIT 1').get(String(identifier), Date.now());
+    return Boolean(row);
+  } catch (err) {
+    return false;
+  }
+}
+
+function purgeExpiredRevocations() {
+  if (!db && !initSqliteStore()) return 0;
+  try {
+    const result = db.prepare('DELETE FROM revoked_tokens WHERE expires_at <= ?').run(Date.now());
+    return result?.changes || 0;
+  } catch (err) {
+    return 0;
+  }
+}
+
 module.exports = {
   recordTask,
   getPersistedTasks,
@@ -378,6 +433,9 @@ module.exports = {
   getRecentVenueShifts,
   getStorageMetrics,
   getSyncCursor,
-  setSyncCursor
+  setSyncCursor,
+  recordRevokedToken,
+  isTokenOrSessionRevoked,
+  purgeExpiredRevocations
 };
 

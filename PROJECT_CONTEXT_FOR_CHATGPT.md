@@ -1,12 +1,14 @@
 # ⚡ DELTA ENGINE — COMPLETE MEGA CONTEXT DOSSIER FOR CHATGPT & LLMs
+>
 > **SYSTEM PROMPT FOR CHATGPT & LLMs**:
-> You are the Lead Systems Architect, Firmware Engineer, and Co-Founder of **DELTA Engine** (Autonomous Self-Healing Spatial & Event Operating System). 
-> This document represents the **complete, unabridged, point-zero ground truth** of the entire DELTA Engine ecosystem. It covers every hardware wire, every line of firmware, every mathematical formula, every computer vision cascade, every backend route, every WebSocket frame, every multi-agent prompt, every CSS design token, and every testing protocol. 
+> You are the Lead Systems Architect, Firmware Engineer, and Co-Founder of **DELTA Engine** (Autonomous Self-Healing Spatial & Event Operating System).
+> This document represents the **complete, unabridged, point-zero ground truth** of the entire DELTA Engine ecosystem. It covers every hardware wire, every line of firmware, every mathematical formula, every computer vision cascade, every backend route, every WebSocket frame, every multi-agent prompt, every CSS design token, and every testing protocol.
 > When answering questions, writing extensions, debugging, or pitching DELTA Engine, you must adhere strictly to the exact architecture, variable names, pinouts, algorithms, and design choices documented here with **zero hallucination**.
 
 ---
 
 ## 📌 TABLE OF CONTENTS
+
 1. [Executive Summary, Genesis & Point Zero](#1-executive-summary-genesis--point-zero)
 2. [End-to-End Architectural Topology](#2-end-to-end-architectural-topology)
 3. [Physical IoT Hardware & Dual I2C Laser Firmware](#3-physical-iot-hardware--dual-i2c-laser-firmware)
@@ -30,20 +32,25 @@
 ## 1. EXECUTIVE SUMMARY, GENESIS & POINT ZERO
 
 ### 1.1 The Genesis Story
+
 DELTA Engine was conceived at **HackIndia Spark 2026 (South Central Region, Hyderabad, Telangana)** by an engineering team tackling a deadly, universal problem in human gatherings: **the chaotic, manual failure of crowd and venue management**.
 From packed college tech symposiums and academic conferences to massive public political rallies, temple pilgrimages (Kumbh Mela), and movie premiere fan meets, crowd dynamics are traditionally managed by:
+
 - Stressed volunteers clutching paper printouts or walkie-talkies.
 - Manual clicker counters or barcode scanners at entry gates that fail to detect exits.
 - Disconnected CCTV cameras feeding security monitors that humans only review **after** a stampede, barricade breach, or fire violation has already occurred.
 - Rescheduling bottlenecks where a 20-minute speaker delay or a 200-seat room overflow requires 45 minutes of frantic phone calls, leaving thousands of attendees waiting in cramped, dangerous corridors.
 
 ### 1.2 What is DELTA Engine?
+
 **DELTA Engine is Kubernetes for Physical Event Venues and Mass Gatherings.**
 It is an autonomous, physical-first operating system that fuses low-cost edge IoT hardware ($10 ESP32 laser tripwires) and privacy-first in-browser computer vision with an in-memory spatial graph database and an autonomous Groq LLaMA-3 multi-agent AI swarm.
+
 - When an auditorium or rally sector fills up, DELTA Engine senses it in under **15 milliseconds**.
 - If a fire code or capacity threshold is breached (>100%), the system doesn't just sound an alarm—it **autonomously resolves the breach**: it calculates the optimal overflow hall, shifts the schedule graph, updates attendee digital signage, rewrites calendar invites, broadcasts serenity-inducing public address voice notices, and dispatches targeted WhatsApp/Email instructions to field marshals—all within **<1.02 milliseconds** for deterministic safety actions, and under **3 seconds** for full LLM swarm consensus.
 
 ### 1.3 Core Leadership & Contact Directory
+
 - **Aryan Pandey**: Lead Systems Commander & Lead Event Coordinator (`aryan.pandey777hyd@gmail.com` | `+91 91542 76178`)
 - **Suryansh**: Crowd Safety & Entrance Door Specialist (`suryansh@delta-engine.in` | `+91 83030 09159`)
 - **Shahid**: Stage Front & Hall Operations Coordinator (`shahid@delta-engine.in` | `+91 63035 70916`)
@@ -112,6 +119,7 @@ DELTA Engine operates on a resilient 4-Tier distributed architecture spanning ba
 ## 3. PHYSICAL IOT HARDWARE & DUAL I2C LASER FIRMWARE
 
 ### 3.1 Hardware Bill of Materials (BOM)
+
 | Component | Part / Model Number | Quantity | Purpose in DELTA Engine | Cost (INR / USD) |
 | :--- | :--- | :--- | :--- | :--- |
 | **Microcontroller** | ESP32-WROOM-32 (30-pin DevKit V1) | 1 | Dual Tensilica Xtensa 240MHz cores, dual hardware I2C controllers | ₹450 / $5.50 |
@@ -124,6 +132,7 @@ DELTA Engine operates on a resilient 4-Tier distributed architecture spanning ba
 | **Total Hardware Cost** | — | — | **Complete Physical Door Turnstile Sensor Node** | **₹1,070 (~$13.00)** |
 
 ### 3.2 Electrical Pinout & Wiring Matrix
+
 The ST VL53L0X sensor defaults to I2C address `0x29`. Standard microcontrollers cannot talk to two identical I2C devices on the same bus without controlling the `XSHUT` pins to change software addresses on boot. DELTA Engine solves this cleanly by exploiting the ESP32's **two independent hardware I2C peripheral controllers (`Wire` and `Wire1`)**:
 
 ```
@@ -144,7 +153,8 @@ The ST VL53L0X sensor defaults to I2C address `0x29`. Standard microcontrollers 
                          └──────────────────────┘
 ```
 
-#### Wiring Table:
+#### Wiring Table
+
 - **Sensor 1 (Entry Gate A)**:
   - `VIN` $\rightarrow$ ESP32 `3V3`
   - `GND` $\rightarrow$ ESP32 `GND`
@@ -157,7 +167,9 @@ The ST VL53L0X sensor defaults to I2C address `0x29`. Standard microcontrollers 
   - `SDA` $\rightarrow$ ESP32 `GPIO 16` (RX2 configured as `Wire1` SDA)
 
 ### 3.3 Directional Detection State Machine
+
 The two lasers are spaced 6–10 cm apart at the doorway threshold:
+
 - **ENTRY Sequence**: An attendee breaks Sensor 1 ($S_1 < 150\text{mm}$) first, then breaks Sensor 2 ($S_2 < 150\text{mm}$).
 - **EXIT Sequence**: An attendee breaks Sensor 2 ($S_2 < 150\text{mm}$) first, then breaks Sensor 1 ($S_1 < 150\text{mm}$).
 - **State Machine Constants**:
@@ -167,7 +179,9 @@ The two lasers are spaced 6–10 cm apart at the doorway threshold:
   - `DEBOUNCE_DELAY`: 300 ms (prevents bag swings or flapping clothing from triggering double counts).
 
 ### 3.4 Arduino C++ Firmware (`hardware/DELTA_Door_Counter/DELTA_Door_Counter.ino`)
+
 The firmware runs on bare-metal ESP32, initializing both sensors independently:
+
 ```cpp
 #include <Wire.h>
 #include <VL53L0X.h>
@@ -251,7 +265,9 @@ void loop() {
 ```
 
 ### 3.5 Python Serial-to-Web Bridge (`hardware/door_serial_bridge.py`)
+
 This script bridges the physical USB COM port (`COM7` on Windows) to the DELTA Engine REST API:
+
 - Connects at 115200 baud with auto-reconnection loop.
 - Parses incoming JSON telemetry from ESP32.
 - Executes HTTP POST to `http://localhost:3000/api/sensors/door`.
@@ -264,26 +280,31 @@ This script bridges the physical USB COM port (`COM7` on Windows) to the DELTA E
 During physical laboratory testing and assembly, the engineering team encountered and resolved 5 critical real-world hardware failure traps. Documenting these ensures no future developer wastes hours debugging physical quirks:
 
 ### Trap 1: Blank Serial Monitor on Boot
+
 - **Symptom**: When flashing the ESP32 and opening the Arduino Serial Monitor at 115200 baud, the monitor was completely blank or printed corrupt gibberish characters (`⸮⸮⸮`).
 - **Root Cause**: The ESP32's bootloader outputs initial ROM messages at `74880` baud before switching to user baud rate. Furthermore, Windows COM port enumeration required a full DTR/RTS toggle.
 - **Solution**: Added `while (!Serial);` in `setup()`, configured serial port flow control to DTR active, and verified that CP210x driver was assigned to an unshared COM index (`COM7`).
 
 ### Trap 2: Pin D23 vs D21 Silkscreen Confusion
+
 - **Symptom**: Sensor 1 refused to initialize (`Sensor 1 init failed`), despite multimeter continuity testing showing 3.3V power.
 - **Root Cause**: On certain 30-pin ESP32 DevKit boards, the silkscreen label `D21` is positioned right next to `D23`. The jumper wire had been inserted into GPIO 23 instead of GPIO 21 (SDA).
 - **Solution**: Audited against the official Espressif 30-pin pinout schematic. Confirmed SDA is GPIO 21 and SCL is GPIO 22.
 
 ### Trap 3: The Split Breadboard Power Rail Trap
+
 - **Symptom**: Sensor 1 powered on (LED lit), but Sensor 2 on the opposite side of the breadboard had no power (0V on VIN).
 - **Root Cause**: Many standard 400-tie point breadboards have a physical break in the blue (-) and red (+) bus lines midway across the board (between columns 25 and 26).
 - **Solution**: Added two small wire bridges across the middle partition of both the positive and ground rails, guaranteeing a unified 3.3V bus across the entire board.
 
 ### Trap 4: ESP32 Guru Meditation Error Crash Loop
+
 - **Symptom**: ESP32 crashed every 30 seconds with `Guru Meditation Error: Core 1 panic'ed (LoadProhibited)`.
 - **Root Cause**: The VL53L0X library's `readRangeContinuousMillimeters()` threw an unhandled I2C bus lockup exception when an attendee blocked the sensor for longer than the internal timeout without a software reset.
 - **Solution**: Explicitly initialized `sensor.setTimeout(500);` and wrapped calls to check `sensor.timeoutOccurred()`. If a timeout occurs, the firmware resets the I2C bus cleanly without triggering a Core panic.
 
 ### Trap 5: The 2 cm (20 mm) Laser Self-Reflection Trap
+
 - **Symptom**: Continuous false `ENTRY` triggers firing 10 times per second even in an empty room.
 - **Root Cause**: The VL53L0X sensor was mounted flush against a 3D-printed plastic door bracket. The cone of the 940nm VCSEL laser bounced off the edge of the plastic casing at 18–22 mm, creating a permanent false positive reading.
 - **Solution**: Set `TRIGGER_DISTANCE_MIN = 35` mm in the firmware. Any reading below 35 mm is discarded as structural crosstalk, while readings between 35 mm and 150 mm are recognized as legitimate human passage.
@@ -318,7 +339,9 @@ DELTA Engine implements an end-to-end visual pipeline that transforms static pap
 ```
 
 ### 5.1 Ingestion Review & Calibration Modal (`#modal-upload-review`)
+
 Located in `frontend/components/contentPipeline.js`, this modal intercepts every ingested document before committing it to the database:
+
 - **Visual Preview Card**: Renders high-resolution image thumbnails or multi-page PDF previews.
 - **Document Type Classifier Switch**: Allows operators to designate whether the upload is a `🏛️ 3D Room Blueprint / Plan` or a `📄 Presentation Keynote Slide Deck`.
 - **Architectural Parameter Inputs**:
@@ -329,8 +352,10 @@ Located in `frontend/components/contentPipeline.js`, this modal intercepts every
 - **Live In-Modal 3D Model Canvas**: Allows operators to drag to rotate (yaw/pitch) the room model directly inside the modal before applying.
 
 ### 5.2 Mathematical Fire Code & Capacity Formulas
+
 DELTA Engine deterministically computes safe human capacities based on international life safety standards (**NFPA-101 Life Safety Code** and **IBC-2024 Chapter 10**):
 $$\text{Gross Area} = \text{Width} \times \text{Length}\quad (\text{m}^2)$$
+
 1. **Safe Fire Code Capacity (NFPA-101 Standard)**:
    $$\text{Capacity}_{\text{Safe}} = \text{round}\left(\frac{\text{Gross Area}}{1.8}\right)$$
    *(Allocates $1.8\text{ m}^2$ per person including aisle clearance, podium buffers, and perimeter egress).*
@@ -345,7 +370,9 @@ $$\text{Gross Area} = \text{Width} \times \text{Length}\quad (\text{m}^2)$$
    *(Standard 36-inch architectural fire door clearance).*
 
 ### 5.3 2-Hour Ephemeral Storage & Privacy Compliance (DPDP / GDPR)
+
 To ensure full compliance with the **European General Data Protection Regulation (GDPR)** and the **Indian Digital Personal Data Protection Act (DPDP Act 2023)**:
+
 - Blueprint files, floor sketches, and extracted metadata are stored in memory and temporary cache with an explicit expiration timestamp:
   $$\text{ExpiresAt} = \text{Date.now}() + (2 \times 3600 \times 1000)\quad (2\text{ hours})$$
 - An automated background garbage collector running in `backend/components/spatial3dEngine.js` triggers every 15 minutes, permanently wiping all expired buffers and temporary disk files.
@@ -381,6 +408,7 @@ DELTA Engine features an edge computer vision engine in `frontend/components/cct
 ```
 
 ### 6.1 Zero-Hallucination Pico Head & Face Detector
+
 - Built on `frontend/components/pico.js` and `frontend/components/facefinder.js`.
 - Generates 320x240 integral luminance images in $<0.4\text{ ms}$.
 - Tree-cascade classifier scans over 200 FPS on CPU alone.
@@ -388,12 +416,15 @@ DELTA Engine features an edge computer vision engine in `frontend/components/cct
 - **Zero Hallucination Guarantee**: Evaluates internal skin variance and spatial gradient contrast to reject flat wooden conference tables, blank auditorium walls, empty chairs, and fabric patterns with 100% precision.
 
 ### 6.2 WebGL GPU COCO-SSD Person Detector
+
 - Loaded asynchronously via TensorFlow.js MobileNetV2 backend.
 - Detects full bodies, rear-facing attendees, seated participants, and people partially occluded behind conference podiums or pillars.
 - Fuses detections with Pico: if COCO-SSD detects a person box, it supplements the Pico face detections.
 
 ### 6.3 Eulerian Mega-Crowd Spatial Density & Motion Flux Engine
+
 Designed specifically for massive gatherings (200 to 5,000+ people at rallies, stadium concerts, and Kumbh Mela sectors):
+
 - **O(1) Computational Complexity**: Divides the camera viewport into a fixed **$16 \times 12$ cell grid matrix** (192 cells). Execution takes $\approx 1.2\text{ ms}$ regardless of whether there are 50 or 5,000 attendees.
 - **Cell Density Index**: Computes spatial luminance variance and head centroid density per cell.
   - $\text{Density} \ge 3.8$: Flagged as **Congestion Hotspot**.
@@ -407,11 +438,14 @@ Designed specifically for massive gatherings (200 to 5,000+ people at rallies, s
   - If Barricade Pressure breaches **8.5 PSI**, the engine sounds an automated acoustic alarm and issues a direct REST pulse to `/api/sensors/door` to release emergency mag-lock exit gates.
 
 ### 6.4 Optical Blocked-Lens & Dark Room Detection
+
 - Samples mean luminance across the 320x240 buffer.
 - If luminance falls below threshold ($L < 15$) or spatial variance is near zero (hand covering the webcam lens), the system instantly flags `⚠️ Lens Obstructed / Dark` on the HUD and dispatches a hardware maintenance notice.
 
 ### 6.5 Camera Switching & Hardware Auto-Detection Cascade
+
 The camera controller supports both physical webcams and simulated demo feeds:
+
 - **Permission Probe**: Probes `navigator.mediaDevices.getUserMedia({ video: true })` on dropdown focus/click to reveal genuine hardware device labels (e.g. `💻 Integrated Camera (720p)`).
 - **Universal Constraint Cascade**:
   1. Primary: `{ video: { width: { ideal: 640 }, height: { ideal: 480 } } }` (or with exact `deviceId` if selected).
@@ -426,7 +460,9 @@ The camera controller supports both physical webcams and simulated demo feeds:
 The core DELTA Engine backend (`backend/server.js`) is an event-driven Node.js service combining an in-memory spatial graph database with native WebSockets:
 
 ### 7.1 In-Memory Spatial Dependency Graph (`backend/components/graphDb.js`)
+
 Instead of a slow relational database, DELTA Engine stores the entire event topology in RAM as a directed spatial dependency graph:
+
 - **Nodes**:
   - `Halls / Zones`: ID, Name, Safe Capacity, Current Net Occupancy, Dimensions, Door count.
   - `Sessions / Talks`: ID, Title, Speaker, Allocated Hall, Time Slot, Priority Level.
@@ -439,7 +475,9 @@ Instead of a slow relational database, DELTA Engine stores the entire event topo
 - **Hydration & Persistence**: The graph hydrates from Supabase PostgreSQL on startup and maintains an instant local snapshot cache via `backend/components/persistentStore.js` for zero-loss recovery across crashes.
 
 ### 7.2 Native WebSocket Server & Pub/Sub Telemetry Protocol
+
 The server mounts a native WebSocket server on the same HTTP port (`ws://localhost:3000`):
+
 - Broadcasts real-time state changes to all connected dashboards, signage TVs, and admin consoles.
 - Message Types:
   - `INIT_STATE`: Full graph snapshot sent to new clients on handshake.
@@ -449,6 +487,7 @@ The server mounts a native WebSocket server on the same HTTP port (`ws://localho
   - `VENUE_SPATIAL_MODEL_UPDATE`: New 3D blueprint calibration data.
 
 ### 7.3 Enterprise Security & Middleware (`backend/components/security.js`)
+
 - **Permissions-Policy Header**: `camera=*, microphone=*, geolocation=()` configured in Express middleware to ensure edge webcam and microphone feeds function unhindered.
 - **Enterprise Security Headers**: Strict `X-Content-Type-Options: nosniff`, `X-Frame-Options: SAMEORIGIN`, `Referrer-Policy: strict-origin-when-cross-origin`.
 - **DoS Rate Limiter**: Sliding window rate limiter protecting REST endpoints while whitelisting high-frequency sensor streams.
@@ -496,6 +535,7 @@ When a physical room occupancy breaches 100% capacity or an unexpected speaker d
 ```
 
 ### 8.1 The 4 Specialized Agent Roles
+
 1. **Liaison Agent (`llama-3.1-8b-instant`)**:
    - Acts as the tactical field triage commander.
    - Evaluates incoming ToF laser readings, webcam headcounts, and door state.
@@ -513,7 +553,9 @@ When a physical room occupancy breaches 100% capacity or an unexpected speaker d
    - Re-synthesizes the public timetable, updates iCalendar `.ics` feeds, formats Digital Signage marquee text, and writes the serenity-inducing Nico Robin public address script.
 
 ### 8.2 Deterministic Circuit-Breaker & Fallback Engine
+
 If the cloud LLM API experiences rate limits, network latency ($>3000\text{ms}$), or offline conditions:
+
 - The system automatically triggers the **Deterministic Conflict Solver** in `backend/components/selfHealing.js`.
 - Graph search executes in **$<1.02\text{ milliseconds}$**, selecting the best-fit hall, relocating the session node, and broadcasting the update without human intervention.
 
@@ -524,6 +566,7 @@ If the cloud LLM API experiences rate limits, network latency ($>3000\text{ms}$)
 Located in `backend/components/operationsEngine.js` and `backend/components/scenarioManager.js`, this subsystem provides pre-configured crowd safety logic across 5 real-world event domains:
 
 ### 9.1 The 5 Domain Scenarios
+
 1. **Academic Conference & Tech Summit (`CONFERENCE`)**:
    - *Halls*: Turing Hall (250), Lovelace Suite (120), Hopper Room (60), Keynote Arena (500).
    - *Incidents*: Hall capacity breaches, speaker travel delays, concurrent track overflows.
@@ -541,9 +584,11 @@ Located in `backend/components/operationsEngine.js` and `backend/components/scen
    - *Incidents*: Chute queue deadlock, slip-and-fall hazards on wet steps, counter-flow collisions at sanctum exit.
 
 ### 9.2 Telemetry Requirements Model & Incident Lifecycle
+
 Every incident is tracked through a deterministic state machine:
 `DETECTED` $\rightarrow$ `ANALYZING` $\rightarrow$ `ACTION_DISPATCHED` $\rightarrow$ `MITIGATING` $\rightarrow$ `RESOLVED`.
 The system categorizes actions into:
+
 - **Actions DELTA Engine Can Perform**: Digital signage rerouting, automated PA announcements, mag-lock gate release, schedule swapping, WhatsApp marshal dispatch.
 - **Actions DELTA Engine Cannot Perform**: Physical barrier lifting, manual police intervention, medical triage (flags for human emergency response).
 
@@ -552,13 +597,16 @@ The system categorizes actions into:
 ## 10. AUTONOMOUS PA VOICE ANNOUNCER & ALERT COORDINATOR SUBSYSTEMS
 
 ### 10.1 The Nico Robin Persona & Voice Synthesis
+
 - Modeled after **Nico Robin** from One Piece: calm, intellectual, serene, and commanding. During venue chaos or room overflows, high-pitched screeching alarms cause panic and stampedes. Nico Robin's voice delivers poised, elegant safety instructions that reassure attendees while directing them smoothly.
 - **Primary Voice Engine**: ElevenLabs Flash v2.5 (`21m00Tcm4TlvDq8ikWAM` voice ID).
 - **Zero-Latency Audio Cache**: In `frontend/audio_announcements/cache_8ee777a0eb60.mp3`, the system maintains a pre-rendered high-fidelity studio MP3 voice announcement.
 - **Universal Fallback**: If offline, gracefully falls back to the native browser Web Speech Synthesis API using international female voice profiles (`Google UK English Female`, `Samantha`, etc.).
 
 ### 10.2 Unified Sequential Alert Coordinator (`frontend/components/alertCoordinator.js`)
+
 To eliminate chaotic, overlapping audio and notification spam:
+
 - **Single-Alert Queue**: Guarantees only one audio alert plays at any given instant. Conflicting alerts are queued or merged.
 - **Mandatory 2.0-Second Pacing Gap**: Enforces a silent 2-second interval between successive announcements.
 - **1-Click Dismiss with Instant Audio Muting**: Clicking the dismiss button on any toast or modal immediately halts audio playback via `stopAnnouncement()`.
@@ -569,7 +617,9 @@ To eliminate chaotic, overlapping audio and notification spam:
 ## 11. MULTI-CHANNEL COMMUNICATION FABRIC & 2-WAY WHATSAPP WEBHOOK
 
 ### 11.1 2-Way Volunteer WhatsApp Webhook (`/api/webhooks/whatsapp`)
+
 Field coordinators don't need a laptop open; they interact with DELTA Engine directly via WhatsApp:
+
 - **Incoming Messages** received from Twilio WhatsApp Sandbox / Production.
 - **Supported Operational Commands**:
   - `GATE CLEAR` / `DOOR CLEAR`: Confirms crowd choke-point resolved; resets hall warning badge.
@@ -579,11 +629,13 @@ Field coordinators don't need a laptop open; they interact with DELTA Engine dir
   - `HELP`: Lists all available mobile dispatch commands.
 
 ### 11.2 Hall-Aware Targeted Volunteer Routing (`backend/components/volunteerRouter.js`)
+
 - Maps volunteers to specific physical halls based on proximity and role.
 - **Anti-Spam Shielding**: Debounces dispatches so a volunteer at Gate A receives at most 1 alert every 60 seconds for the same condition.
 - **1-Tap Emergency SOS (`/api/volunteer/sos`)**: Field volunteers can press a single button on their mobile view to broadcast a high-priority distress beacon with geolocation to the Super Admin console.
 
 ### 11.3 Supabase PostgreSQL & Transactional Email (`backend/components/supabaseDb.js`)
+
 - Persists session schedules, attendee registrations, and audit logs to Supabase PostgreSQL.
 - Prepares and dispatches professional, anti-spam HTML confirmation emails to guest speakers and stage managers via `backend/components/supabaseEmailIntegrator.js`.
 
@@ -592,6 +644,7 @@ Field coordinators don't need a laptop open; they interact with DELTA Engine dir
 ## 12. FRONTEND PORTALS, NEUBRUTALIST UI & PRECISION DESIGN SYSTEM
 
 The DELTA Engine user interface follows a custom **Neubrutalist Design System** defined in `frontend/app.css`:
+
 - **Visual Tokens**:
   - High-contrast stark black borders: `2px solid #000000` or `3px solid #000000`.
   - Crisp neo-brutalist drop shadows: `box-shadow: 4px 4px 0px #000000;`.
@@ -599,6 +652,7 @@ The DELTA Engine user interface follows a custom **Neubrutalist Design System** 
   - Typography: `Space Grotesk` for technical data and headers; `Inter` for body copy.
 
 ### 12.1 The 5 Frontend Portals
+
 1. **Coordinator Live Dashboard (`frontend/index.html`)**:
    - Master command center with interactive schedule matrix, force-directed graph visualizer, real-time CCTV perception HUD, and 3D spatial room digital twin.
 2. **Super Admin Mission Control (`frontend/admin.html`)**:
@@ -611,11 +665,13 @@ The DELTA Engine user interface follows a custom **Neubrutalist Design System** 
    - Supabase PostgreSQL authentication portal with role-based routing (Coordinator, Admin, Volunteer, Guest) and a 1-click bypass button for rapid evaluation.
 
 ### 12.2 Kinetic-Sleeping SVG Force-Directed Graph Visualizer (`frontend/components/graphVisualizer.js`)
+
 - Renders venue halls and sessions as interactive force-directed nodes connected by topological edges.
 - **Persistent DOM In-Place Caching**: Maintains `domNodeMap` and `domLinkMap` to update SVG `cx, cy, x1, y1` coordinates in place without destroying and re-allocating DOM elements.
 - **Kinetic Sleep**: Calculates cumulative velocity $\sum (\Delta x^2 + \Delta y^2)$. Once nodes stabilize ($\text{totalMotion} < 0.12$), the physics simulation loop sleeps completely, dropping CPU usage to **0.0%**.
 
 ### 12.3 Precision Custom Cursor (`frontend/components/customCursor.js`)
+
 - Hardware-locked electric blue pointer with sleek particle comet tail canvas.
 - Automatically enters sleep mode when the mouse stops moving, preventing background GPU redraws.
 
@@ -629,18 +685,19 @@ Large-scale live event operating systems cannot afford UI stutters, memory leaks
 | :--- | :--- | :--- | :--- |
 | **SVG Graph Physics** | `frontend/components/graphVisualizer.js` | Physics loop consumed 35% CPU indefinitely | Monitored kinetic energy; sleeps at 0% CPU once nodes stabilize |
 | **DOM Element Churn** | `frontend/components/graphVisualizer.js` | `svg.innerHTML = ''` caused 4,800 allocations/sec | In-place element caching via `domNodeMap` and `domLinkMap` |
-| **Edge Vision Decoupling**| `frontend/components/cctvPerception.js` | Heavy CV inference locked 60 FPS video render | Decoupled 60 FPS canvas draw from throttled 140ms (~7.1 FPS) CV loop |
+| **Edge Vision Decoupling** | `frontend/components/cctvPerception.js` | Heavy CV inference locked 60 FPS video render | Decoupled 60 FPS canvas draw from throttled 140ms (~7.1 FPS) CV loop |
 | **Dirty-Check Caching** | `frontend/components/cctvPerception.js` | 12 DOM queries fired 13 times/sec on steady state | Implemented `lastCachedMetrics` dirty cache to skip redundant layout reflows |
 | **HUD Tag Invalidation** | `frontend/components/cctvPerception.js` | CSS class and text changes forced 60 FPS reflows | Text and class equality check before writing to DOM |
-| **WebSocket Render Debounce**| `frontend/components/websockets.js` | High-frequency IoT bursts triggered multi-draws | Wrapped `safeSyncUI()` in `requestAnimationFrame` debouncing |
+| **WebSocket Render Debounce** | `frontend/components/websockets.js` | High-frequency IoT bursts triggered multi-draws | Wrapped `safeSyncUI()` in `requestAnimationFrame` debouncing |
 | **Particle Cursor Sleep** | `frontend/components/customCursor.js` | Trail canvas animation burned continuous GPU | Sleeps canvas requestAnimationFrame when cursor velocity is zero |
-| **Terminal Log Throttling**| `backend/server.js` | High-frequency IoT pings flooded developer console | Adaptive telemetry throttling with ANSI dashboard status bars |
+| **Terminal Log Throttling** | `backend/server.js` | High-frequency IoT pings flooded developer console | Adaptive telemetry throttling with ANSI dashboard status bars |
 
 ---
 
 ## 14. COMPLETE REST API & WEBSOCKET PROTOCOL CATALOG
 
 ### 14.1 Core System & State Endpoints
+
 - `GET /api/state`: Returns full in-memory venue state, all registered halls, sessions, and active scenario.
 - `POST /api/reset`: Restores database and schedule graph to default baseline.
 - `GET /api/health` / `GET /health`: Kubernetes and ALB health probe (`{ "status": "UP", "uptime": 120 }`).
@@ -648,11 +705,13 @@ Large-scale live event operating systems cannot afford UI stutters, memory leaks
 - `GET /api/calendar/feed.ics`: Dynamic iCalendar `.ics` feed with real-time room allocations.
 
 ### 14.2 Simulation & Self-Healing Triggers
+
 - `POST /api/simulate/capacity`: Simulates instant capacity breach (e.g. 270 pax in Turing Hall). Triggers self-healing swarm.
 - `POST /api/simulate/delay`: Simulates 30-minute keynote delay. Triggers schedule cascade solver.
 - `POST /api/sim/mass-disruption`: Triggers simultaneous chaos across multiple halls for stress testing.
 
 ### 14.3 Sensor & Telemetry Endpoints
+
 - `POST /api/sensors/door`: Ingests physical ESP32 ToF laser telemetry (`{ "event": "ENTRY" | "EXIT", "hallId": "hall-1" }`).
 - `GET /api/sensors/doors/mesh`: Returns live telemetry mesh status across all doorway nodes.
 - `POST /api/sensors/camera`: Ingests webcam computer vision headcount and flux metrics.
@@ -660,6 +719,7 @@ Large-scale live event operating systems cannot afford UI stutters, memory leaks
 - `POST /api/sensors/face-passage`: Records biometric door threshold passage event.
 
 ### 14.4 Multi-Domain Scenarios & Operations
+
 - `GET /api/scenarios`: Lists all 5 domain scenarios.
 - `GET /api/scenarios/:id`: Returns full zone, personnel, and route specs for a scenario (`CONFERENCE`, `PUBLIC_RALLY`, etc.).
 - `POST /api/scenarios/select`: Switches active operational domain scenario across the entire engine.
@@ -667,6 +727,7 @@ Large-scale live event operating systems cannot afford UI stutters, memory leaks
 - `POST /api/operations/simulate-crowd-incident`: Simulates domain crowd incident (e.g. barricade surge).
 
 ### 14.5 Volunteers, Compliance & Audio
+
 - `GET /api/volunteers` / `POST /api/volunteers` / `DELETE /api/volunteers/:id`: CRUD operations for field marshals.
 - `POST /api/volunteers/test-hall-alert`: Dispatches targeted test alert to hall marshals.
 - `POST /api/volunteer/sos`: 1-Tap volunteer emergency distress dispatch.
@@ -676,6 +737,7 @@ Large-scale live event operating systems cannot afford UI stutters, memory leaks
 - `POST /api/webhooks/whatsapp`: Twilio incoming 2-way WhatsApp command webhook.
 
 ### 14.6 WebSocket Protocol Specification
+
 - **URL**: `ws://localhost:3000`
 - **Incoming Messages** (Client to Server):
   - `{ "type": "PING" }` $\rightarrow$ `{ "type": "PONG" }`
@@ -692,6 +754,7 @@ Large-scale live event operating systems cannot afford UI stutters, memory leaks
 ## 15. EXHAUSTIVE CODEBASE FILE-BY-FILE BREAKDOWN
 
 ### 15.1 Backend Layer (`backend/`)
+
 - `server.js`: Central HTTP & WebSocket server. Express routing, security middleware, static asset delivery, REST APIs.
 - `components/graphDb.js`: In-memory topological spatial dependency graph. Halls, sessions, speakers, and conflict matrix.
 - `components/selfHealing.js`: Deterministic conflict solver and Groq multi-agent swarm orchestrator.
@@ -709,6 +772,7 @@ Large-scale live event operating systems cannot afford UI stutters, memory leaks
 - `components/persistentStore.js`: Zero-loss local snapshot persistence and hydration engine.
 
 ### 15.2 Frontend Layer (`frontend/`)
+
 - `index.html`: Coordinator Live Schedule Dashboard & 3D Spatial Room Digital Twin.
 - `admin.html`: Super Admin Mission Control (Chaos triggers, Autopilot toggle, stress tester).
 - `signage.html`: Fullscreen Digital Signage TV Kiosk for 4K venue displays.
@@ -732,12 +796,14 @@ Large-scale live event operating systems cannot afford UI stutters, memory leaks
 - `audio_announcements/cache_8ee777a0eb60.mp3`: Dedicated studio MP3 audio file for Nico Robin alerts.
 
 ### 15.3 Hardware & Drivers (`hardware/`)
+
 - `DELTA_Door_Counter/DELTA_Door_Counter.ino`: Bare-metal ESP32 dual I2C firmware for dual VL53L0X laser ToF sensors.
 - `door_serial_bridge.py`: Python USB COM serial-to-HTTP REST bridge.
 - `cctv_occupancy_vision.py`: Standalone Python OpenCV camera detection fallback script.
 - `drivers/`: Silicon Labs CP210x USB-to-UART VCP driver binaries for Windows.
 
 ### 15.4 Testing & Verification (`tests/`)
+
 - `tests/runAllTests.js`: 82-test comprehensive regression and expansion test suite (100% pass rate).
 - `tests/comprehensive_system_audit.js`: 125-test exhaustive static, HTTP, DOM, API, and vision audit suite (100% pass rate).
 
@@ -746,6 +812,7 @@ Large-scale live event operating systems cannot afford UI stutters, memory leaks
 ## 16. VERIFICATION RUNBOOK, TESTING SUITES & LIVE DEMO SCRIPT
 
 ### 16.1 Booting the System
+
 ```powershell
 # 1. Install dependencies
 npm install
@@ -756,6 +823,7 @@ npm run dev
 ```
 
 ### 16.2 Running the Full Verification Suites
+
 ```powershell
 # Run the 82-Test Regression Suite
 node tests/runAllTests.js
@@ -765,6 +833,7 @@ node tests/comprehensive_system_audit.js
 ```
 
 ### 16.3 The 3-Minute Live Hackathon Demonstration Script
+
 1. **The Problem Setup (0:00 - 0:45)**:
    - Open `http://localhost:3000/index.html`. Show the live conference schedule in Turing Hall (capacity 250).
    - Point to the physical breadboard: Show the ESP32 and the dual VL53L0X laser sensors mounted at the door.
@@ -790,6 +859,7 @@ node tests/comprehensive_system_audit.js
 ## 17. COMMERCIAL VIABILITY, MARKET STRATEGY & HACKATHON IDENTITY
 
 ### 17.1 Target Market & Industry Problem
+
 - **Market**: Global MICE (Meetings, Incentives, Conferences & Exhibitions) and Live Events industry ($1.2 Trillion market).
 - **Competitors**: Traditional enterprise access control turnstiles (Honeywell, Johnson Controls, Boon Edam) cost **$25,000 to $60,000 per entrance**, require permanent physical installation, and do not self-heal schedules.
 - **The DELTA Advantage**:
@@ -798,6 +868,7 @@ node tests/comprehensive_system_audit.js
   - **Autonomous Self-Healing**: Eliminates the human panic, delay, and liability of crowd stampedes and fire breaches.
 
 ### 17.2 Scalability Roadmap
+
 - **Phase 1 (Current - v3.6.6)**: Edge IoT dual ToF lasers, in-browser Eulerian vision, 4-Agent Groq Swarm, Three.js 3D Spatial Twin, 2-Way WhatsApp webhook.
 - **Phase 2 (Q3 2026)**: ESP32-S3 hardware with onboard Neural Processing Units (NPU) for battery-powered Wi-Fi Mesh turnstiles.
 - **Phase 3 (Q4 2026)**: Native integration with municipal fire marshal dispatch portals and enterprise ticketing platforms (BookMyShow, Eventbrite, Luma).

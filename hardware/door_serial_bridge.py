@@ -6,6 +6,7 @@ directly into the DELTA Engine server (http://localhost:3000/api/sensors/door).
 """
 
 import sys
+import os
 import json
 import time
 import argparse
@@ -13,6 +14,16 @@ import random
 import requests
 import serial
 import serial.tools.list_ports
+
+def build_device_headers():
+    ts = str(int(time.time() * 1000))
+    nonce = f"door-{ts}-{random.randint(100000, 999999)}"
+    key = os.environ.get("SENSOR_API_KEY") or os.environ.get("DEVICE_SECRET") or os.environ.get("DELTA_DEVICE_KEY") or "delta-sensor-device-key-2026"
+    return {
+        "x-device-token": key,
+        "x-timestamp": ts,
+        "x-nonce": nonce,
+    }
 
 if hasattr(sys.stdout, 'reconfigure'):
     sys.stdout.reconfigure(encoding='utf-8', errors='replace')
@@ -79,7 +90,7 @@ def run_mesh_simulation(api_url, hall_id):
             print(f"{icon} [{chosen_gate['name']}] {event_type} | Hall Net: {net_sim} Pax")
 
             try:
-                res = requests.post(api_url, json=payload, timeout=2)
+                res = requests.post(api_url, json=payload, headers=build_device_headers(), timeout=2)
                 if res.status_code == 200:
                     data = res.json()
                     if data.get("surgeTriggered"):
@@ -152,7 +163,7 @@ def run_bridge():
 
                             # Forward to DELTA Engine Server
                             try:
-                                res = requests.post(args.api, json=payload, timeout=2)
+                                res = requests.post(args.api, json=payload, headers=build_device_headers(), timeout=2)
                                 if res.status_code == 200:
                                     data = res.json()
                                     if data.get("surgeTriggered"):
@@ -172,7 +183,7 @@ def run_bridge():
                                 "gateName": gate_name,
                                 "dist1": 80,
                                 "dist2": 80
-                            }, timeout=2)
+                            }, headers=build_device_headers(), timeout=2)
                         except Exception as req_err:
                             print(f"⚠️ Server sync notice: {req_err}")
                     else:

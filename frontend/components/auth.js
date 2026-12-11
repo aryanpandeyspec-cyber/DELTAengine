@@ -3,6 +3,7 @@
 (function initAuthManager() {
   let currentUserRole = 'coordinator'; // 'coordinator' | 'admin'
   let currentUserName = 'Operations Specialist';
+  let isLoggingOutProcess = false;
   try {
     const savedRole = localStorage.getItem('delta_user_role');
     const savedName = localStorage.getItem('delta_user_name');
@@ -16,6 +17,7 @@
   }
 
   async function revalidateServerSession() {
+    if (isLoggingOutProcess) return;
     const token = localStorage.getItem('delta_auth_token');
     const isAdminPage = window.location.pathname.includes('admin');
 
@@ -30,8 +32,11 @@
       const res = await fetch('/api/auth/me', {
         headers: { 'Authorization': `Bearer ${token}` }
       });
+      if (isLoggingOutProcess) return;
       const data = await res.json();
+      if (isLoggingOutProcess) return;
       if (res.ok && data && data.success && data.user) {
+        if (isLoggingOutProcess) return;
         currentUserRole = String(data.user.role || 'COORDINATOR').toLowerCase();
         currentUserName = data.user.name || currentUserName;
         localStorage.setItem('delta_user_role', currentUserRole);
@@ -265,6 +270,7 @@
   }
 
   async function logoutUser() {
+    isLoggingOutProcess = true;
     const token = localStorage.getItem('delta_auth_token');
     const role = currentUserRole;
     const name = currentUserName;
@@ -1472,7 +1478,7 @@
 
   async function fetchAndSyncAdminTelemetry() {
     try {
-      const res = await fetch('/api/admin/telemetry');
+      const res = await fetch('/api/admin/telemetry', { headers: getAuthHeaders() });
       if (!res.ok) return;
       const data = await res.json();
       if (!data || !data.success) return;

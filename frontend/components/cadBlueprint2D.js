@@ -177,6 +177,9 @@ class CadBlueprint2DEngine {
                 <!-- Layer 2: Rooms & Enclosed Spaces (Polygons) -->
                 <g id="cad-layer-rooms"></g>
 
+                <!-- Layer 2b: Structural Columns & Detected Objects -->
+                <g id="cad-layer-objects"></g>
+
                 <!-- Layer 3: Walls & Partitions (Lines & Rectangles) -->
                 <g id="cad-layer-walls"></g>
 
@@ -525,45 +528,46 @@ class CadBlueprint2DEngine {
    * Loads a CAD model object into the viewer and triggers rendering
    */
   loadCadModel(cadModel) {
+    if (!cadModel) return;
     this.cadModel = cadModel;
-    if (this.lastLoadedImageName) {
-      this.applyImageNameToModel(this.lastLoadedImageName);
-    } else if (this.hallName && this.hallName !== 'Turing Hall') {
-      this.applyImageNameToModel(this.hallName);
-    } else {
-      this.hallName = cadModel.hallName || this.hallName;
-    }
+    this.hallName = (cadModel.hallName && cadModel.hallName.trim()) ? cadModel.hallName.trim() : this.hallName;
+    if (cadModel.hallId) this.hallId = cadModel.hallId;
+
+    const isEstimate = Boolean(cadModel.measurementBasis?.isEstimate && !cadModel.measurementBasis?.calibrated);
 
     // Update Header labels
     const titleEl = this.container.querySelector('#cad-venue-title');
-    if (titleEl) titleEl.textContent = this.hallName;
+    if (titleEl) {
+      titleEl.textContent = isEstimate ? `${this.hallName} (~AI Estimate)` : this.hallName;
+    }
 
     const scaleBadge = this.container.querySelector('#cad-scale-badge');
     if (scaleBadge && cadModel.scale) {
-      scaleBadge.textContent = `${cadModel.scale.pixelsPerMeter} PX/M (${cadModel.scale.unit.toUpperCase()})`;
+      const tag = isEstimate ? 'EST.' : 'VERIFIED';
+      scaleBadge.textContent = `${cadModel.scale.pixelsPerMeter} PX/M (${tag})`;
     }
 
     const hudScale = this.container.querySelector('#hud-scale-val');
     if (hudScale && cadModel.scale) {
-      hudScale.textContent = `Scale: ${cadModel.scale.pixelsPerMeter} px/m`;
+      hudScale.textContent = isEstimate
+        ? `Scale: ~${cadModel.scale.pixelsPerMeter} px/m (Est.)`
+        : `Scale: ${cadModel.scale.pixelsPerMeter} px/m`;
     }
 
     const hudConf = this.container.querySelector('#hud-confidence-val');
     if (hudConf && cadModel.confidence) {
-      hudConf.textContent = `Confidence: ${(cadModel.confidence.score * 100).toFixed(0)}% (${cadModel.confidence.method})`;
+      const pct = Math.round((cadModel.confidence.score || 0.9) * 100);
+      const basisLabel = isEstimate ? 'AI Estimate • Uncalibrated' : (cadModel.confidence.method || 'Calibrated');
+      hudConf.textContent = `Confidence: ${pct}% (${basisLabel})`;
+      hudConf.style.color = isEstimate ? '#facc15' : '#10b981';
     }
 
-    // Default select main seating zone or update existing selection
-    if (!this.selectedEntity && cadModel.rooms && cadModel.rooms.length > 0) {
-      const defaultRoom = cadModel.rooms.find(r => r.id === 'zone_seating_west') || cadModel.rooms[0];
-      if (defaultRoom) {
-        this.selectEntity(defaultRoom, defaultRoom.zoneType || 'ROOM');
-      }
-    } else if (this.selectedEntity && cadModel.rooms) {
-      const match = cadModel.rooms.find(r => r.id === this.selectedEntity.id);
-      if (match) {
-        this.selectedEntity = match;
-        this.displayInspector(match, match.zoneType || 'ROOM');
+    // Select matching room or first dynamic room in the active model
+    if (cadModel.rooms && cadModel.rooms.length > 0) {
+      const match = this.selectedEntity ? cadModel.rooms.find(r => r.id === this.selectedEntity.id) : null;
+      const targetRoom = match || cadModel.rooms.find(r => r.zoneType === 'SEATING' || r.zoneType === 'WORKSTATIONS' || r.zoneType === 'CONFERENCE_TABLE') || cadModel.rooms[0];
+      if (targetRoom) {
+        this.selectEntity(targetRoom, targetRoom.zoneType || 'ROOM');
       }
     }
 
@@ -579,19 +583,48 @@ class CadBlueprint2DEngine {
   }
 
   /**
-   * Updates venue and room names based on an uploaded/selected floorplan or room image
-   * @param {string} imageName e.g. "venue_room_plan_blueprint.png" or "auditorium_ground_floor.jpg"
+   * Synchronizes the Target Venue title explicitly without using photo filenames
    */
-  updateNamesFromImageName(imageName) {
-    if (!imageName || typeof imageName !== 'string') return;
-    this.lastLoadedImageName = imageName;
-    this.applyImageNameToModel(imageName);
+  setTargetVenueName(venueName, hallId) {
+    if (!venueName || typeof venueName !== 'string') return;
+    const cleanTitle = venueName.trim();
+    if (!cleanTitle) return;
+
+    const prevTitle = this.hallName;
+    this.hallName = cleanTitle;
+    if (hallId) this.hallId = hallId;
+
+    if (this.cadModel) {
+      this.cadModel.hallName = cleanTitle;
+      if (hallId) this.cadModel.hallId = hallId;
+      if (Array.isArray(this.cadModel.rooms) && prevTitle && prevTitle !== cleanTitle) {
+        this.cadModel.rooms.forEach(r => {
+          if (r && typeof r.name === 'string' && r.name.startsWith(`${prevTitle} - `)) {
+            r.name = `${cleanTitle} - ${r.name.slice(prevTitle.length + 3)}`;
+          }
+        });
+      }
+    }
+
+    const isEstimate = Boolean(this.cadModel?.measurementBasis?.isEstimate && !this.cadModel?.measurementBasis?.calibrated);
+    const titleEl = this.container.querySelector('#cad-venue-title');
+    if (titleEl) titleEl.textContent = isEstimate ? `${cleanTitle} (~AI Estimate)` : cleanTitle;
 
     this.renderRooms();
-
     if (this.selectedEntity) {
       const match = this.cadModel?.rooms?.find(r => r.id === this.selectedEntity.id) || this.selectedEntity;
       this.displayInspector(match, match.zoneType || 'ROOM');
+    }
+  }
+
+  /**
+   * Preserves photo filename purely as metadata (never overwrites selected Target Venue)
+   */
+  updateNamesFromImageName(imageName) {
+    if (!imageName || typeof imageName !== 'string') return;
+    if (this.cadModel) {
+      if (!this.cadModel.source) this.cadModel.source = {};
+      this.cadModel.source.fileName = imageName;
     }
   }
 
@@ -602,6 +635,7 @@ class CadBlueprint2DEngine {
     if (!this.cadModel) return;
     this.renderOverlay();
     this.renderRooms();
+    this.renderObjects();
     this.renderWalls();
     this.renderDoors();
     this.renderRoutes();
@@ -675,82 +709,399 @@ class CadBlueprint2DEngine {
 
       g.appendChild(polygon);
 
-      // Clean, contained CAD room badge (prevents text collision and overflow)
-      if (room.bounds) {
-        const cx = room.bounds.x + room.bounds.width / 2;
-        const cy = room.bounds.y + room.bounds.height / 2;
+      // Render subtle dynamic furniture / seating vector cues inside each zone
+      if (room.bounds && room.furnitureHints) {
+        this.renderZoneFurnitureCues(g, room);
+      }
 
-        // Determine compact zone label that fits room width
-        let primaryLabel = 'ZONE';
-        let subLabel = '';
-        if (room.id === 'zone_seating_west' || room.name.includes('West')) {
-          primaryLabel = 'SECTOR WEST';
-          subLabel = 'ROWS A-J';
-        } else if (room.id === 'zone_seating_east' || room.name.includes('East')) {
-          primaryLabel = 'SECTOR EAST';
-          subLabel = 'ROWS A-J';
-        } else if (room.id === 'zone_keynote_stage' || room.name.includes('Stage')) {
-          primaryLabel = 'STAGE DECK';
-          subLabel = 'MAIN PODIUM';
-        } else if (room.id === 'zone_central_aisle' || room.name.includes('Corridor') || room.name.includes('Aisle')) {
-          primaryLabel = 'AISLE';
-          subLabel = 'EGRESS';
-        } else {
-          const parts = (room.name || room.id).split(' - ');
-          const raw = parts[parts.length - 1] || room.name;
-          primaryLabel = raw.substring(0, 14).toUpperCase();
-        }
+      // Clean, contained CAD room badge (prevents text collision and furniture overlap)
+      if (room.bounds) {
+        const isNarrowVertical = room.bounds.width < 55 && room.bounds.height > room.bounds.width * 1.8;
+        const hasFurniture = Boolean(room.furnitureHints && room.bounds.height > 75);
+
+        const parts = (room.name || room.id || 'ZONE').split(' - ');
+        const raw = room.shortLabel || parts[parts.length - 1] || 'ZONE';
+        const primaryLabel = raw.substring(0, 18).toUpperCase();
+        const isEst = Boolean(this.cadModel?.measurementBasis?.isEstimate && !this.cadModel?.measurementBasis?.calibrated);
+        const capPrefix = isEst ? '~' : '';
+        const metricsLine = room.capacity > 0
+          ? (room.subLabel ? `${room.subLabel} • ${capPrefix}${room.capacity}P` : `${capPrefix}${room.areaM2}m² • ${capPrefix}${room.capacity}P`)
+          : (room.subLabel || `${capPrefix}${room.areaM2}m²`);
 
         const roomBadgeG = document.createElementNS('http://www.w3.org/2000/svg', 'g');
         roomBadgeG.style.pointerEvents = 'none';
 
-        // Constrain badge width to room bounds minus padding
-        const maxBadgeW = Math.max(30, room.bounds.width - 12);
-        const badgeW = Math.min(108, maxBadgeW);
-        const badgeH = subLabel ? 34 : 26;
+        if (isNarrowVertical) {
+          const cx = room.bounds.x + room.bounds.width / 2;
+          const cy = room.bounds.y + room.bounds.height / 2;
+          const vText = document.createElementNS('http://www.w3.org/2000/svg', 'text');
+          vText.setAttribute('x', cx);
+          vText.setAttribute('y', cy);
+          vText.setAttribute('text-anchor', 'middle');
+          vText.setAttribute('dominant-baseline', 'middle');
+          vText.setAttribute('fill', room.color || '#f59e0b');
+          vText.setAttribute('font-size', '8px');
+          vText.setAttribute('font-weight', '800');
+          vText.setAttribute('letter-spacing', '1.4px');
+          vText.setAttribute('font-family', 'var(--font-mono, monospace)');
+          vText.setAttribute('transform', `rotate(-90, ${cx}, ${cy})`);
+          vText.textContent = primaryLabel;
+          roomBadgeG.appendChild(vText);
+        } else {
+          const cx = room.bounds.x + room.bounds.width / 2;
+          const cy = hasFurniture ? (room.bounds.y + 16) : (room.bounds.y + room.bounds.height / 2);
 
-        // Protective translucent badge card
-        const badgeRect = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
-        badgeRect.setAttribute('x', cx - badgeW / 2);
-        badgeRect.setAttribute('y', cy - badgeH / 2);
-        badgeRect.setAttribute('width', badgeW);
-        badgeRect.setAttribute('height', badgeH);
-        badgeRect.setAttribute('rx', '4');
-        badgeRect.setAttribute('ry', '4');
-        badgeRect.setAttribute('fill', '#090d16');
-        badgeRect.setAttribute('fill-opacity', '0.88');
-        badgeRect.setAttribute('stroke', room.color || '#38bdf8');
-        badgeRect.setAttribute('stroke-width', '1');
-        badgeRect.setAttribute('stroke-opacity', '0.7');
-        roomBadgeG.appendChild(badgeRect);
+          const isCompactLane = room.bounds.width < 95;
+          const maxBadgeW = Math.max(36, room.bounds.width - 6);
+          const badgeW = Math.min(148, maxBadgeW);
+          const badgeH = room.bounds.height < 40 ? 21 : 25;
 
-        // Primary Zone Title Text
-        const text = document.createElementNS('http://www.w3.org/2000/svg', 'text');
-        text.setAttribute('x', cx);
-        text.setAttribute('y', subLabel ? cy - 3 : cy + 3);
-        text.setAttribute('text-anchor', 'middle');
-        text.setAttribute('fill', '#f8fafc');
-        text.setAttribute('font-size', '9.5px');
-        text.setAttribute('font-weight', '800');
-        text.setAttribute('letter-spacing', '0.4px');
-        text.setAttribute('font-family', 'var(--font-mono, monospace)');
-        text.textContent = primaryLabel;
-        roomBadgeG.appendChild(text);
+          const badgeRect = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
+          badgeRect.setAttribute('x', cx - badgeW / 2);
+          badgeRect.setAttribute('y', cy - badgeH / 2);
+          badgeRect.setAttribute('width', badgeW);
+          badgeRect.setAttribute('height', badgeH);
+          badgeRect.setAttribute('rx', '4');
+          badgeRect.setAttribute('ry', '4');
+          badgeRect.setAttribute('fill', '#090d16');
+          badgeRect.setAttribute('fill-opacity', '0.92');
+          badgeRect.setAttribute('stroke', room.color || '#38bdf8');
+          badgeRect.setAttribute('stroke-width', '1');
+          badgeRect.setAttribute('stroke-opacity', '0.75');
+          roomBadgeG.appendChild(badgeRect);
 
-        // Sublabel or Metrics Line
-        const subText = document.createElementNS('http://www.w3.org/2000/svg', 'text');
-        subText.setAttribute('x', cx);
-        subText.setAttribute('y', cy + 9);
-        subText.setAttribute('text-anchor', 'middle');
-        subText.setAttribute('fill', '#94a3b8');
-        subText.setAttribute('font-size', '8px');
-        subText.setAttribute('font-weight', '700');
-        subText.setAttribute('font-family', 'var(--font-mono, monospace)');
-        subText.textContent = `${room.areaM2}m² • ${room.capacity}P`;
-        roomBadgeG.appendChild(subText);
+          const text = document.createElementNS('http://www.w3.org/2000/svg', 'text');
+          text.setAttribute('x', cx);
+          text.setAttribute('y', badgeH <= 22 ? cy + 3 : cy - 1.5);
+          text.setAttribute('text-anchor', 'middle');
+          text.setAttribute('fill', '#f8fafc');
+          text.setAttribute('font-size', isCompactLane ? '6.9px' : '8.2px');
+          text.setAttribute('font-weight', '800');
+          text.setAttribute('letter-spacing', isCompactLane ? '0.1px' : '0.3px');
+          text.setAttribute('font-family', 'var(--font-mono, monospace)');
+          text.textContent = isCompactLane ? primaryLabel.substring(0, 10) : primaryLabel;
+          roomBadgeG.appendChild(text);
+
+          if (badgeH > 22) {
+            const subText = document.createElementNS('http://www.w3.org/2000/svg', 'text');
+            subText.setAttribute('x', cx);
+            subText.setAttribute('y', cy + 8.0);
+            subText.setAttribute('text-anchor', 'middle');
+            subText.setAttribute('fill', '#94a3b8');
+            subText.setAttribute('font-size', isCompactLane ? '6.2px' : '7.2px');
+            subText.setAttribute('font-weight', '700');
+            subText.setAttribute('font-family', 'var(--font-mono, monospace)');
+            subText.textContent = metricsLine.substring(0, isCompactLane ? 13 : 24);
+            roomBadgeG.appendChild(subText);
+          }
+        }
 
         g.appendChild(roomBadgeG);
       }
+    });
+  }
+
+  /**
+   * Renders true architectural 2D CAD furniture & chair icons inside dynamic zones
+   */
+  renderZoneFurnitureCues(g, room) {
+    const b = room.bounds;
+    const hints = room.furnitureHints;
+    if (!b || !hints) return;
+
+    const svgNS = 'http://www.w3.org/2000/svg';
+    const hintG = document.createElementNS(svgNS, 'g');
+    hintG.style.pointerEvents = 'none';
+    hintG.setAttribute('opacity', '0.9');
+
+    const topReserve = b.height > 75 ? 34 : 8;
+    const innerX = b.x + 8;
+    const innerY = b.y + topReserve;
+    const innerW = Math.max(20, b.width - 16);
+    const innerH = Math.max(20, b.height - topReserve - 8);
+
+    const drawChairCircle = (cx, cy, r = 2.6, fill = '#34d399') => {
+      const c = document.createElementNS(svgNS, 'circle');
+      c.setAttribute('cx', cx.toFixed(1));
+      c.setAttribute('cy', cy.toFixed(1));
+      c.setAttribute('r', r.toFixed(1));
+      c.setAttribute('fill', fill);
+      c.setAttribute('stroke', '#0f172a');
+      c.setAttribute('stroke-width', '0.8');
+      hintG.appendChild(c);
+    };
+
+    if (hints.kind === 'ROUND_TABLES') {
+      const count = Math.max(1, parseInt(hints.count || 6, 10));
+      const seatsPerTable = Math.max(4, Math.min(12, parseInt(hints.seatsPerTable || 8, 10)));
+      let cols = Math.max(1, parseInt(hints.cols || Math.ceil(Math.sqrt(count * (innerW / Math.max(1, innerH)))), 10));
+      let rows = Math.max(1, Math.ceil(count / cols));
+      while (rows * Math.max(1, cols - 1) >= count && cols > 1 && (innerW / cols) < 34) {
+        cols--;
+        rows = Math.ceil(count / cols);
+      }
+
+      const cellW = innerW / cols;
+      const cellH = innerH / rows;
+      const maxRadius = Math.max(6, Math.min(cellW, cellH) * 0.28);
+      const tableR = Math.min(20, maxRadius);
+      const chairDist = tableR + Math.max(3.5, tableR * 0.34);
+      const chairR = Math.max(1.8, Math.min(3.4, tableR * 0.22));
+
+      let drawn = 0;
+      for (let r = 0; r < rows && drawn < count; r++) {
+        for (let c = 0; c < cols && drawn < count; c++) {
+          const cx = innerX + cellW * (c + 0.5);
+          const cy = innerY + cellH * (r + 0.5);
+
+          // Banquet Round Table Circle
+          const tbl = document.createElementNS(svgNS, 'circle');
+          tbl.setAttribute('cx', cx.toFixed(1));
+          tbl.setAttribute('cy', cy.toFixed(1));
+          tbl.setAttribute('r', tableR.toFixed(1));
+          tbl.setAttribute('fill', 'rgba(248, 250, 252, 0.14)');
+          tbl.setAttribute('stroke', '#e2e8f0');
+          tbl.setAttribute('stroke-width', '1.4');
+          hintG.appendChild(tbl);
+
+          // Radial Chairs Around Round Table
+          for (let s = 0; s < seatsPerTable; s++) {
+            const ang = (s * 2 * Math.PI) / seatsPerTable - Math.PI / 2;
+            drawChairCircle(cx + Math.cos(ang) * chairDist, cy + Math.sin(ang) * chairDist, chairR, '#fb7185');
+          }
+          drawn++;
+        }
+      }
+    } else if (hints.kind === 'SEATING_ROWS' || hints.kind === 'CLASSROOM_ROWS') {
+      const rowCount = Math.min(24, Math.max(2, parseInt(hints.rows || 6, 10)));
+      const perRow = Math.min(24, Math.max(2, parseInt(hints.seatsPerRow || 6, 10)));
+      const isClassroom = hints.kind === 'CLASSROOM_ROWS';
+      const stepY = innerH / rowCount;
+      const stepX = innerW / perRow;
+      const seatW = Math.max(3, Math.min(11, stepX * 0.65));
+      const seatH = Math.max(3, Math.min(8, stepY * 0.45));
+
+      for (let r = 0; r < rowCount; r++) {
+        const rowTop = innerY + r * stepY + stepY * 0.25;
+        if (isClassroom) {
+          const desk = document.createElementNS(svgNS, 'rect');
+          desk.setAttribute('x', innerX.toFixed(1));
+          desk.setAttribute('y', (rowTop - 3).toFixed(1));
+          desk.setAttribute('width', innerW.toFixed(1));
+          desk.setAttribute('height', Math.max(3, stepY * 0.28).toFixed(1));
+          desk.setAttribute('rx', '1.5');
+          desk.setAttribute('fill', 'rgba(56, 189, 248, 0.2)');
+          desk.setAttribute('stroke', '#38bdf8');
+          desk.setAttribute('stroke-width', '1');
+          hintG.appendChild(desk);
+        }
+        for (let s = 0; s < perRow; s++) {
+          const sx = innerX + s * stepX + (stepX - seatW) / 2;
+          const sy = isClassroom ? (rowTop + stepY * 0.35) : rowTop;
+          const seat = document.createElementNS(svgNS, 'rect');
+          seat.setAttribute('x', sx.toFixed(1));
+          seat.setAttribute('y', sy.toFixed(1));
+          seat.setAttribute('width', seatW.toFixed(1));
+          seat.setAttribute('height', seatH.toFixed(1));
+          seat.setAttribute('rx', '1.5');
+          seat.setAttribute('fill', 'rgba(52, 211, 153, 0.35)');
+          seat.setAttribute('stroke', room.color || '#34d399');
+          seat.setAttribute('stroke-width', '0.9');
+          hintG.appendChild(seat);
+        }
+      }
+    } else if (hints.kind === 'DESK_ROW') {
+      const count = Math.min(10, Math.max(3, hints.count || 5));
+      const stepY = innerH / count;
+      for (let i = 0; i < count; i++) {
+        const dy = innerY + i * stepY + 2;
+        const dh = Math.max(6, stepY - 5);
+        const desk = document.createElementNS(svgNS, 'rect');
+        desk.setAttribute('x', innerX);
+        desk.setAttribute('y', dy);
+        desk.setAttribute('width', Math.max(14, innerW * 0.65));
+        desk.setAttribute('height', dh);
+        desk.setAttribute('rx', '2');
+        desk.setAttribute('fill', 'rgba(14, 165, 233, 0.18)');
+        desk.setAttribute('stroke', '#38bdf8');
+        desk.setAttribute('stroke-width', '1.2');
+        hintG.appendChild(desk);
+        drawChairCircle(innerX + innerW * 0.82, dy + dh / 2, Math.min(3.5, dh * 0.35), '#38bdf8');
+      }
+    } else if (hints.kind === 'DESK_GRID') {
+      const rows = Math.min(6, Math.max(2, hints.rows || 3));
+      const cols = Math.min(10, Math.max(3, hints.cols || 5));
+      const stepY = innerH / rows;
+      const stepX = innerW / cols;
+      for (let r = 0; r < rows; r++) {
+        const dy = innerY + r * stepY + 2;
+        const desk = document.createElementNS(svgNS, 'rect');
+        desk.setAttribute('x', innerX);
+        desk.setAttribute('y', dy);
+        desk.setAttribute('width', innerW);
+        desk.setAttribute('height', Math.max(6, stepY * 0.42));
+        desk.setAttribute('rx', '2');
+        desk.setAttribute('fill', 'rgba(14, 165, 233, 0.18)');
+        desk.setAttribute('stroke', '#38bdf8');
+        desk.setAttribute('stroke-width', '1.2');
+        hintG.appendChild(desk);
+        for (let c = 0; c < cols; c++) {
+          drawChairCircle(innerX + (c + 0.5) * stepX, dy + stepY * 0.62, 2.8, '#38bdf8');
+        }
+      }
+    } else if (hints.kind === 'CONFERENCE_TABLE') {
+      const seats = Math.max(4, Math.min(36, parseInt(hints.seats || 16, 10)));
+      const shape = String(hints.shape || 'RECTANGULAR').toUpperCase();
+      const tx = innerX + innerW * 0.16;
+      const ty = innerY + innerH * 0.16;
+      const tw = Math.max(30, innerW * 0.68);
+      const th = Math.max(30, innerH * 0.68);
+
+      if (shape === 'U_SHAPE') {
+        const armW = Math.max(12, tw * 0.24);
+        const topH = Math.max(12, th * 0.24);
+        const path = document.createElementNS(svgNS, 'path');
+        const d = `M ${tx} ${ty} H ${tx + tw} V ${ty + th} H ${tx + tw - armW} V ${ty + topH} H ${tx + armW} V ${ty + th} H ${tx} Z`;
+        path.setAttribute('d', d);
+        path.setAttribute('fill', 'rgba(52, 211, 153, 0.16)');
+        path.setAttribute('stroke', '#34d399');
+        path.setAttribute('stroke-width', '2');
+        hintG.appendChild(path);
+        const topSeats = Math.max(2, Math.round(seats * 0.34));
+        const sideSeats = Math.max(2, Math.round((seats - topSeats) / 2));
+        for (let i = 0; i < topSeats; i++) {
+          drawChairCircle(tx + ((i + 0.5) * tw) / topSeats, ty - 7, 3.0, '#34d399');
+        }
+        for (let i = 0; i < sideSeats; i++) {
+          const py = ty + topH + ((i + 0.5) * (th - topH)) / sideSeats;
+          drawChairCircle(tx - 7, py, 3.0, '#34d399');
+          drawChairCircle(tx + tw + 7, py, 3.0, '#34d399');
+        }
+      } else {
+        const tbl = document.createElementNS(svgNS, 'rect');
+        tbl.setAttribute('x', tx);
+        tbl.setAttribute('y', ty);
+        tbl.setAttribute('width', tw);
+        tbl.setAttribute('height', th);
+        tbl.setAttribute('rx', shape === 'OVAL' ? Math.min(tw, th) * 0.45 : 6);
+        tbl.setAttribute('fill', 'rgba(52, 211, 153, 0.16)');
+        tbl.setAttribute('stroke', '#34d399');
+        tbl.setAttribute('stroke-width', '2');
+        hintG.appendChild(tbl);
+
+        if (shape === 'HOLLOW_SQUARE' && tw > 50 && th > 50) {
+          const cutout = document.createElementNS(svgNS, 'rect');
+          cutout.setAttribute('x', tx + tw * 0.25);
+          cutout.setAttribute('y', ty + th * 0.25);
+          cutout.setAttribute('width', tw * 0.50);
+          cutout.setAttribute('height', th * 0.50);
+          cutout.setAttribute('rx', '3');
+          cutout.setAttribute('fill', '#090d16');
+          cutout.setAttribute('stroke', '#34d399');
+          cutout.setAttribute('stroke-width', '1.2');
+          hintG.appendChild(cutout);
+        }
+
+        // Place executive chairs evenly around perimeter of table
+        const sideVert = Math.max(1, Math.round(seats * (th / (2 * (tw + th)))));
+        const sideHoriz = Math.max(1, Math.round((seats - 2 * sideVert) / 2));
+        for (let i = 0; i < sideHoriz; i++) {
+          const px = tx + ((i + 0.5) * tw) / sideHoriz;
+          drawChairCircle(px, ty - 7, 3.2, '#34d399');
+          drawChairCircle(px, ty + th + 7, 3.2, '#34d399');
+        }
+        for (let i = 0; i < sideVert; i++) {
+          const py = ty + ((i + 0.5) * th) / sideVert;
+          drawChairCircle(tx - 7, py, 3.2, '#34d399');
+          drawChairCircle(tx + tw + 7, py, 3.2, '#34d399');
+        }
+      }
+    } else if (hints.kind === 'LOUNGE_CLUSTERS') {
+      const clusters = Math.max(2, Math.min(8, parseInt(hints.count || 4, 10)));
+      const cols = Math.max(2, Math.ceil(Math.sqrt(clusters)));
+      const rows = Math.max(1, Math.ceil(clusters / cols));
+      const cw = innerW / cols;
+      const ch = innerH / rows;
+      for (let i = 0; i < clusters; i++) {
+        const r = Math.floor(i / cols);
+        const c = i % cols;
+        const cx = innerX + (c + 0.5) * cw;
+        const cy = innerY + (r + 0.5) * ch;
+        const table = document.createElementNS(svgNS, 'rect');
+        table.setAttribute('x', (cx - 10).toFixed(1));
+        table.setAttribute('y', (cy - 6).toFixed(1));
+        table.setAttribute('width', '20');
+        table.setAttribute('height', '12');
+        table.setAttribute('rx', '3');
+        table.setAttribute('fill', 'rgba(250, 204, 21, 0.2)');
+        table.setAttribute('stroke', '#facc15');
+        table.setAttribute('stroke-width', '1.1');
+        hintG.appendChild(table);
+        drawChairCircle(cx - 16, cy, 3.2, '#a78bfa');
+        drawChairCircle(cx + 16, cy, 3.2, '#a78bfa');
+        drawChairCircle(cx, cy - 12, 3.2, '#a78bfa');
+        drawChairCircle(cx, cy + 12, 3.2, '#a78bfa');
+      }
+    }
+
+    g.appendChild(hintG);
+  }
+
+  /**
+   * Layer 2b: Structural Columns & Physical Venue Objects
+   */
+  renderObjects() {
+    const g = this.container.querySelector('#cad-layer-objects');
+    if (!g) return;
+    g.innerHTML = '';
+
+    const objs = this.cadModel?.objects || [];
+    const svgNS = 'http://www.w3.org/2000/svg';
+    objs.forEach(obj => {
+      const objG = document.createElementNS(svgNS, 'g');
+      objG.style.cursor = 'pointer';
+      const typeUpper = String(obj.type || '').toUpperCase();
+
+      if (typeUpper === 'COLUMN') {
+        const pillar = document.createElementNS(svgNS, 'rect');
+        pillar.setAttribute('x', obj.x);
+        pillar.setAttribute('y', obj.y);
+        pillar.setAttribute('width', obj.width || 14);
+        pillar.setAttribute('height', obj.height || 14);
+        pillar.setAttribute('rx', '2');
+        pillar.setAttribute('fill', '#475569');
+        pillar.setAttribute('stroke', '#f8fafc');
+        pillar.setAttribute('stroke-width', '1.8');
+        objG.appendChild(pillar);
+      } else {
+        const box = document.createElementNS(svgNS, 'rect');
+        box.setAttribute('x', obj.x);
+        box.setAttribute('y', obj.y);
+        box.setAttribute('width', obj.width || 18);
+        box.setAttribute('height', obj.height || 12);
+        box.setAttribute('rx', '2');
+        const fill = typeUpper === 'SCREEN' ? '#38bdf8' : (typeUpper === 'AC_UNIT' || typeUpper === 'COOLER' ? '#0ea5e9' : '#94a3b8');
+        box.setAttribute('fill', fill);
+        box.setAttribute('fill-opacity', '0.35');
+        box.setAttribute('stroke', fill);
+        box.setAttribute('stroke-width', '1.3');
+        objG.appendChild(box);
+      }
+
+      objG.addEventListener('click', (e) => {
+        e.stopPropagation();
+        this.selectEntity({
+          id: obj.id,
+          name: obj.label || typeUpper,
+          areaM2: obj.width && obj.height && this.cadModel?.scale?.pixelsPerMeter
+            ? +((obj.width / this.cadModel.scale.pixelsPerMeter) * (obj.height / this.cadModel.scale.pixelsPerMeter)).toFixed(2)
+            : null,
+          capacity: 0,
+          currentOccupancy: 0,
+          features: [obj.obstruction ? 'Structural Sightline/Flow Obstruction' : `Architectural Fixture (${typeUpper})`]
+        }, typeUpper);
+      });
+      g.appendChild(objG);
     });
   }
 
@@ -774,6 +1125,10 @@ class CadBlueprint2DEngine {
         line.setAttribute('stroke', '#f8fafc');
         line.setAttribute('stroke-width', wall.thickness || 4);
         line.setAttribute('stroke-linecap', 'square');
+      } else if (wall.type === 'WINDOW') {
+        line.setAttribute('stroke', '#38bdf8');
+        line.setAttribute('stroke-width', wall.thickness || 3);
+        line.setAttribute('stroke-dasharray', '10,4');
       } else if (wall.type === 'PARTITION') {
         line.setAttribute('stroke', '#60a5fa');
         line.setAttribute('stroke-width', wall.thickness || 2.5);
@@ -788,7 +1143,7 @@ class CadBlueprint2DEngine {
   }
 
   /**
-   * Layer 4: Doors, Gates, and Portals
+   * Layer 4: Doors, Gates, and Portals (supports NORTH, SOUTH, EAST, WEST walls)
    */
   renderDoors() {
     const g = this.container.querySelector('#cad-layer-doors');
@@ -800,34 +1155,60 @@ class CadBlueprint2DEngine {
       const doorG = document.createElementNS('http://www.w3.org/2000/svg', 'g');
       doorG.style.cursor = 'pointer';
 
-      // Door Threshold Opening Line
+      const len = door.widthPx || 25;
+      const wall = String(door.wall || 'NORTH_WALL').toUpperCase();
+      const isVertical = door.orientation === 'VERTICAL' || wall === 'EAST_WALL' || wall === 'WEST_WALL';
+      const color = door.type === 'ENTRY' ? '#22c55e' : (door.type === 'BIDIRECTIONAL' ? '#38bdf8' : '#f97316');
+      const labelColor = door.type === 'ENTRY' ? '#4ade80' : (door.type === 'BIDIRECTIONAL' ? '#7dd3fc' : '#fb923c');
+
       const rect = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
-      rect.setAttribute('x', door.x);
-      rect.setAttribute('y', door.y - 2);
-      rect.setAttribute('width', door.widthPx || 25);
-      rect.setAttribute('height', 5);
-      rect.setAttribute('fill', door.type === 'ENTRY' ? '#22c55e' : '#f97316');
+      if (isVertical) {
+        rect.setAttribute('x', door.x - 2);
+        rect.setAttribute('y', door.y);
+        rect.setAttribute('width', 5);
+        rect.setAttribute('height', len);
+      } else {
+        rect.setAttribute('x', door.x);
+        rect.setAttribute('y', door.y - 2);
+        rect.setAttribute('width', len);
+        rect.setAttribute('height', 5);
+      }
+      rect.setAttribute('fill', color);
       rect.setAttribute('stroke', '#000');
       rect.setAttribute('stroke-width', '1.5');
       doorG.appendChild(rect);
 
       // Swing Arc Path
       const arcPath = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-      const r = door.widthPx || 25;
-      const d = `M ${door.x} ${door.y} A ${r} ${r} 0 0 1 ${door.x + r} ${door.y - r}`;
+      let d;
+      if (wall === 'EAST_WALL') {
+        d = `M ${door.x} ${door.y} A ${len} ${len} 0 0 0 ${door.x - len} ${door.y + len}`;
+      } else if (wall === 'WEST_WALL') {
+        d = `M ${door.x} ${door.y} A ${len} ${len} 0 0 1 ${door.x + len} ${door.y + len}`;
+      } else if (wall === 'SOUTH_WALL') {
+        d = `M ${door.x} ${door.y} A ${len} ${len} 0 0 1 ${door.x + len} ${door.y - len}`;
+      } else {
+        d = `M ${door.x} ${door.y} A ${len} ${len} 0 0 0 ${door.x + len} ${door.y + len}`;
+      }
       arcPath.setAttribute('d', d);
       arcPath.setAttribute('fill', 'none');
-      arcPath.setAttribute('stroke', door.type === 'ENTRY' ? '#22c55e' : '#f97316');
+      arcPath.setAttribute('stroke', color);
       arcPath.setAttribute('stroke-width', '1.2');
       arcPath.setAttribute('stroke-dasharray', '3,2');
       doorG.appendChild(arcPath);
 
       // Gate Label
       const txt = document.createElementNS('http://www.w3.org/2000/svg', 'text');
-      txt.setAttribute('x', door.x + (door.widthPx || 25) / 2);
-      txt.setAttribute('y', door.y + (door.wall === 'NORTH_WALL' ? -10 : 18));
-      txt.setAttribute('text-anchor', 'middle');
-      txt.setAttribute('fill', door.type === 'ENTRY' ? '#4ade80' : '#fb923c');
+      if (isVertical) {
+        txt.setAttribute('x', wall === 'EAST_WALL' ? door.x + 8 : door.x - 8);
+        txt.setAttribute('y', door.y + len / 2 + 3);
+        txt.setAttribute('text-anchor', wall === 'EAST_WALL' ? 'start' : 'end');
+      } else {
+        txt.setAttribute('x', door.x + len / 2);
+        txt.setAttribute('y', door.y + (wall === 'NORTH_WALL' ? -10 : 18));
+        txt.setAttribute('text-anchor', 'middle');
+      }
+      txt.setAttribute('fill', labelColor);
       txt.setAttribute('font-size', '9px');
       txt.setAttribute('font-weight', '800');
       txt.textContent = door.name;
@@ -836,8 +1217,8 @@ class CadBlueprint2DEngine {
       // Laser Tripwire Pulse if enabled
       if (door.sensorTripwire) {
         const pulse = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
-        pulse.setAttribute('cx', door.x + (door.widthPx || 25) / 2);
-        pulse.setAttribute('cy', door.y);
+        pulse.setAttribute('cx', isVertical ? door.x : door.x + len / 2);
+        pulse.setAttribute('cy', isVertical ? door.y + len / 2 : door.y);
         pulse.setAttribute('r', '4');
         pulse.setAttribute('fill', '#ef4444');
         pulse.setAttribute('stroke', '#fee2e2');
@@ -878,38 +1259,41 @@ class CadBlueprint2DEngine {
   }
 
   /**
-   * Layer 6: Live Operational Telemetry & Heatmap Dots
+   * Layer 6: Live Operational Telemetry & Honest Crowd Heatmap Dots
    */
   renderTelemetry() {
     const g = this.container.querySelector('#cad-layer-telemetry');
     if (!g) return;
     g.innerHTML = '';
 
-    const currentOcc = window.cctvNetOccupancy || this.cadModel?.capacityMetrics?.currentOccupancy || 42;
-    const b = this.cadModel?.exteriorBounds;
-    if (!b) return;
+    const rawOcc = this.liveOccupancy !== undefined
+      ? this.liveOccupancy
+      : (window.cctvNetOccupancy !== undefined ? window.cctvNetOccupancy : (this.cadModel?.capacityMetrics?.currentOccupancy || 0));
+    const currentOcc = Math.max(0, Number(rawOcc) || 0);
+    if (currentOcc <= 0) return;
 
-    // Seed representative attendee crowd dots inside seating sectors
-    const seedPoints = [
-      { x: b.x + Math.round(b.width * 0.20), y: b.y + Math.round(b.height * 0.40) },
-      { x: b.x + Math.round(b.width * 0.25), y: b.y + Math.round(b.height * 0.60) },
-      { x: b.x + Math.round(b.width * 0.30), y: b.y + Math.round(b.height * 0.75) },
-      { x: b.x + Math.round(b.width * 0.70), y: b.y + Math.round(b.height * 0.45) },
-      { x: b.x + Math.round(b.width * 0.75), y: b.y + Math.round(b.height * 0.65) },
-      { x: b.x + Math.round(b.width * 0.80), y: b.y + Math.round(b.height * 0.80) }
-    ];
+    const seatingZones = (this.cadModel?.rooms || []).filter(r => r.bounds && (r.capacity || 0) > 0);
+    if (seatingZones.length === 0) return;
 
-    seedPoints.forEach((pt, idx) => {
+    const dotCount = Math.min(36, Math.max(1, Math.round(currentOcc / 3)));
+    for (let i = 0; i < dotCount; i++) {
+      const zone = seatingZones[i % seatingZones.length];
+      const b = zone.bounds;
+      const hashA = ((i * 73 + 19) % 100) / 100;
+      const hashB = ((i * 41 + 37) % 100) / 100;
+      const cx = b.x + 12 + hashA * Math.max(8, b.width - 24);
+      const cy = b.y + 18 + hashB * Math.max(8, b.height - 30);
+
       const circle = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
-      circle.setAttribute('cx', pt.x);
-      circle.setAttribute('cy', pt.y);
-      circle.setAttribute('r', '8');
+      circle.setAttribute('cx', cx.toFixed(1));
+      circle.setAttribute('cy', cy.toFixed(1));
+      circle.setAttribute('r', '5.5');
       circle.setAttribute('fill', '#38bdf8');
-      circle.setAttribute('fill-opacity', '0.6');
+      circle.setAttribute('fill-opacity', '0.65');
       circle.setAttribute('stroke', '#0284c7');
-      circle.setAttribute('stroke-width', '1.5');
+      circle.setAttribute('stroke-width', '1.2');
       g.appendChild(circle);
-    });
+    }
   }
 
   /**
@@ -964,6 +1348,10 @@ class CadBlueprint2DEngine {
     lineW.setAttribute('marker-end', 'url(#arrow-dimension)');
     g.appendChild(lineW);
 
+    const isEst = Boolean(this.cadModel?.measurementBasis?.isEstimate && !this.cadModel?.measurementBasis?.calibrated);
+    const estPrefix = isEst ? '~' : '';
+    const estSuffix = isEst ? ' (EST.)' : '';
+
     const txtW = document.createElementNS('http://www.w3.org/2000/svg', 'text');
     txtW.setAttribute('x', b.x + b.width / 2);
     txtW.setAttribute('y', dimY + 13);
@@ -972,7 +1360,7 @@ class CadBlueprint2DEngine {
     txtW.setAttribute('font-size', '9.5px');
     txtW.setAttribute('font-weight', '800');
     txtW.setAttribute('font-family', 'var(--font-mono, monospace)');
-    txtW.textContent = `WIDTH: ${this.cadModel.dimensions.widthM.toFixed(1)}m`;
+    txtW.textContent = `WIDTH: ${estPrefix}${this.cadModel.dimensions.widthM.toFixed(1)}m${estSuffix}`;
     g.appendChild(txtW);
 
     // Length Callout (Right)
@@ -1010,7 +1398,7 @@ class CadBlueprint2DEngine {
     txtL.setAttribute('font-weight', '800');
     txtL.setAttribute('font-family', 'var(--font-mono, monospace)');
     txtL.setAttribute('transform', `rotate(90, ${dimX + 13}, ${b.y + b.height / 2})`);
-    txtL.textContent = `LENGTH: ${this.cadModel.dimensions.lengthM.toFixed(1)}m`;
+    txtL.textContent = `LENGTH: ${estPrefix}${this.cadModel.dimensions.lengthM.toFixed(1)}m${estSuffix}`;
     g.appendChild(txtL);
   }
 
@@ -1046,9 +1434,13 @@ class CadBlueprint2DEngine {
     const elOccBadge = this.container.querySelector('#inspect-val-occupancy-badge');
     const elFeatures = this.container.querySelector('#inspect-val-features');
 
+    const isEst = Boolean(this.cadModel?.measurementBasis?.isEstimate && !this.cadModel?.measurementBasis?.calibrated);
+    const prefix = isEst ? '~' : '';
+    const suffix = isEst ? ' (Est.)' : '';
+
     if (elName) elName.textContent = entity.name || entity.id;
-    if (elArea) elArea.textContent = entity.areaM2 ? `${entity.areaM2} m²` : (entity.clearWidthM ? `${entity.clearWidthM}m width` : 'N/A');
-    if (elCap) elCap.textContent = entity.capacity ? `${entity.capacity} Pax` : (entity.flowRateMax ? `${entity.flowRateMax} pax/min` : 'N/A');
+    if (elArea) elArea.textContent = entity.areaM2 ? `${prefix}${entity.areaM2} m²${suffix}` : (entity.clearWidthM ? `${prefix}${entity.clearWidthM}m width` : 'N/A');
+    if (elCap) elCap.textContent = entity.capacity ? `${prefix}${entity.capacity} Pax` : (entity.flowRateMax ? `${entity.flowRateMax} pax/min` : 'N/A');
 
     const curOcc = entity.currentOccupancy || 0;
     const maxCap = entity.capacity || 250;
@@ -1193,6 +1585,9 @@ class CadBlueprint2DEngine {
       const data = await res.json();
       if (data.success && data.cadModel) {
         this.loadCadModel(data.cadModel);
+        if (typeof window.handleCadModelCalibrated === 'function') {
+          window.handleCadModelCalibrated(data.cadModel);
+        }
         if (typeof createToast === 'function') {
           createToast(`📏 Scale calibrated: ${data.cadModel.scale.pixelsPerMeter} px/m (${data.cadModel.dimensions.areaM2} m² total area).`, 'success');
         }
@@ -1319,7 +1714,7 @@ class CadBlueprint2DEngine {
       floor: 1,
       scale: { calibrated: true, pixelsPerMeter: 15.0, unit: 'meters' },
       dimensions: { widthM: 20.0, lengthM: 30.0, heightM: 5.5, areaM2: 600 },
-      capacityMetrics: { safeEgressCap: 333, effectiveCapacity: 333, currentOccupancy: 42 },
+      capacityMetrics: { safeEgressCap: 333, effectiveCapacity: 333, currentOccupancy: 0 },
       exteriorBounds: { x: 130, y: 70, width: 300, height: 450, thickness: 4 },
       walls: [
         { id: 'w1', type: 'EXTERIOR', x1: 130, y1: 70, x2: 430, y2: 70, thickness: 4 },
@@ -1335,10 +1730,10 @@ class CadBlueprint2DEngine {
           polygon: [[175, 88], [385, 88], [385, 151], [175, 151]],
           bounds: { x: 175, y: 88, width: 210, height: 63 },
           areaM2: 63.0,
-          capacity: 30,
-          currentOccupancy: 4,
+          capacity: 0,
+          currentOccupancy: 0,
           color: '#3b82f6',
-          features: ['12m x 4m LED Video Wall', 'Speaker AV Lectern']
+          features: ['Stage Deck Area', 'Speaker AV Lectern']
         },
         {
           id: 'zone_seating_west',
@@ -1347,10 +1742,10 @@ class CadBlueprint2DEngine {
           polygon: [[145, 169], [262, 169], [262, 475], [145, 475]],
           bounds: { x: 145, y: 169, width: 117, height: 306 },
           areaM2: 187.0,
-          capacity: 160,
-          currentOccupancy: 22,
+          capacity: 166,
+          currentOccupancy: 0,
           color: '#10b981',
-          features: ['10 Seating Rows', '160 Fire-Retardant Seats']
+          features: ['10 Seating Rows', 'Fire-Retardant Seats']
         },
         {
           id: 'zone_central_aisle',
@@ -1359,8 +1754,8 @@ class CadBlueprint2DEngine {
           polygon: [[268, 169], [292, 169], [292, 475], [268, 475]],
           bounds: { x: 268, y: 169, width: 24, height: 306 },
           areaM2: 40.0,
-          capacity: 50,
-          currentOccupancy: 3,
+          capacity: 0,
+          currentOccupancy: 0,
           color: '#f59e0b',
           features: ['2.4m Clear Width', 'Photoluminescent Wayfinding']
         },
@@ -1371,10 +1766,10 @@ class CadBlueprint2DEngine {
           polygon: [[298, 169], [415, 169], [415, 475], [298, 475]],
           bounds: { x: 298, y: 169, width: 117, height: 306 },
           areaM2: 187.0,
-          capacity: 160,
-          currentOccupancy: 13,
+          capacity: 167,
+          currentOccupancy: 0,
           color: '#10b981',
-          features: ['10 Seating Rows', '160 Fire-Retardant Seats']
+          features: ['10 Seating Rows', 'Fire-Retardant Seats']
         }
       ],
       doors: [

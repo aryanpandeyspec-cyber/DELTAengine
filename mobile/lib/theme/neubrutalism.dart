@@ -1,8 +1,19 @@
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 
-/// Signature Luxury Tactical Color Palette for DELTA Engine
+/// Kinetic Volt Tactical Color Tokens & Legacy Aliases for DELTA Engine
 class DeltaColors {
+  // Primary Kinetic Volt Palette
+  static const Color canvas = Color(0xFF0A0A0B);
+  static const Color card = Color(0xFF121215);
+  static const Color subcard = Color(0xFF19191E);
+  static const Color voltLime = Color(0xFFBEF264);
+  static const Color voltDarkText = Color(0xFF090A0B);
+  static const Color nominal = Color(0xFF34D399);
+  static const Color critical = Color(0xFFFF453A);
+  static const Color pillBg = Color(0x0DFFFFFF); // rgba(255,255,255,0.05)
+  static const Color pillBorder = Color(0x1AFFFFFF); // rgba(255,255,255,0.10)
+
   // Primary brand anchors
   static const Color yaleBlue = Color(0xFF0E223D);
   static const Color balticBlue = Color(0xFF1E3A5F);
@@ -14,30 +25,31 @@ class DeltaColors {
   static const Color neonCyan = Color(0xFF00F5D4);
   static const Color electricPurple = Color(0xFF8B5CF6);
   static const Color hotPink = Color(0xFFEC4899);
-  static const Color mintGreen = Color(0xFF10B981);
-  static const Color coralRed = Color(0xFFF43F5E);
+  static const Color mintGreen = nominal;
+  static const Color coralRed = critical;
 
-  // Deep Obsidian Dark Surfaces (High-End Mission Control Aesthetic)
-  static const Color background = Color(0xFF080D1A);
-  static const Color surface = Color(0xFF0F172A);
-  static const Color surfaceLight = Color(0xFF162238);
-  static const Color surfaceElevated = Color(0xFF1E2D4A);
-  static const Color cardBorder = Color(0xFF223452);
-  static const Color borderSubtle = Color(0xFF1A263D);
+  // Kinetic Volt Dark Surfaces
+  static const Color background = canvas;
+  static const Color surface = card;
+  static const Color surfaceLight = subcard;
+  static const Color surfaceElevated = subcard;
+  static const Color cardBorder = Color(0x14FFFFFF); // 1px solid rgba(255,255,255,0.08)
+  static const Color borderSubtle = Color(0x14FFFFFF);
   static const Color borderBlack = Color(0xFF1B2436);
   static const Color textLight = Color(0xFFF8FAFC);
   static const Color textMuted = Color(0xFF94A3B8);
   static const Color textDim = Color(0xFF64748B);
-  static const Color dangerRed = Color(0xFFEF4444);
-  static const Color successGreen = Color(0xFF10B981);
+  static const Color dangerRed = critical;
+  static const Color successGreen = nominal;
 }
 
-/// Unified High-Performance Tactical Typography for DELTA Engine
-/// Built on Plus Jakarta Sans (UI clarity & elegance) and JetBrains Mono (precision telemetry)
+/// Kinetic Volt Font Stack: Inter (body/headings) + JetBrains Mono tabular-nums (.kv-mono)
 class DeltaTypography {
-  // Headings & Brand Elements (Plus Jakarta Sans)
+  static const List<FontFeature> _tabularNums = [FontFeature.tabularFigures()];
+
+  // Headings & Brand Elements (Inter)
   static TextStyle displayHero({Color color = DeltaColors.textLight, double fontSize = 28}) =>
-      GoogleFonts.plusJakartaSans(
+      GoogleFonts.inter(
         fontSize: fontSize,
         fontWeight: FontWeight.w800,
         color: color,
@@ -45,7 +57,7 @@ class DeltaTypography {
       );
 
   static TextStyle titleLarge({Color color = DeltaColors.textLight, double fontSize = 18}) =>
-      GoogleFonts.plusJakartaSans(
+      GoogleFonts.inter(
         fontSize: fontSize,
         fontWeight: FontWeight.w700,
         color: color,
@@ -53,7 +65,7 @@ class DeltaTypography {
       );
 
   static TextStyle titleMedium({Color color = DeltaColors.textLight, double fontSize = 14.5}) =>
-      GoogleFonts.plusJakartaSans(
+      GoogleFonts.inter(
         fontSize: fontSize,
         fontWeight: FontWeight.w700,
         color: color,
@@ -61,15 +73,29 @@ class DeltaTypography {
       );
 
   static TextStyle titleSmall({Color color = DeltaColors.textLight, double fontSize = 12.5}) =>
-      GoogleFonts.plusJakartaSans(
+      GoogleFonts.inter(
         fontSize: fontSize,
         fontWeight: FontWeight.w600,
         color: color,
       );
 
-  // Precision Telemetry & Tabular Figures (JetBrains Mono)
-  static TextStyle monoHero({Color color = DeltaColors.mustard}) =>
+  // Precision Telemetry & Tabular Figures (.kv-mono -> JetBrains Mono tabular-nums)
+  static TextStyle kvMono({
+    Color color = DeltaColors.textLight,
+    double fontSize = 13,
+    FontWeight fontWeight = FontWeight.w700,
+    double? letterSpacing,
+  }) =>
       GoogleFonts.jetBrainsMono(
+        fontSize: fontSize,
+        fontWeight: fontWeight,
+        color: color,
+        letterSpacing: letterSpacing,
+        fontFeatures: _tabularNums,
+      );
+
+  static TextStyle monoHero({Color color = DeltaColors.voltLime}) =>
+      kvMono(
         fontSize: 38,
         fontWeight: FontWeight.w800,
         color: color,
@@ -77,31 +103,31 @@ class DeltaTypography {
       );
 
   static TextStyle monoStat({Color color = DeltaColors.textLight, double fontSize = 13}) =>
-      GoogleFonts.jetBrainsMono(
+      kvMono(
         fontSize: fontSize,
         fontWeight: FontWeight.w700,
         color: color,
       );
 
   static TextStyle monoLabel({Color color = DeltaColors.textMuted, double fontSize = 10.5}) =>
-      GoogleFonts.jetBrainsMono(
+      kvMono(
         fontSize: fontSize,
         fontWeight: FontWeight.w600,
         color: color,
         letterSpacing: 0.5,
       );
 
-  static TextStyle monoBadge({Color color = Colors.black, double fontSize = 10.5}) =>
-      GoogleFonts.jetBrainsMono(
+  static TextStyle monoBadge({Color color = DeltaColors.voltDarkText, double fontSize = 10.5}) =>
+      kvMono(
         fontSize: fontSize,
         fontWeight: FontWeight.w800,
         color: color,
         letterSpacing: 0.4,
       );
 
-  // Clean Body & Functional Micro-Labels
+  // Clean Body & Functional Micro-Labels (Inter)
   static TextStyle body({Color color = DeltaColors.textLight, double fontSize = 13}) =>
-      GoogleFonts.plusJakartaSans(
+      GoogleFonts.inter(
         fontSize: fontSize,
         fontWeight: FontWeight.w400,
         color: color,
@@ -109,14 +135,14 @@ class DeltaTypography {
       );
 
   static TextStyle bodyBold({Color color = DeltaColors.textLight, double fontSize = 13}) =>
-      GoogleFonts.plusJakartaSans(
+      GoogleFonts.inter(
         fontSize: fontSize,
         fontWeight: FontWeight.w600,
         color: color,
       );
 
   static TextStyle bodyMuted({Color color = DeltaColors.textMuted, double fontSize = 11.5}) =>
-      GoogleFonts.plusJakartaSans(
+      GoogleFonts.inter(
         fontSize: fontSize,
         fontWeight: FontWeight.w400,
         color: color,
@@ -124,15 +150,15 @@ class DeltaTypography {
       );
 
   static TextStyle microCaps({Color color = DeltaColors.textMuted, double fontSize = 9.5}) =>
-      GoogleFonts.plusJakartaSans(
+      GoogleFonts.inter(
         fontSize: fontSize,
         fontWeight: FontWeight.w700,
         color: color,
         letterSpacing: 0.8,
       );
 
-  static TextStyle button({Color color = Colors.black, double fontSize = 12}) =>
-      GoogleFonts.plusJakartaSans(
+  static TextStyle button({Color color = DeltaColors.voltDarkText, double fontSize = 12}) =>
+      GoogleFonts.inter(
         fontSize: fontSize,
         fontWeight: FontWeight.w800,
         color: color,
@@ -140,14 +166,15 @@ class DeltaTypography {
       );
 }
 
-/// Refined Tactical Decorator Utilities (High-Precision Obsidian Aesthetic)
+/// Kinetic Volt Decorator Utilities (#0A0A0B canvas, #121215 cards, #19191E subcards)
 class Neubrutalism {
   static const double borderWidth = 1.0;
-  static const double borderRadius = 14.0;
+  static const double borderRadius = 8.0;
+  static const double subcardRadius = 6.0;
   static const Offset shadowOffset = Offset(0, 4);
 
   static BoxDecoration boxDecoration({
-    Color color = DeltaColors.surface,
+    Color color = DeltaColors.card,
     Color? borderColor,
     double radius = borderRadius,
     Color? shadowColor,
@@ -176,52 +203,68 @@ class Neubrutalism {
     );
   }
 
+  static BoxDecoration subcardDecoration({
+    Color color = DeltaColors.subcard,
+    Color? borderColor,
+    double radius = subcardRadius,
+  }) {
+    return BoxDecoration(
+      color: color,
+      borderRadius: BorderRadius.circular(radius),
+      border: Border.all(
+        color: borderColor ?? DeltaColors.cardBorder,
+        width: borderWidth,
+      ),
+    );
+  }
+
   static ThemeData get themeData {
-    final baseTextTheme = GoogleFonts.plusJakartaSansTextTheme(ThemeData.dark().textTheme);
+    final baseTextTheme = GoogleFonts.interTextTheme(ThemeData.dark().textTheme);
 
     return ThemeData(
       useMaterial3: true,
       brightness: Brightness.dark,
-      scaffoldBackgroundColor: DeltaColors.background,
-      primaryColor: DeltaColors.skyAqua,
+      scaffoldBackgroundColor: DeltaColors.canvas,
+      primaryColor: DeltaColors.voltLime,
       colorScheme: const ColorScheme.dark(
-        primary: DeltaColors.skyAqua,
-        secondary: DeltaColors.mustard,
-        surface: DeltaColors.surface,
-        error: DeltaColors.dangerRed,
+        primary: DeltaColors.voltLime,
+        onPrimary: DeltaColors.voltDarkText,
+        secondary: DeltaColors.nominal,
+        surface: DeltaColors.card,
+        error: DeltaColors.critical,
       ),
       textTheme: baseTextTheme.copyWith(
-        displayLarge: GoogleFonts.plusJakartaSans(
+        displayLarge: GoogleFonts.inter(
           fontSize: 28,
           fontWeight: FontWeight.w800,
           color: DeltaColors.textLight,
           letterSpacing: -0.5,
         ),
-        headlineMedium: GoogleFonts.plusJakartaSans(
+        headlineMedium: GoogleFonts.inter(
           fontSize: 20,
           fontWeight: FontWeight.w700,
           color: DeltaColors.textLight,
           letterSpacing: -0.3,
         ),
-        titleMedium: GoogleFonts.plusJakartaSans(
+        titleMedium: GoogleFonts.inter(
           fontSize: 16,
           fontWeight: FontWeight.w700,
           color: DeltaColors.textLight,
         ),
-        bodyLarge: GoogleFonts.plusJakartaSans(
+        bodyLarge: GoogleFonts.inter(
           fontSize: 14,
           fontWeight: FontWeight.w500,
           color: DeltaColors.textLight,
         ),
-        bodyMedium: GoogleFonts.plusJakartaSans(
+        bodyMedium: GoogleFonts.inter(
           fontSize: 12.5,
           fontWeight: FontWeight.w400,
           color: DeltaColors.textMuted,
         ),
-        labelLarge: GoogleFonts.plusJakartaSans(
+        labelLarge: GoogleFonts.inter(
           fontSize: 13,
           fontWeight: FontWeight.w700,
-          color: Colors.white,
+          color: DeltaColors.voltDarkText,
         ),
       ),
     );
@@ -268,14 +311,7 @@ class _NeubrutalistCardState extends State<NeubrutalistCard> {
         padding: widget.padding,
         decoration: BoxDecoration(
           color: widget.gradient == null ? widget.backgroundColor : null,
-          gradient: widget.gradient ??
-              (widget.backgroundColor == DeltaColors.surface
-                  ? const LinearGradient(
-                      colors: [Color(0xFF0F1829), Color(0xFF0A101C)],
-                      begin: Alignment.topLeft,
-                      end: Alignment.bottomRight,
-                    )
-                  : null),
+          gradient: widget.gradient,
           borderRadius: BorderRadius.circular(widget.radius),
           border: Border.all(
             color: effectiveBorder,
@@ -529,38 +565,102 @@ class _PulsingDotState extends State<PulsingDot> with SingleTickerProviderStateM
 
   @override
   Widget build(BuildContext context) {
-    return AnimatedBuilder(
-      animation: _controller,
-      builder: (context, child) {
-        return Stack(
-          alignment: Alignment.center,
-          children: [
-            Container(
-              width: widget.size * _scaleAnimation.value * 1.6,
-              height: widget.size * _scaleAnimation.value * 1.6,
-              decoration: BoxDecoration(
-                shape: BoxShape.circle,
-                color: widget.color.withValues(alpha: 0.25 * _opacityAnimation.value),
-              ),
-            ),
-            Container(
-              width: widget.size,
-              height: widget.size,
-              decoration: BoxDecoration(
-                shape: BoxShape.circle,
-                color: widget.color,
-                boxShadow: [
-                  BoxShadow(
-                    color: widget.color.withValues(alpha: 0.6),
-                    blurRadius: 6,
-                    spreadRadius: 1,
+    final fixedExtent = widget.size * 1.8;
+    return SizedBox(
+      width: fixedExtent,
+      height: fixedExtent,
+      child: AnimatedBuilder(
+        animation: _controller,
+        builder: (context, child) {
+          return Stack(
+            alignment: Alignment.center,
+            clipBehavior: Clip.none,
+            children: [
+              Transform.scale(
+                scale: _scaleAnimation.value,
+                child: Container(
+                  width: widget.size * 1.4,
+                  height: widget.size * 1.4,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    color: widget.color.withValues(alpha: 0.25 * _opacityAnimation.value),
                   ),
-                ],
+                ),
+              ),
+              child!,
+            ],
+          );
+        },
+        child: Container(
+          width: widget.size,
+          height: widget.size,
+          decoration: BoxDecoration(
+            shape: BoxShape.circle,
+            color: widget.color,
+            boxShadow: [
+              BoxShadow(
+                color: widget.color.withValues(alpha: 0.6),
+                blurRadius: 6,
+                spreadRadius: 1,
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Kinetic Volt Segmented Progress Gauge (.kv-segmented-track / .kv-segmented-fill)
+class KvSegmentedGauge extends StatelessWidget {
+  final double value; // 0.0 to 1.0
+  final int segments;
+  final double height;
+  final double gap;
+  final Color? fillColor;
+  final Color trackColor;
+
+  const KvSegmentedGauge({
+    super.key,
+    required this.value,
+    this.segments = 16,
+    this.height = 8.0,
+    this.gap = 3.0,
+    this.fillColor,
+    this.trackColor = DeltaColors.subcard,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final clamped = value.clamp(0.0, 1.0);
+    final activeCount = (clamped * segments).round().clamp(0, segments);
+    final resolvedFill = fillColor ??
+        (clamped >= 0.8
+            ? DeltaColors.critical
+            : clamped >= 0.6
+                ? DeltaColors.voltLime
+                : DeltaColors.nominal);
+
+    return Row(
+      children: List.generate(segments, (index) {
+        final isActive = index < activeCount;
+        return Expanded(
+          child: Container(
+            height: height,
+            margin: EdgeInsets.only(right: index == segments - 1 ? 0 : gap),
+            decoration: BoxDecoration(
+              color: isActive ? resolvedFill : trackColor,
+              borderRadius: BorderRadius.circular(2.0),
+              border: Border.all(
+                color: isActive
+                    ? resolvedFill.withValues(alpha: 0.9)
+                    : DeltaColors.cardBorder,
+                width: 0.5,
               ),
             ),
-          ],
+          ),
         );
-      },
+      }),
     );
   }
 }
@@ -683,38 +783,41 @@ class _AudioWaveformVisualizerState extends State<AudioWaveformVisualizer> with 
       0.85, 0.4, 0.95, 0.65, 0.75, 0.5, 0.85, 0.35
     ];
 
-    return AnimatedBuilder(
-      animation: _anim,
-      builder: (context, _) {
-        return Row(
-          mainAxisAlignment: MainAxisAlignment.center,
-          crossAxisAlignment: CrossAxisAlignment.center,
-          children: List.generate(multipliers.length, (index) {
-            final wave = (index % 2 == 0) ? _anim.value : (1.0 - _anim.value);
-            final activeHeight = widget.isBroadcasting
-                ? 8.0 + (32.0 * multipliers[index] * (0.35 + 0.65 * wave))
-                : 6.0;
+    return SizedBox(
+      height: 42,
+      child: AnimatedBuilder(
+        animation: _anim,
+        builder: (context, _) {
+          return Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: List.generate(multipliers.length, (index) {
+              final wave = (index % 2 == 0) ? _anim.value : (1.0 - _anim.value);
+              final activeHeight = widget.isBroadcasting
+                  ? 8.0 + (32.0 * multipliers[index] * (0.35 + 0.65 * wave))
+                  : 6.0;
 
-            return Container(
-              margin: const EdgeInsets.symmetric(horizontal: 2.0),
-              width: 3.5,
-              height: activeHeight,
-              decoration: BoxDecoration(
-                color: widget.isBroadcasting ? widget.barColor : DeltaColors.textMuted.withValues(alpha: 0.25),
-                borderRadius: BorderRadius.circular(3),
-                boxShadow: widget.isBroadcasting
-                    ? [
-                        BoxShadow(
-                          color: widget.barColor.withValues(alpha: 0.45),
-                          blurRadius: 5,
-                        ),
-                      ]
-                    : null,
-              ),
-            );
-          }),
-        );
-      },
+              return Container(
+                margin: const EdgeInsets.symmetric(horizontal: 2.0),
+                width: 3.5,
+                height: activeHeight,
+                decoration: BoxDecoration(
+                  color: widget.isBroadcasting ? widget.barColor : DeltaColors.textMuted.withValues(alpha: 0.25),
+                  borderRadius: BorderRadius.circular(3),
+                  boxShadow: widget.isBroadcasting
+                      ? [
+                          BoxShadow(
+                            color: widget.barColor.withValues(alpha: 0.45),
+                            blurRadius: 5,
+                          ),
+                        ]
+                      : null,
+                ),
+              );
+            }),
+          );
+        },
+      ),
     );
   }
 }

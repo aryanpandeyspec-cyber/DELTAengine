@@ -337,6 +337,8 @@
               title="Toggle between Eulerian Mega-Crowd (1,000+ Kumbh/Rally) and Precision Room mode">👥 Mode: Auto</button>
             <button id="btn-cctv-tint-fix" class="btn btn-sm btn-white btn-cctv-tint-fix" style="font-weight:800;"
               title="Toggle Camera Color Correction / IR Pink Fix">🎨 Tint: Auto-Fix</button>
+            <button id="btn-cctv-skeleton-toggle" class="btn btn-sm btn-white btn-cctv-skeleton-toggle" style="font-weight:800;"
+              title="Toggle Real-Time 17-Keypoint MoveNet Skeletal Overlay & Fall Detection">🦴 Skeleton: ON</button>
           </div>
           <button id="btn-toggle-cctv-view" class="btn btn-sm btn-yellow" style="font-weight:800;"
             title="Toggle between Full Camera HUD and Compact Bar">🔽 Expand View</button>
@@ -367,6 +369,7 @@
 
             <!-- CCTV Vision Canvas (Overlaid on top with bounding boxes, z-index: 10) -->
             <canvas id="cctv-hud-canvas" width="640" height="480" class="cctv-canvas"></canvas>
+            <button id="btn-center-video-toggle" class="cctv-center-play-btn hidden" type="button" aria-label="Pause or Resume Video" title="Pause / Resume Video">⏸</button>
           </div>
           <div class="cctv-hub-feed-sub">
             <span>🎯 <strong>Camera Density:</strong> Real-time Occupancy & Turnstile Count</span>
@@ -378,6 +381,7 @@
             <span style="font-weight:800; font-size:0.75rem; color:#b91c1c; white-space:nowrap;">📺 Video URL / File:</span>
             <input type="text" class="cctv-inline-yt-input" placeholder="Paste YouTube link or MP4 URL (e.g. /TESTING_IMAGES/cam_fixx.mp4)..." style="flex:1; min-width:180px; padding:5px 8px; font-size:0.75rem; border:2px solid #000; border-radius:6px; font-family:var(--font-mono); background:#fff;">
             <button class="btn btn-sm btn-cctv-inline-yt-play font-bold" style="background:#ef4444; color:#fff; padding:5px 12px; font-size:0.75rem; border:2px solid #000; box-shadow:2px 2px 0px #000;">▶ Play</button>
+            <button id="btn-cctv-pause-video" class="btn btn-sm btn-white btn-cctv-pause-video font-bold" style="padding:5px 10px; font-size:0.75rem; border:2px solid #000; box-shadow:2px 2px 0px #000;" title="Pause or Resume the active YouTube / Video stream" disabled>⏸️ Pause</button>
             <label class="btn btn-sm btn-yellow font-bold" style="padding:5px 8px; font-size:0.75rem; border:2px solid #000; box-shadow:2px 2px 0px #000; cursor:pointer; margin:0;" title="Upload or Select an MP4 video file from your laptop">
               📁 Choose MP4 File
               <input type="file" class="cctv-video-file-input" accept="video/mp4,video/webm,video/*" style="display:none;">
@@ -838,12 +842,12 @@
 
         </div>
 
-        <!-- FULL-WIDTH DEDICATED 2D CAD BLUEPRINT & 3D SPATIAL RECONSTRUCTION ENGINE -->
+        <!-- FULL-WIDTH DEDICATED 2D CAD BLUEPRINT & FLOOR PLAN RECONSTRUCTION ENGINE -->
         <section class="dash-card card-spatial-builder mt-8 mb-8" id="card-spatial-builder" style="grid-column: 1 / -1; width: 100%;">
           <div class="card-header" style="background:#f0f9ff; border-bottom:2.5px solid #000; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
-            <h2><img src="ioncs/DB.png" class="header-icon-img" alt="3D"> 📐 2D CAD Blueprint & 3D Spatial Digital Twin Builder</h2>
+            <h2><img src="ioncs/DB.png" class="header-icon-img" alt="2D CAD"> 📐 2D CAD Blueprint &amp; Floor Plan Builder</h2>
             <div style="display:flex; align-items:center; gap:8px;">
-              <span class="badge badge-purple" style="font-family:var(--font-mono); font-weight:800;">Gemini 2.0 Flash / CAD Vector Engine</span>
+              <span class="badge badge-purple" style="font-family:var(--font-mono); font-weight:800;">Gemini Vision / CAD Vector Engine</span>
               <span class="badge badge-blue" style="font-family:var(--font-mono); font-weight:800;">NFPA-101 Calibrated</span>
             </div>
           </div>
@@ -931,59 +935,43 @@
               </div>
             </div>
 
-            <!-- Reconstructed 2D CAD Blueprint & 3D Digital Twin Results View -->
+            <!-- Reconstructed 2D CAD Blueprint Results View -->
             <div id="spatial-results-container" style="display:block;">
-              <!-- View Mode Dropdown Box (Default: 2D CAD Blueprint) -->
+              <!-- 2D Floor Plan Renderer Header & Display Selector -->
               <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:14px; background:#f8fafc; border:2px solid #000; border-radius:10px; padding:10px 14px; box-shadow:3px 3px 0px #000; flex-wrap:wrap; gap:10px;">
-                <div style="display:flex; align-items:center; gap:10px;">
-                  <label for="blueprint-view-mode-select" style="font-family:var(--font-mono); font-weight:800; font-size:0.82rem; color:#0f172a; display:flex; align-items:center; gap:6px;">
-                    🗺️ BLUEPRINT VIEW MODE:
-                  </label>
-                  <select id="blueprint-view-mode-select" class="spatial-select-field" style="background:#ffffff; color:#0f172a; font-family:var(--font-mono); font-weight:800; font-size:0.8rem; border:2px solid #000; border-radius:6px; padding:5px 12px; box-shadow:2px 2px 0px #000; cursor:pointer;">
-                    <option value="2d" selected>📐 2D CAD Blueprint (Vector Engine — Default)</option>
-                    <option value="3d">🌐 3D Spatial Digital Twin (Three.js Perspective)</option>
-                  </select>
-                  <!-- Preserved buttons for zero test regression -->
-                  <button type="button" id="btn-toggle-view-2d" style="display:none;"></button>
-                  <button type="button" id="btn-toggle-view-3d" style="display:none;"></button>
+                <div style="display:flex; flex-direction:column; gap:4px;">
+                  <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
+                    <span style="font-family:var(--font-mono); font-weight:800; font-size:0.82rem; color:#0f172a; display:flex; align-items:center; gap:6px;">
+                      📐 2D FLOOR PLAN RENDERER
+                    </span>
+                    <span class="badge badge-blue" id="spatial-twin-engine-badge" style="font-family:var(--font-mono); font-weight:800; font-size:0.72rem;">
+                      Google Gemini Vision • Precision 2D Vector CAD
+                    </span>
+                  </div>
+                  <div id="spatial-renderer-description" style="font-size:0.73rem; color:#475569; font-weight:700; font-family:var(--font-mono);">
+                    CAD Renderer: Traditional architectural visualization.
+                  </div>
                 </div>
-                <div style="font-size:0.75rem; color:#475569; font-weight:700; font-family:var(--font-mono);">
-                  ⚡ Zero-GPU Lightweight SVG Vector Engine • Full-Width Precision Workspace
+                <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+                  <label for="spatial-renderer-select" style="font-family:var(--font-mono); font-size:0.76rem; font-weight:800; color:#0f172a;">DISPLAY MODE:</label>
+                  <select id="spatial-renderer-select" class="spatial-select-field" style="font-weight:800;">
+                    <option value="cad" selected>📐 CAD Renderer</option>
+                    <option value="hybrid">⚡ Hybrid Renderer (Recommended)</option>
+                  </select>
                 </div>
               </div>
 
-              <!-- 1. PRIMARY: 2D CAD-STYLE BLUEPRINT VIEW CONTAINER -->
+              <!-- PRIMARY: 2D CAD-STYLE BLUEPRINT VIEW CONTAINER -->
               <div id="spatial-cad-view-container" style="display:block; width:100%; margin-bottom:14px;">
-                <div id="spatial-cad-mount" style="height:620px; min-height:580px; width:100%; display:block;">
+                <div id="spatial-cad-mount" style="height:640px; min-height:600px; width:100%; display:block;">
                   <!-- Rendered dynamically by CadBlueprint2DEngine -->
                 </div>
               </div>
 
-              <!-- 2. ALTERNATE: PRESERVED 3D THREE.JS CANVAS CONTAINER (STRICTLY ISOLATED) -->
-              <div id="spatial-3d-view-container" style="display:none; width:100%; background:#0a0f1d; border:3px solid #000; border-radius:12px; padding:16px; box-shadow:5px 5px 0px #000; margin-bottom:14px;">
-                <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px; border-bottom:1px solid #1e293b; padding-bottom:8px;">
-                  <span id="spatial-twin-title" style="font-family:var(--font-mono); font-size:0.95rem; font-weight:800; color:#38bdf8;">
-                    🏛️ Turing Hall — 3D Digital Twin
-                  </span>
-                  <span class="badge-mini-green" id="spatial-twin-engine-badge" style="background:#10b981; color:#000; font-weight:800; font-size:0.7rem; border:1px solid #000; border-radius:4px; padding:2px 8px;">
-                    NVIDIA Nemotron / Gemini 3 Vision (98% Confidence)
-                  </span>
-                </div>
-
-                <canvas id="spatial-reconstruction-canvas" width="1200" height="420" style="width:100%; height:400px; display:block; border-radius:8px; background:#020617; border:2px solid #334155; cursor:grab;"></canvas>
-
-                <!-- 3D Camera Controls -->
-                <div style="display:flex; justify-content:space-between; align-items:center; margin-top:10px; flex-wrap:wrap; gap:6px;">
-                  <div style="font-size:0.75rem; color:#94a3b8; font-family:var(--font-mono);">
-                    🖱️ Drag mouse to orbit 3D hall • Scroll wheel to zoom
-                  </div>
-                  <div style="display:flex; gap:6px;">
-                    <button type="button" id="btn-3d-rotate-left" class="btn btn-sm btn-white" style="font-size:0.72rem; padding:3px 10px; font-weight:800;">↺ Yaw -</button>
-                    <button type="button" id="btn-3d-rotate-right" class="btn btn-sm btn-white" style="font-size:0.72rem; padding:3px 10px; font-weight:800;">↻ Yaw +</button>
-                    <button type="button" id="btn-3d-tilt-up" class="btn btn-sm btn-white" style="font-size:0.72rem; padding:3px 10px; font-weight:800;">⬆ Pitch -</button>
-                    <button type="button" id="btn-3d-tilt-down" class="btn btn-sm btn-white" style="font-size:0.72rem; padding:3px 10px; font-weight:800;">⬇ Pitch +</button>
-                    <button type="button" id="btn-3d-reset-view" class="btn btn-sm btn-yellow" style="font-size:0.72rem; padding:3px 10px; font-weight:800;">🎯 Reset</button>
-                  </div>
+              <!-- HYBRID: SVG + REACT + CANVAS DIGITAL TWIN CONTAINER -->
+              <div id="spatial-hybrid-view-container" style="display:none; width:100%; margin-bottom:14px;">
+                <div id="spatial-hybrid-mount" style="height:640px; min-height:600px; width:100%; display:block;">
+                  <!-- Rendered dynamically by HybridBlueprintController (SVG + React + Canvas) -->
                 </div>
               </div>
 
@@ -1800,6 +1788,7 @@
               </div>
               <!-- CCTV Vision Canvas (Overlaid on top with bounding boxes, z-index: 10) -->
               <canvas id="modal-cctv-hud-canvas" width="640" height="480" class="cctv-canvas"></canvas>
+              <button id="btn-modal-center-video-toggle" class="cctv-center-play-btn hidden" type="button" aria-label="Pause or Resume Video" title="Pause / Resume Video">⏸</button>
             </div>
 
             <!-- Direct Inline YouTube / Video URL & File Upload Bar inside Modal -->
@@ -1807,6 +1796,7 @@
               <span style="font-weight:800; font-size:0.75rem; color:#b91c1c; white-space:nowrap;">📺 Video URL / File:</span>
               <input type="text" class="cctv-inline-yt-input" placeholder="Paste YouTube link or MP4 URL (e.g. /TESTING_IMAGES/cam_fixx.mp4)..." style="flex:1; min-width:180px; padding:5px 8px; font-size:0.75rem; border:2px solid #000; border-radius:6px; font-family:var(--font-mono); background:#fff;">
               <button class="btn btn-sm btn-cctv-inline-yt-play font-bold" style="background:#ef4444; color:#fff; padding:5px 12px; font-size:0.75rem; border:2px solid #000; box-shadow:2px 2px 0px #000;">▶ Play</button>
+              <button id="btn-modal-cctv-pause-video" class="btn btn-sm btn-white btn-cctv-pause-video font-bold" style="padding:5px 10px; font-size:0.75rem; border:2px solid #000; box-shadow:2px 2px 0px #000;" title="Pause or Resume the active YouTube / Video stream" disabled>⏸️ Pause</button>
               <label class="btn btn-sm btn-yellow font-bold" style="padding:5px 8px; font-size:0.75rem; border:2px solid #000; box-shadow:2px 2px 0px #000; cursor:pointer; margin:0;" title="Upload or Select an MP4 video file from your laptop">
                 📁 Choose MP4 File
                 <input type="file" class="cctv-video-file-input" accept="video/mp4,video/webm,video/*" style="display:none;">
@@ -2699,21 +2689,22 @@
     <script src="components/dragdrop.js"></script>
     <script src="components/graphVisualizer.js?v=cursorFix4"></script>
     <script src="components/tourGuide.js"></script>
-    <!-- THREE.JS 3D ENGINE & ORBIT CONTROLS -->
-    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
-    <!-- 2D CAD-STYLE BLUEPRINT ENGINE -->
-    <script src="components/cadBlueprint2D.js"></script>
-    <script src="components/roomSpatialModel.js"></script>
-    <script src="components/spatialReconstruction.js"></script>
+    <!-- 2D CAD & HYBRID DIGITAL TWIN ENGINES (SVG + React 18 + Canvas) -->
+    <script src="https://cdn.jsdelivr.net/npm/react@18/umd/react.production.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/react-dom@18/umd/react-dom.production.min.js"></script>
+    <script src="components/cadBlueprint2D.js?v=4.2"></script>
+    <script src="components/hybridBlueprintRenderer.js?v=4.2"></script>
+    <script src="components/spatialReconstruction.js?v=4.2"></script>
     <script src="components/contentPipeline.js"></script>
     <script src="components/stressTester.js"></script>
     <script src="components/auth.js"></script>
     <!-- REAL-TIME WEBGL OBJECT & PERSON DETECTION (100% FREE & ZERO LATENCY) -->
     <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.22.0/dist/tf.min.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/coco-ssd@2.2.3/dist/coco-ssd.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/pose-detection@2.1.3/dist/pose-detection.min.js"></script>
     <script src="components/pico.js?v=3.0"></script>
     <script src="components/facefinder.js?v=3.0"></script>
-    <script src="components/cctvPerception.js?v=3.5"></script>
+    <script src="components/cctvPerception.js?v=4.0"></script>
 </body>
 
 </html>

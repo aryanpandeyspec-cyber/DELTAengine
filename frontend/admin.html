@@ -166,6 +166,8 @@
             title="Toggle between Eulerian Mega-Crowd (1,000+ Kumbh/Rally) and Precision Room mode">👥 Mode: Auto</button>
           <button id="btn-cctv-tint-fix" class="btn btn-sm btn-white btn-cctv-tint-fix" style="font-weight:800;"
             title="Toggle Camera Color Correction / IR Pink Fix">🎨 Tint: Auto-Fix</button>
+          <button id="btn-cctv-skeleton-toggle" class="btn btn-sm btn-white btn-cctv-skeleton-toggle" style="font-weight:800;"
+            title="Toggle Real-Time 17-Keypoint MoveNet Skeletal Overlay & Fall Detection">🦴 Skeleton: ON</button>
           <button id="btn-toggle-cctv-view" class="btn btn-sm btn-yellow" style="font-weight:800;"
             title="Toggle between Full Camera HUD and Compact Bar">🔼 Minimize View</button>
           <button id="btn-cctv-popout-modal" class="btn btn-sm btn-white" style="font-weight:800;"
@@ -192,6 +194,7 @@
 
             <!-- CCTV Vision Canvas (Overlaid on top with bounding boxes, z-index: 10) -->
             <canvas id="cctv-hud-canvas" width="640" height="480" class="cctv-canvas"></canvas>
+            <button id="btn-center-video-toggle" class="cctv-center-play-btn hidden" type="button" aria-label="Pause or Resume Video" title="Pause / Resume Video">⏸</button>
           </div>
           <div class="cctv-hub-feed-sub">
             <span>🎯 <strong>Optical AI Engine:</strong> Real-time Head & Facial Recognition</span>
@@ -203,6 +206,7 @@
             <span style="font-weight:800; font-size:0.75rem; color:#b91c1c; white-space:nowrap;">📺 Video URL / File:</span>
             <input type="text" class="cctv-inline-yt-input" placeholder="Paste YouTube link or MP4 URL (e.g. /TESTING_IMAGES/cam_fixx.mp4)..." style="flex:1; min-width:180px; padding:5px 8px; font-size:0.75rem; border:2px solid #000; border-radius:6px; font-family:var(--font-mono); background:#fff;">
             <button class="btn btn-sm btn-cctv-inline-yt-play font-bold" style="background:#ef4444; color:#fff; padding:5px 12px; font-size:0.75rem; border:2px solid #000; box-shadow:2px 2px 0px #000;">▶ Play</button>
+            <button id="btn-cctv-pause-video" class="btn btn-sm btn-white btn-cctv-pause-video font-bold" style="padding:5px 10px; font-size:0.75rem; border:2px solid #000; box-shadow:2px 2px 0px #000;" title="Pause or Resume the active YouTube / Video stream" disabled>⏸️ Pause</button>
             <label class="btn btn-sm btn-yellow font-bold" style="padding:5px 8px; font-size:0.75rem; border:2px solid #000; box-shadow:2px 2px 0px #000; cursor:pointer; margin:0;" title="Upload or Select an MP4 video file from your laptop">
               📁 Choose MP4 File
               <input type="file" class="cctv-video-file-input" accept="video/mp4,video/webm,video/*" style="display:none;">
@@ -921,6 +925,7 @@
             </div>
             <!-- CCTV Vision Canvas (Overlaid on top with bounding boxes, z-index: 10) -->
             <canvas id="modal-cctv-hud-canvas" width="640" height="480" class="cctv-canvas"></canvas>
+            <button id="btn-modal-center-video-toggle" class="cctv-center-play-btn hidden" type="button" aria-label="Pause or Resume Video" title="Pause / Resume Video">⏸</button>
           </div>
 
           <!-- Direct Inline YouTube / Video URL & File Upload Bar inside Modal -->
@@ -928,6 +933,7 @@
             <span style="font-weight:800; font-size:0.75rem; color:#b91c1c; white-space:nowrap;">📺 Video URL / File:</span>
             <input type="text" class="cctv-inline-yt-input" placeholder="Paste YouTube link or MP4 URL (e.g. /TESTING_IMAGES/cam_fixx.mp4)..." style="flex:1; min-width:180px; padding:5px 8px; font-size:0.75rem; border:2px solid #000; border-radius:6px; font-family:var(--font-mono); background:#fff;">
             <button class="btn btn-sm btn-cctv-inline-yt-play font-bold" style="background:#ef4444; color:#fff; padding:5px 12px; font-size:0.75rem; border:2px solid #000; box-shadow:2px 2px 0px #000;">▶ Play</button>
+            <button id="btn-modal-cctv-pause-video" class="btn btn-sm btn-white btn-cctv-pause-video font-bold" style="padding:5px 10px; font-size:0.75rem; border:2px solid #000; box-shadow:2px 2px 0px #000;" title="Pause or Resume the active YouTube / Video stream" disabled>⏸️ Pause</button>
             <label class="btn btn-sm btn-yellow font-bold" style="padding:5px 8px; font-size:0.75rem; border:2px solid #000; box-shadow:2px 2px 0px #000; cursor:pointer; margin:0;" title="Upload or Select an MP4 video file from your laptop">
               📁 Choose MP4 File
               <input type="file" class="cctv-video-file-input" accept="video/mp4,video/webm,video/*" style="display:none;">
@@ -1383,9 +1389,10 @@
   <!-- REAL-TIME WEBGL OBJECT & PERSON DETECTION (100% FREE & ZERO LATENCY) -->
   <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.22.0/dist/tf.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/coco-ssd@2.2.3/dist/coco-ssd.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/pose-detection@2.1.3/dist/pose-detection.min.js"></script>
   <script src="components/pico.js?v=3.0"></script>
   <script src="components/facefinder.js?v=3.0"></script>
-  <script src="components/cctvPerception.js?v=3.5"></script>
+  <script src="components/cctvPerception.js?v=4.0"></script>
 </body>
 
 </html>

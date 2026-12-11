@@ -54,31 +54,21 @@ ALTER TABLE public.halls ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.topics ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.schedule_mappings ENABLE ROW LEVEL SECURITY;
 
--- Allow public read access (for anon client hydration)
+-- Allow public read access (for anon/authenticated client hydration)
 DROP POLICY IF EXISTS "Allow public read access on speakers" ON public.speakers;
-CREATE POLICY "Allow public read access on speakers" ON public.speakers FOR SELECT USING (true);
+CREATE POLICY "Allow public read access on speakers" ON public.speakers FOR SELECT TO anon, authenticated USING (true);
 
 DROP POLICY IF EXISTS "Allow public read access on halls" ON public.halls;
-CREATE POLICY "Allow public read access on halls" ON public.halls FOR SELECT USING (true);
+CREATE POLICY "Allow public read access on halls" ON public.halls FOR SELECT TO anon, authenticated USING (true);
 
 DROP POLICY IF EXISTS "Allow public read access on topics" ON public.topics;
-CREATE POLICY "Allow public read access on topics" ON public.topics FOR SELECT USING (true);
+CREATE POLICY "Allow public read access on topics" ON public.topics FOR SELECT TO anon, authenticated USING (true);
 
 DROP POLICY IF EXISTS "Allow public read access on schedule_mappings" ON public.schedule_mappings;
-CREATE POLICY "Allow public read access on schedule_mappings" ON public.schedule_mappings FOR SELECT USING (true);
+CREATE POLICY "Allow public read access on schedule_mappings" ON public.schedule_mappings FOR SELECT TO anon, authenticated USING (true);
 
--- Allow all operations for service role & authenticated users
-DROP POLICY IF EXISTS "Allow service role on speakers" ON public.speakers;
-CREATE POLICY "Allow service role on speakers" ON public.speakers FOR ALL USING (true) WITH CHECK (true);
-
-DROP POLICY IF EXISTS "Allow service role on halls" ON public.halls;
-CREATE POLICY "Allow service role on halls" ON public.halls FOR ALL USING (true) WITH CHECK (true);
-
-DROP POLICY IF EXISTS "Allow service role on topics" ON public.topics;
-CREATE POLICY "Allow service role on topics" ON public.topics FOR ALL USING (true) WITH CHECK (true);
-
-DROP POLICY IF EXISTS "Allow service role on schedule_mappings" ON public.schedule_mappings;
-CREATE POLICY "Allow service role on schedule_mappings" ON public.schedule_mappings FOR ALL USING (true) WITH CHECK (true);
+-- Note: service_role (SUPABASE_SECRET_KEY) bypasses RLS safely on backend server writes.
+-- Never grant open FOR ALL USING (true) write policies to anon!
 
 -- =====================================================================
 -- INITIAL DATA SEEDING (DELTA ENGINE CONFERENCE GRAPH)
@@ -154,12 +144,17 @@ CREATE TABLE IF NOT EXISTS public.edge_door_logs (
     synced_at TIMESTAMPTZ DEFAULT TIMEZONE('utc'::text, NOW())
 );
 
+CREATE INDEX IF NOT EXISTS idx_edge_telemetry_hall_recorded ON public.edge_telemetry_logs(hall_id, recorded_at DESC);
+CREATE INDEX IF NOT EXISTS idx_edge_door_gate_recorded ON public.edge_door_logs(gate_id, recorded_at DESC);
+
 ALTER TABLE public.edge_telemetry_logs ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.edge_door_logs ENABLE ROW LEVEL SECURITY;
 
-CREATE POLICY "Allow public insert and read on edge_telemetry_logs" 
-ON public.edge_telemetry_logs FOR ALL USING (true) WITH CHECK (true);
+DROP POLICY IF EXISTS "Allow authenticated read on edge_telemetry_logs" ON public.edge_telemetry_logs;
+CREATE POLICY "Allow authenticated read on edge_telemetry_logs"
+ON public.edge_telemetry_logs FOR SELECT TO authenticated USING (true);
 
-CREATE POLICY "Allow public insert and read on edge_door_logs" 
-ON public.edge_door_logs FOR ALL USING (true) WITH CHECK (true);
+DROP POLICY IF EXISTS "Allow authenticated read on edge_door_logs" ON public.edge_door_logs;
+CREATE POLICY "Allow authenticated read on edge_door_logs"
+ON public.edge_door_logs FOR SELECT TO authenticated USING (true);
 
