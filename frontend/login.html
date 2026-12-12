@@ -6,19 +6,24 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>DELTA ENGINE - Role Portal Login</title>
 
-  <!-- Fonts -->
+  <!-- Fonts (non-blocking so slow CDN/offline never stalls login script) -->
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link
     href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&family=Josefin+Sans:wght@600;700&family=JetBrains+Mono:wght@500;700;800&display=swap"
-    rel="stylesheet">
+    rel="stylesheet" media="print" onload="this.media='all'">
+  <noscript>
+    <link
+      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&family=Josefin+Sans:wght@600;700&family=JetBrains+Mono:wght@500;700;800&display=swap"
+      rel="stylesheet">
+  </noscript>
 
-  <!-- Supabase JS Client -->
-  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <!-- Supabase JS Client (deferred so CDN latency/offline never blocks login form rendering) -->
+  <script defer src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 
   <!-- Styling -->
   <link rel="stylesheet" href="app.css">
-  <script src="components/customCursor.js"></script>
+  <script defer src="components/customCursor.js"></script>
 
   <style>
     body {
@@ -246,6 +251,52 @@
       color: #0f172a;
     }
 
+    .auth-aux-row {
+      display: flex;
+      justify-content: flex-end;
+      margin-top: 6px;
+    }
+
+    .auth-link-btn {
+      background: none;
+      border: none;
+      padding: 2px 4px;
+      font-family: var(--font-main, 'Inter', sans-serif);
+      font-size: 0.8rem;
+      font-weight: 800;
+      color: #2563eb;
+      text-decoration: underline;
+      cursor: pointer;
+    }
+
+    .auth-link-btn:hover {
+      color: #1d4ed8;
+    }
+
+    .recovery-panel-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 14px;
+      padding-bottom: 10px;
+      border-bottom: 2px dashed #cbd5e1;
+    }
+
+    .recovery-panel-title {
+      font-size: 0.98rem;
+      font-weight: 900;
+      color: #0f172a;
+    }
+
+    .status-chip-row {
+      margin-top: 6px;
+      padding-top: 6px;
+      border-top: 1px dashed #cbd5e1;
+      font-size: 0.71rem;
+      color: #334155;
+      font-weight: 700;
+    }
+
     /* Submit Button */
     .auth-submit-btn {
       display: flex !important;
@@ -301,7 +352,6 @@
       <div class="login-header">
         <img src="logo.jpeg" class="login-logo delta-polymorphic-logo" alt="DELTA ENGINE Logo">
         <h1 class="login-title"><span class="title-delta">DELTA</span> <span class="title-engine">ENGINE</span></h1>
-        <p class="login-subtitle">Venue Operations & Incident Management</p>
       </div>
 
       <!-- Mode Selection Tabs: Sign In / Create Account -->
@@ -361,6 +411,9 @@
             <input type="password" id="input-password" class="form-control" placeholder="Enter your password" required autocomplete="current-password" style="padding-right: 42px;">
             <button type="button" id="btn-toggle-password" class="password-toggle-btn" title="Toggle password visibility">👁️</button>
           </div>
+          <div class="auth-aux-row" id="forgot-password-row">
+            <button type="button" id="btn-forgot-password" class="auth-link-btn">Forgot password?</button>
+          </div>
         </div>
 
         <!-- Role Select (Only shown in Create Account mode) -->
@@ -382,16 +435,81 @@
         <div style="background:#f8fafc; border:2px solid #000000; border-radius:12px; padding:12px; font-size:0.75rem; text-align:center; font-family:var(--font-mono, monospace); line-height:1.5; box-shadow:3px 3px 0px #000000;">
           🔒 <strong>Secure Access</strong><br>
           <span style="color:#64748b;">Role-based permissions with encrypted session tokens</span>
+          <div id="auth-backend-status" class="status-chip-row">Checking Supabase &amp; auth mode...</div>
+        </div>
+      </form>
+
+      <!-- Password Recovery Panel (Hidden by default) -->
+      <form id="forgot-password-form" style="display:none;">
+        <div class="recovery-panel-header">
+          <span class="recovery-panel-title">🔑 Reset Your Password</span>
+          <button type="button" id="btn-back-to-login" class="auth-link-btn">← Back to Sign In</button>
+        </div>
+
+        <div class="form-group">
+          <label class="form-label" for="reset-email-input">Registered Email or Operator ID</label>
+          <input type="email" id="reset-email-input" class="form-control" placeholder="e.g. aryan.pandey777hyd@gmail.com" required autocomplete="email">
+        </div>
+
+        <button type="button" id="btn-send-reset-code" class="auth-submit-btn" style="background:#0f172a !important;">
+          Send 6-Digit Reset Code
+        </button>
+
+        <div id="reset-step-2" style="display:none;">
+          <div class="form-group">
+            <label class="form-label" for="reset-code-input">6-Digit Verification Code</label>
+            <input type="text" id="reset-code-input" class="form-control" placeholder="Enter 6-digit code" maxlength="8" inputmode="numeric" autocomplete="one-time-code">
+          </div>
+
+          <div class="form-group">
+            <label class="form-label" for="reset-new-password">New Password (min 6 characters)</label>
+            <div class="password-wrap">
+              <input type="password" id="reset-new-password" class="form-control" placeholder="Choose a new password" autocomplete="new-password" style="padding-right: 42px;">
+              <button type="button" id="btn-toggle-reset-password" class="password-toggle-btn" title="Toggle new password visibility">👁️</button>
+            </div>
+          </div>
+
+          <button type="submit" id="btn-confirm-reset" class="auth-submit-btn">
+            Update Password &amp; Sign In
+          </button>
         </div>
       </form>
     </div>
   </div>
 
   <script>
-    // --- SUPABASE CLIENT INITIALIZATION ---
-    const SUPABASE_URL = 'https://frlrazzskbzmtlqrswjl.supabase.co';
-    const SUPABASE_KEY = window.SUPABASE_ANON_KEY || 'sb_publishable_bcmjO-FDpberqg7vt94Etw_0pSElRbx';
-    const supabaseClient = (window.supabase && SUPABASE_KEY) ? window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY) : null;
+    // --- SUPABASE CLIENT INITIALIZATION (HYDRATED DYNAMICALLY FROM SERVER METADATA) ---
+    let SUPABASE_URL = 'https://frlrazzskbzmtlqrswjl.supabase.co';
+    let SUPABASE_KEY = window.SUPABASE_ANON_KEY || 'sb_publishable_bcmjO-FDpberqg7vt94Etw_0pSElRbx';
+    let _supabaseClientInstance = null;
+    let _lastSupabaseSignature = `${SUPABASE_URL}|${SUPABASE_KEY}`;
+
+    function applyRuntimeSupabaseConfig(url, anonKey) {
+      const nextUrl = url || SUPABASE_URL;
+      const nextKey = anonKey || SUPABASE_KEY;
+      const nextSig = `${nextUrl}|${nextKey}`;
+      if (nextSig !== _lastSupabaseSignature) {
+        SUPABASE_URL = nextUrl;
+        SUPABASE_KEY = nextKey;
+        _lastSupabaseSignature = nextSig;
+        _supabaseClientInstance = null;
+      }
+    }
+
+    function getSupabaseClient() {
+      if (!_supabaseClientInstance && window.supabase && SUPABASE_KEY) {
+        _supabaseClientInstance = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
+      }
+      return _supabaseClientInstance;
+    }
+
+    async function waitForSupabaseClient(maxWaitMs = 3000) {
+      const started = Date.now();
+      while (!window.supabase && (Date.now() - started) < maxWaitMs) {
+        await new Promise(r => setTimeout(r, 50));
+      }
+      return getSupabaseClient();
+    }
 
     let authMode = 'login'; // 'login' | 'register'
     let selectedRole = 'coordinator';
@@ -462,9 +580,21 @@
       }
     });
 
-    function showError(msg) {
+    function showError(msg, linkUrl = null, linkLabel = null) {
       if (errorBanner && errorText) {
         errorText.textContent = msg;
+        const oldLink = errorBanner.querySelector('.auth-error-action-link');
+        if (oldLink) oldLink.remove();
+        if (linkUrl && linkLabel) {
+          const a = document.createElement('a');
+          a.href = linkUrl;
+          a.target = '_blank';
+          a.rel = 'noopener noreferrer';
+          a.className = 'auth-error-action-link';
+          a.textContent = ` ${linkLabel}`;
+          a.style.cssText = 'display:inline-block;margin-top:6px;color:#1d4ed8;text-decoration:underline;font-weight:800;';
+          errorBanner.appendChild(a);
+        }
         errorBanner.style.display = 'block';
       }
       hideSuccess();
@@ -493,7 +623,166 @@
       } catch (_) { return ''; }
     }
 
-    // Handle incoming OAuth callback parameters in URL
+      const standaloneForm = document.getElementById('standalone-login-form');
+      const forgotForm = document.getElementById('forgot-password-form');
+      const forgotRow = document.getElementById('forgot-password-row');
+
+      function openRecoveryPanel(prefillEmail = '') {
+        hideError();
+        hideSuccess();
+        if (standaloneForm) standaloneForm.style.display = 'none';
+        if (forgotForm) forgotForm.style.display = 'block';
+        const resetEmailInput = document.getElementById('reset-email-input');
+        if (resetEmailInput) {
+          resetEmailInput.value = (prefillEmail || inputUsername?.value || '').trim();
+          resetEmailInput.focus();
+        }
+      }
+
+      function closeRecoveryPanel() {
+        hideError();
+        if (forgotForm) forgotForm.style.display = 'none';
+        if (standaloneForm) standaloneForm.style.display = 'block';
+      }
+
+      document.getElementById('btn-forgot-password')?.addEventListener('click', () => {
+        openRecoveryPanel();
+      });
+
+      document.getElementById('btn-back-to-login')?.addEventListener('click', () => {
+        closeRecoveryPanel();
+      });
+
+      document.getElementById('btn-toggle-reset-password')?.addEventListener('click', () => {
+        const inp = document.getElementById('reset-new-password');
+        const btn = document.getElementById('btn-toggle-reset-password');
+        if (!inp || !btn) return;
+        if (inp.type === 'password') {
+          inp.type = 'text';
+          btn.textContent = '🙈';
+        } else {
+          inp.type = 'password';
+          btn.textContent = '👁️';
+        }
+      });
+
+      tabAdmin.addEventListener('click', () => {
+        if (forgotRow) forgotRow.style.display = 'none';
+        closeRecoveryPanel();
+      });
+      tabCoord.addEventListener('click', () => {
+        if (forgotRow) forgotRow.style.display = 'flex';
+        closeRecoveryPanel();
+      });
+
+      document.getElementById('btn-send-reset-code')?.addEventListener('click', async () => {
+        hideError();
+        hideSuccess();
+        const resetEmailInput = document.getElementById('reset-email-input');
+        const sendBtn = document.getElementById('btn-send-reset-code');
+        const emailVal = (resetEmailInput?.value || '').trim();
+        if (!emailVal) {
+          showError('Please enter your registered email address or operator ID first.');
+          return;
+        }
+
+        sendBtn.disabled = true;
+        sendBtn.textContent = '⏳ Generating 6-Digit Reset Code...';
+        try {
+          const res = await fetch('/api/auth/forgot-password', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ email: emailVal })
+          });
+          const data = await res.json();
+          if (!res.ok || !data.success) {
+            showError(data?.message || data?.error || 'Could not initiate password recovery.');
+            return;
+          }
+          document.getElementById('reset-step-2').style.display = 'block';
+          document.getElementById('reset-code-input')?.focus();
+          showSuccess(`${data.message} ${data.hint || ''}`.trim());
+        } catch (err) {
+          showError('Network error sending recovery request: ' + err.message);
+        } finally {
+          sendBtn.disabled = false;
+          sendBtn.textContent = 'Resend 6-Digit Reset Code';
+        }
+      });
+
+      forgotForm?.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        hideError();
+        hideSuccess();
+        const emailVal = (document.getElementById('reset-email-input')?.value || '').trim();
+        const codeVal = (document.getElementById('reset-code-input')?.value || '').trim();
+        const newPassVal = (document.getElementById('reset-new-password')?.value || '').trim();
+        const confirmBtn = document.getElementById('btn-confirm-reset');
+
+        if (!emailVal || !codeVal || !newPassVal) {
+          showError('Enter your email, 6-digit verification code, and new password.');
+          return;
+        }
+        if (newPassVal.length < 6) {
+          showError('New password must be at least 6 characters long.');
+          return;
+        }
+
+        confirmBtn.disabled = true;
+        confirmBtn.textContent = '⏳ Updating Password...';
+        try {
+          const res = await fetch('/api/auth/reset-password', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ email: emailVal, code: codeVal, newPassword: newPassVal })
+          });
+          const data = await res.json();
+          if (!res.ok || !data.success) {
+            showError(data?.error || 'Failed to verify reset code.');
+            return;
+          }
+
+          closeRecoveryPanel();
+          if (tabCoord) tabCoord.click();
+          if (inputUsername) inputUsername.value = emailVal;
+          if (inputPassword) {
+            inputPassword.value = '';
+            inputPassword.focus();
+          }
+          document.getElementById('reset-code-input').value = '';
+          document.getElementById('reset-new-password').value = '';
+          document.getElementById('reset-step-2').style.display = 'none';
+          showSuccess(data.message || 'Password updated! Sign in now with your new password.');
+        } catch (err) {
+          showError('Network error confirming password reset: ' + err.message);
+        } finally {
+          confirmBtn.disabled = false;
+          confirmBtn.textContent = 'Update Password & Sign In';
+        }
+      });
+
+      async function hydrateAuthBackendStatus() {
+        const statusEl = document.getElementById('auth-backend-status');
+        try {
+          const res = await fetch('/api/auth/provider-status?provider=google', { cache: 'no-store' });
+          const data = await res.json();
+          applyRuntimeSupabaseConfig(data.supabaseUrl, data.supabaseAnonKey);
+          if (statusEl) {
+            const modeText = data.operatingMode || 'DEMO_MODE';
+            const sbText = data.supabaseConfigured
+              ? (data.cloudAuthPermitted ? 'Supabase Auth: Active' : `Supabase DB: Configured (Paused in ${modeText})`)
+              : 'Supabase: Offline';
+            const gText = data.enabled ? 'Google OAuth: Ready' : 'Google OAuth: Disabled in Supabase';
+            statusEl.textContent = `${sbText} • ${gText}`;
+          }
+          return data;
+        } catch (_) {
+          if (statusEl) statusEl.textContent = 'Auth gateway status unavailable';
+          return null;
+        }
+      }
+
+      // Handle incoming OAuth callback parameters in URL (supports both PKCE ?code= and #access_token=)
     async function handleOAuthCallback() {
       const urlParams = new URLSearchParams(window.location.search);
 
@@ -522,14 +811,38 @@
         return;
       }
 
-      const accessToken = hashParams.get('access_token') || urlParams.get('access_token');
+      let accessToken = hashParams.get('access_token') || urlParams.get('access_token');
       const refreshToken = hashParams.get('refresh_token') || urlParams.get('refresh_token');
       const code = urlParams.get('code');
 
       if (accessToken || code) {
-        window.history.replaceState({}, document.title, window.location.pathname);
         showSuccess('Verifying Supabase OAuth credentials...');
         try {
+          await hydrateAuthBackendStatus();
+          // Complete browser-side PKCE code exchange while browser verifier & URL code exist
+          if (!accessToken && code) {
+            const sbClient = await waitForSupabaseClient();
+            if (sbClient) {
+              try {
+                const { data: sessData } = await sbClient.auth.getSession();
+                if (sessData?.session?.access_token) {
+                  accessToken = sessData.session.access_token;
+                } else {
+                  const { data: exchangeData, error: exchangeErr } = await sbClient.auth.exchangeCodeForSession(code);
+                  if (exchangeErr) {
+                    window.history.replaceState({}, document.title, window.location.pathname);
+                    showError(`Google OAuth PKCE exchange failed: ${exchangeErr.message}`);
+                    return;
+                  }
+                  accessToken = exchangeData?.session?.access_token || null;
+                }
+              } catch (pkceErr) {
+                console.warn('[OAuth PKCE Notice]', pkceErr.message);
+              }
+            }
+          }
+
+          window.history.replaceState({}, document.title, window.location.pathname);
           const res = await fetch('/api/auth/oauth-session', {
             method: 'POST',
             credentials: 'same-origin',
@@ -537,7 +850,7 @@
               'Content-Type': 'application/json',
               'x-auth-transport': 'cookie'
             },
-            body: JSON.stringify({ accessToken, refreshToken, code, cookieOnly: true })
+            body: JSON.stringify({ accessToken, refreshToken, code: accessToken ? undefined : code, cookieOnly: true })
           });
           const data = await res.json();
           if (!res.ok || !data.success) {
@@ -559,12 +872,12 @@
             sessionId: data.sessionId || ''
           }));
 
-          if (verifiedRole === 'unassigned') {
-            showError('Account authenticated, but role is UNASSIGNED. Contact an administrator to assign an operational role before accessing dashboards.');
+          if (verifiedRole === 'denied') {
+            showError('Account access has been denied by an administrator.');
             return;
           }
 
-          showSuccess('Authenticated via Supabase OAuth! Redirecting...');
+          showSuccess(`Authenticated via Supabase OAuth (${verifiedRole.toUpperCase()})! Redirecting...`);
           setTimeout(() => {
             window.location.replace(verifiedRole === 'admin' ? 'admin.html' : (verifiedRole === 'volunteer' ? 'volunteer.html' : 'index.html'));
           }, 400);
@@ -574,40 +887,60 @@
       }
     }
 
+    hydrateAuthBackendStatus();
     handleOAuthCallback();
 
-    // Google Login via Supabase Auth
+    // Google Login via Supabase Auth (PKCE flow + Demo/Provider diagnostics)
     document.getElementById('btn-google-login').addEventListener('click', async () => {
       const btn = document.getElementById('btn-google-login');
       const originalText = btn.innerHTML;
       btn.disabled = true;
-      btn.innerHTML = '⏳ Verifying Google OAuth Provider...';
+      btn.innerHTML = '⏳ Checking Google OAuth & Supabase...';
       hideError();
       hideSuccess();
 
       try {
-        const checkRes = await fetch('/api/auth/provider-status?provider=google');
+        const checkRes = await fetch('/api/auth/provider-status?provider=google', { cache: 'no-store' });
         const checkData = await checkRes.json();
+        applyRuntimeSupabaseConfig(checkData.supabaseUrl, checkData.supabaseAnonKey);
 
-        if (!checkData.enabled) {
+        if (checkData.cloudAuthPermitted === false) {
           btn.disabled = false;
           btn.innerHTML = originalText;
           showError(
-            `Google OAuth is currently not enabled in this Supabase project (frlrazzskbzmtlqrswjl). ` +
-            `Please sign in or create an account above using your email and password.`
+            `Google OAuth requires cloud access, which is paused in ${checkData.operatingMode || 'DEMO_MODE'}. ` +
+            `Switch DELTA_MODE=OPERATIONAL to enable Google Auth, or sign in with your email/password or Forgot Password below.`
           );
           if (inputUsername) inputUsername.focus();
           return;
         }
 
-        if (supabaseClient) {
-          const { data, error } = await supabaseClient.auth.signInWithOAuth({
+        if (!checkData.enabled) {
+          btn.disabled = false;
+          btn.innerHTML = originalText;
+          const dashUrl = checkData?.instructions?.dashboardUrl || `https://supabase.com/dashboard/project/${checkData.supabaseProject || 'frlrazzskbzmtlqrswjl'}/auth/providers`;
+          showError(
+            `Google OAuth is disabled in Supabase project (${checkData.supabaseProject || 'frlrazzskbzmtlqrswjl'}). ` +
+            `Enable Google under Authentication -> Providers in Supabase (with Google Client ID & Secret), or sign in with email/password below.`,
+            dashUrl,
+            'Open Supabase Auth Providers ->'
+          );
+          if (inputUsername) inputUsername.focus();
+          return;
+        }
+
+        const sbClient = await waitForSupabaseClient();
+        if (sbClient) {
+          const { error } = await sbClient.auth.signInWithOAuth({
             provider: 'google',
-            options: { redirectTo: window.location.origin + '/login.html' }
+            options: {
+              redirectTo: window.location.origin + '/login.html',
+              queryParams: { prompt: 'select_account' }
+            }
           });
           if (error) throw error;
         } else {
-          showError('Supabase client is offline. Please sign in with email/password.');
+          showError('Supabase browser SDK could not load (CDN unreachable). Please sign in with email and password.');
           btn.disabled = false;
           btn.innerHTML = originalText;
         }
@@ -721,14 +1054,15 @@
             sessionId: data.sessionId || ''
           }));
 
-          if (verifiedRole === 'unassigned') {
-            showError('Account authenticated, but role is UNASSIGNED. Access to operational dashboards is restricted until an administrator assigns a role.');
+          if (verifiedRole === 'denied') {
+            showError('Account access has been denied by an administrator.');
             return;
           }
 
-          if (supabaseClient && data.supabaseSession?.accessToken) {
+          const sbClientForSession = getSupabaseClient();
+          if (sbClientForSession && data.supabaseSession?.accessToken) {
             try {
-              await supabaseClient.auth.setSession({
+              await sbClientForSession.auth.setSession({
                 access_token: data.supabaseSession.accessToken,
                 refresh_token: ''
               });
@@ -766,7 +1100,7 @@
       if (!target || typeof target !== 'string') return null;
       // Open Redirect Protection: Block protocol schemes and domain escaping
       if (target.includes('://') || target.startsWith('//') || target.startsWith('javascript:')) return null;
-      const allowed = ['index.html', 'admin.html', 'volunteer.html', 'app.html', 'signage.html', '/index.html', '/admin.html', '/volunteer.html', '/app.html', '/signage.html', '/'];
+      const allowed = ['index.html', 'admin.html', 'volunteer.html', 'signage.html', '/index.html', '/admin.html', '/volunteer.html', '/signage.html', '/'];
       const baseTarget = target.split('?')[0].split('#')[0];
       if (allowed.includes(baseTarget)) {
         return target;
@@ -819,8 +1153,8 @@
           .then(data => {
             if (data && data.success && data.user) {
               const userRole = String(data.user.role || '').toLowerCase();
-              if (userRole === 'unassigned') {
-                showError('Account authenticated, but role is UNASSIGNED. Access to operational dashboards is restricted until an administrator assigns a role.');
+              if (userRole === 'denied') {
+                showError('Account access has been denied by an administrator.');
                 return;
               }
               const safeRedirect = getSanitizedRedirectUrl();

@@ -9,9 +9,16 @@ and alerts coordinators & volunteers when room is FULL or EMPTY.
 import sys
 import os
 import time
+import hashlib
+import statistics
+from collections import deque
 import random
 import argparse
 import requests
+
+SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+REPO_ROOT = os.path.dirname(SCRIPT_DIR)
+YUNET_MODEL_PATH = os.path.join(SCRIPT_DIR, "models", "face_detection_yunet_2023mar.onnx")
 
 def build_device_headers():
     ts = str(int(time.time() * 1000))
@@ -33,22 +40,55 @@ DEFAULT_HALL_NAME = "Turing Hall"
 def parse_args():
     parser = argparse.ArgumentParser(description="DELTA Engine CCTV Room Density Perception")
     parser.add_argument("--camera", type=int, default=0, help="Camera device index (default: 0)")
+    parser.add_argument("--camera-id", type=str, default="", help="Logical camera identifier for cross-camera path corroboration")
+    parser.add_argument("--edge-zone", type=str, default="SOUTH", help="Mounting wall / doorway orientation (NORTH|SOUTH|EAST|WEST|DOOR)")
+    parser.add_argument("--calibration-walk", action="store_true", help="Enable pre-event calibration walk transition matching")
     parser.add_argument("--capacity", type=int, default=DEFAULT_CAPACITY, help="Room seat capacity (default: 25)")
     parser.add_argument("--hall", type=str, default=DEFAULT_HALL_ID, help="Hall ID (default: hall-1)")
     parser.add_argument("--api", type=str, default=DEFAULT_API_URL, help="Target DELTA server endpoint")
     parser.add_argument("--demo", action="store_true", help="Force synthetic demo test mode")
+    parser.add_argument("--headless", action="store_true", help="Run without OpenCV GUI window (for headless/automated verification)")
+    parser.add_argument("--frames", type=int, default=0, help="Stop cleanly after processing N frames (0 = continuous)")
+    parser.add_argument("--conf", type=float, default=0.60, help="Detection confidence threshold (default: 0.60)")
     return parser.parse_args()
 
-def init_detector():
-    """Initializes multi-scale Haar Cascade face detectors tuned strictly for head area."""
-    frontal = cv2.CascadeClassifier(cv2.data.haarcascades + 'haarcascade_frontalface_default.xml')
-    alt = cv2.CascadeClassifier(cv2.data.haarcascades + 'haarcascade_frontalface_alt2.xml')
-    profile = cv2.CascadeClassifier(cv2.data.haarcascades + 'haarcascade_profileface.xml')
-    return {
-        'frontal': frontal,
-        'alt': alt,
-        'profile': profile
-    }
+def init_detector(score_threshold=0.60):
+    """Initializes neural YuNet (OpenCV 5.0+ compatible) with safe Haar Cascade fallback."""
+    detectors = {'mode': 'none', 'yunet': None, 'frontal': None, 'alt': None, 'profile': None}
+
+    # 1. Primary: YuNet Neural Face Detector (works cleanly on OpenCV 4.8+ and 5.0+)
+    if hasattr(cv2, 'FaceDetectorYN') and os.path.exists(YUNET_MODEL_PATH):
+        try:
+            detectors['yunet'] = cv2.FaceDetectorYN.create(
+                YUNET_MODEL_PATH, "", (640, 480), float(score_threshold), 0.30, 500
+            )
+            detectors['mode'] = 'yunet-neural'
+            return detectors
+        except Exception as e:
+            print(f"⚠️ YuNet initialization fallback: {e}")
+
+    # 2. Safe Haar Cascade fallback (only when cv2.CascadeClassifier & XML files exist)
+    cascade_cls = getattr(cv2, 'CascadeClassifier', None)
+    cascades_dir = getattr(getattr(cv2, 'data', None), 'haarcascades', '')
+    if cascade_cls is not None and cascades_dir and os.path.isdir(cascades_dir):
+        def safe_load(xml_name):
+            p = os.path.join(cascades_dir, xml_name)
+            if os.path.exists(p):
+                c = cascade_cls(p)
+                if c is not None and not c.empty():
+                    return c
+            return None
+        detectors['frontal'] = safe_load('haarcascade_frontalface_default.xml')
+        detectors['alt'] = safe_load('haarcascade_frontalface_alt2.xml')
+        detectors['profile'] = safe_load('haarcascade_profileface.xml')
+        if any([detectors['frontal'], detectors['alt'], detectors['profile']]):
+            detectors['mode'] = 'haar-cascade'
+            return detectors
+
+    # 3. Edge Fallback: MOG2 foreground person silhouette detector
+    detectors['bg'] = cv2.createBackgroundSubtractorMOG2(history=300, varThreshold=32, detectShadows=True)
+    detectors['mode'] = 'mog2-silhouette'
+    return detectors
 
 def compute_iou(boxA, boxB):
     xA = max(boxA[0], boxB[0])
@@ -70,68 +110,136 @@ def nms_boxes(boxes, scores, iou_thresh=0.30):
         idxs = [i for i in idxs if compute_iou(boxes[current], boxes[i]) < iou_thresh]
     return [boxes[i] for i in keep]
 
-def detect_heads(gray, detectors):
-    """Detects heads across room with multi-scale frontal and profile cascades, strictly head area only."""
+def detect_heads(frame, detectors):
+    """Detects faces/heads cleanly using YuNet neural inference, safe Haar fallback, or MOG2 silhouettes."""
+    h_img, w_img = frame.shape[:2]
+    gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+    mean_lum = float(np.mean(gray))
+    # Lens covered / complete blackout or flash saturation guard
+    if mean_lum < 10.0 or mean_lum > 248.0:
+        return [], [], True
+
+    mode = detectors.get('mode', 'none')
     raw_boxes = []
     scores = []
 
-    # 1. Frontal face default (sensitive, finds distant heads down to 20x20)
-    f1 = detectors['frontal'].detectMultiScale(
-        gray, scaleFactor=1.06, minNeighbors=3, minSize=(20, 20), maxSize=(240, 240)
-    )
-    for (x, y, w, h) in f1:
-        raw_boxes.append((int(x), int(y), int(w), int(h)))
-        scores.append(1.0)
+    if mode == 'yunet-neural' and detectors.get('yunet') is not None:
+        det = detectors['yunet']
+        det.setInputSize((w_img, h_img))
+        ok, faces = det.detect(frame)
+        if ok and faces is not None:
+            for face in faces:
+                bx, by, bw, bh = int(face[0]), int(face[1]), int(face[2]), int(face[3])
+                conf = float(face[-1])
+                if bw >= 16 and bh >= 16:
+                    raw_boxes.append((max(0, bx), max(0, by), min(w_img - max(0, bx), bw), min(h_img - max(0, by), bh)))
+                    scores.append(conf)
+        return raw_boxes, scores, False
 
-    # 2. Frontal face alt2 (high precision, confirms frontal attendees)
-    if not detectors['alt'].empty():
-        f2 = detectors['alt'].detectMultiScale(
-            gray, scaleFactor=1.06, minNeighbors=3, minSize=(20, 20), maxSize=(240, 240)
-        )
-        for (x, y, w, h) in f2:
-            raw_boxes.append((int(x), int(y), int(w), int(h)))
-            scores.append(1.2)
+    if mode == 'haar-cascade':
+        if detectors.get('frontal') is not None:
+            for (x, y, w, h) in detectors['frontal'].detectMultiScale(gray, scaleFactor=1.06, minNeighbors=4, minSize=(22, 22), maxSize=(260, 260)):
+                raw_boxes.append((int(x), int(y), int(w), int(h)))
+                scores.append(0.85)
+        if detectors.get('alt') is not None:
+            for (x, y, w, h) in detectors['alt'].detectMultiScale(gray, scaleFactor=1.06, minNeighbors=4, minSize=(22, 22), maxSize=(260, 260)):
+                raw_boxes.append((int(x), int(y), int(w), int(h)))
+                scores.append(0.95)
+        if detectors.get('profile') is not None:
+            for (x, y, w, h) in detectors['profile'].detectMultiScale(gray, scaleFactor=1.08, minNeighbors=4, minSize=(24, 24), maxSize=(260, 260)):
+                raw_boxes.append((int(x), int(y), int(w), int(h)))
+                scores.append(0.80)
+        if not raw_boxes:
+            return [], [], False
+        filtered = nms_boxes(raw_boxes, scores, iou_thresh=0.30)
+        return [(max(0, x), max(0, y - int(w * 0.08)), w, int(w * 1.20)) for (x, y, w, h) in filtered], scores[:len(filtered)], False
 
-    # 3. Profile face (for attendees turned towards screens or neighbors)
-    if not detectors['profile'].empty():
-        f3 = detectors['profile'].detectMultiScale(
-            gray, scaleFactor=1.08, minNeighbors=3, minSize=(22, 22), maxSize=(240, 240)
-        )
-        for (x, y, w, h) in f3:
-            raw_boxes.append((int(x), int(y), int(w), int(h)))
-            scores.append(0.9)
+    if mode == 'mog2-silhouette' and detectors.get('bg') is not None:
+        fg = detectors['bg'].apply(frame)
+        _, thresh = cv2.threshold(fg, 210, 255, cv2.THRESH_BINARY)
+        kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))
+        cleaned = cv2.morphologyEx(cv2.morphologyEx(thresh, cv2.MORPH_OPEN, kernel), cv2.MORPH_DILATE, kernel)
+        contours, _ = cv2.findContours(cleaned, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        for cnt in contours:
+            area = cv2.contourArea(cnt)
+            if 900 < area < (w_img * h_img * 0.65):
+                x, y, w, h = cv2.boundingRect(cnt)
+                raw_boxes.append((x, y, w, h))
+                scores.append(0.65)
+        return raw_boxes, scores, False
 
-    if not raw_boxes:
-        return []
+    return [], [], False
 
-    # Apply NMS
-    filtered = nms_boxes(raw_boxes, scores, iou_thresh=0.30)
+def compute_edge_zone(cx, cy, frame_w, frame_h, fallback="DOOR"):
+    nx = cx / float(max(1, frame_w))
+    ny = cy / float(max(1, frame_h))
+    if nx <= 0.20:
+        return "WEST"
+    if nx >= 0.80:
+        return "EAST"
+    if ny <= 0.22:
+        return "NORTH"
+    if ny >= 0.78:
+        return "SOUTH"
+    return fallback
 
-    # Clamp strictly to head/face area: height = 1.20 * width, centered
-    final_heads = []
-    for (x, y, w, h) in filtered:
-        head_w = w
-        head_h = int(w * 1.20)
-        head_x = max(0, x)
-        head_y = max(0, y - int(head_h * 0.08))
-        final_heads.append((head_x, head_y, head_w, head_h))
+def extract_anonymous_signature(frame, box, session_salt="delta-local-salt"):
+    """
+    Computes an ephemeral, non-reversible 8-bin quantized torso appearance vector
+    plus salted SHA-256 track token for offline multi-camera transition matching.
+    Zero face crops or raw pixel images leave this device.
+    """
+    h_img, w_img = frame.shape[:2]
+    x, y, w, h = [int(v) for v in box]
+    # Sample region just below head bounding box (upper torso clothing region)
+    ty1 = max(0, min(h_img - 2, y + int(h * 1.05)))
+    ty2 = max(ty1 + 2, min(h_img, y + int(h * 2.55)))
+    tx1 = max(0, x - int(w * 0.25))
+    tx2 = max(tx1 + 2, min(w_img, x + w + int(w * 0.25)))
+    roi = frame[ty1:ty2, tx1:tx2]
+    if roi is None or roi.size == 0:
+        roi = frame[max(0, y):max(2, min(h_img, y + h)), max(0, x):max(2, min(w_img, x + w))]
+    if roi is None or roi.size == 0:
+        return None, [0.125] * 8
 
-    return final_heads
+    hsv = cv2.cvtColor(roi, cv2.COLOR_BGR2HSV)
+    hist_h = cv2.calcHist([hsv], [0], None, [6], [0, 180]).flatten()
+    hist_s = cv2.calcHist([hsv], [1], None, [2], [0, 256]).flatten()
+    vec = np.concatenate([hist_h, hist_s]).astype(np.float32)
+    norm = float(np.linalg.norm(vec))
+    if norm > 1e-6:
+        vec = vec / norm
+    else:
+        vec = np.full(8, 1.0 / np.sqrt(8.0), dtype=np.float32)
+    quant = [round(float(v), 4) for v in vec]
+    quant_bytes = ",".join(f"{int(v * 20)}" for v in quant)
+    tok = "reid_" + hashlib.sha256(f"{session_salt}:{quant_bytes}".encode("utf-8")).hexdigest()[:12]
+    return tok, quant
 
 class HeadCentroidTracker:
     def __init__(self, max_lost=4):
-        self.tracks = {} # track_id -> {'box': [x,y,w,h], 'lost': 0, 'seen': 1}
+        self.tracks = {} # track_id -> {'box': [x,y,w,h], 'lost': 0, 'seen': 1, 'token': str, 'vec': list}
         self.next_id = 1
         self.max_lost = max_lost
 
     def update(self, detected_boxes):
+        if not detected_boxes:
+            # Decay existing tracks across short blinks before releasing count cleanly to 0
+            kept = {}
+            for tid, track in self.tracks.items():
+                track['lost'] += 1
+                if track['lost'] <= self.max_lost:
+                    kept[tid] = track
+            self.tracks = kept
+            return [t['box'] for t in self.tracks.values() if t['seen'] >= 2 and t['lost'] <= 2]
+
         updated = {}
         unmatched = list(range(len(detected_boxes)))
 
         for tid, track in list(self.tracks.items()):
             tx, ty, tw, th = track['box']
             tcx, tcy = tx + tw / 2.0, ty + th / 2.0
-            best_dist = 60.0
+            best_dist = 80.0
             best_idx = -1
 
             for idx in unmatched:
@@ -146,10 +254,10 @@ class HeadCentroidTracker:
                 unmatched.remove(best_idx)
                 bx, by, bw, bh = detected_boxes[best_idx]
                 # Exponential smoothing
-                nx = int(tx * 0.70 + bx * 0.30)
-                ny = int(ty * 0.70 + by * 0.30)
-                nw = int(tw * 0.70 + bw * 0.30)
-                nh = int(th * 0.70 + bh * 0.30)
+                nx = int(tx * 0.65 + bx * 0.35)
+                ny = int(ty * 0.65 + by * 0.35)
+                nw = int(tw * 0.65 + bw * 0.35)
+                nh = int(th * 0.65 + bh * 0.35)
                 updated[tid] = {'box': (nx, ny, nw, nh), 'lost': 0, 'seen': track['seen'] + 1}
             else:
                 track['lost'] += 1
@@ -161,7 +269,7 @@ class HeadCentroidTracker:
             self.next_id += 1
 
         self.tracks = updated
-        return [t['box'] for t in self.tracks.values() if t['seen'] >= 2 or (t['seen'] >= 1 and t['lost'] == 0)]
+        return [t['box'] for t in self.tracks.values() if t['seen'] >= 2 or (t['seen'] >= 1 and len(detected_boxes) > 0 and t['lost'] == 0)]
 
 def draw_hud(frame, people_count, capacity, occupied_pct, empty_pct, status, source_name):
     """Draws rich Neubrutalist HUD with % Occupied and % Empty metrics directly on frame."""
@@ -248,13 +356,16 @@ def run_vision_loop():
 
     print("=================================================================")
     print("⚡ DELTA ENGINE — CCTV ROOM OCCUPANCY PERCEPTION")
-    print(f"📹 Hardware Device: Zebronics ZEB-CRYSTAL PRO (Index: {camera_idx})")
+    print(f"📹 Hardware Device: Webcam Index {camera_idx} | Mode: {args.hall}")
+    detectors = init_detector(args.conf)
+    print(f"🧠 Vision Engine:   {detectors['mode']} (Conf >= {args.conf:.2f})")
     print(f"🎯 Target Venue: {DEFAULT_HALL_NAME} ({hall_id}) | Capacity: {capacity} pax")
     print(f"📡 API Endpoint: {api_url}")
     print("=================================================================\n")
 
-    detectors = init_detector()
-    tracker = HeadCentroidTracker()
+    tracker = HeadCentroidTracker(max_lost=4)
+    count_window = deque(maxlen=5)
+    session = requests.Session()
 
     # Try opening webcam
     cap = None
@@ -270,47 +381,60 @@ def run_vision_loop():
             print("⚠️ No physical camera found on index 0 or 1. Starting in High-Fidelity Synthetic Simulation Mode...")
             use_synthetic = True
         else:
-            # Set Zebronics 480p resolution (640x480)
+            # Set 480p resolution (640x480) for crisp low-latency processing
             cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
             cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
-            print("✅ Zebronics ZEB-CRYSTAL PRO 480p stream initialized at 640x480!")
+            print("✅ Hardware webcam stream initialized at 640x480!")
 
     last_post_time = 0
-    POST_INTERVAL_SEC = 1.0  # Stream telemetry to server every 1s
+    POST_INTERVAL_SEC = 1.0  # Heartbeat post interval
     simulated_attendees = 0
     last_status = None
+    last_posted_count = -1
+    last_warn_time = 0
+    frame_counter = 0
 
-    window_name = "DELTA ENGINE - CCTV Room Perception (Zebronics Crystal Pro 480p)"
-    cv2.namedWindow(window_name, cv2.WINDOW_AUTOSIZE)
+    window_name = "DELTA ENGINE - CCTV Room Perception"
+    if not args.headless:
+        cv2.namedWindow(window_name, cv2.WINDOW_AUTOSIZE)
 
     try:
         while True:
+            frame_counter += 1
             if not use_synthetic and cap and cap.isOpened():
                 ret, frame = cap.read()
-                if not ret:
+                if not ret or frame is None:
                     time.sleep(0.05)
                     continue
-                # Ensure 640x480
                 frame = cv2.resize(frame, (640, 480))
             else:
                 # Generate realistic simulation backdrop
                 frame = np.zeros((480, 640, 3), dtype=np.uint8)
-                frame[:] = (32, 28, 25) # Dark room
-                # Grid room rows
+                frame[:] = (32, 28, 25)
                 for row_y in range(120, 360, 50):
                     cv2.line(frame, (40, row_y), (600, row_y), (50, 45, 40), 2)
                     for col_x in range(60, 600, 60):
                         cv2.rectangle(frame, (col_x - 15, row_y - 20), (col_x + 15, row_y + 10), (70, 60, 50), 1)
 
-            # Multi-scale Head Detection (strictly head/face area only)
-            gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
-            raw_heads = detect_heads(gray, detectors)
-            tracked_boxes = tracker.update(raw_heads)
+            # High-accuracy head/face detection with lens blockage defense & median smoothing
+            t_inf0 = time.perf_counter()
+            raw_heads, conf_scores, lens_blocked = detect_heads(frame, detectors)
+            inf_ms = (time.perf_counter() - t_inf0) * 1000.0
+            if lens_blocked:
+                tracker = HeadCentroidTracker(max_lost=4)
+                tracked_boxes = []
+                count_window.clear()
+                stabilized_detected = 0
+            else:
+                tracked_boxes = tracker.update(raw_heads)
+                count_window.append(len(tracked_boxes))
+                stabilized_detected = int(round(statistics.median(count_window))) if count_window else 0
 
-            total_people = len(tracked_boxes) + simulated_attendees
+            total_people = stabilized_detected + simulated_attendees
 
-            # Calculate metrics
-            occupied_pct = min(100, int((total_people / capacity) * 100)) if capacity > 0 else 0
+            # Calculate exact metrics (plus bounded bar %)
+            exact_occupied_pct = round((total_people / capacity) * 100.0, 1) if capacity > 0 else 0.0
+            occupied_pct = min(100, int(round(exact_occupied_pct)))
             empty_pct = max(0, 100 - occupied_pct)
 
             if occupied_pct >= 95:
@@ -355,31 +479,74 @@ def run_vision_loop():
             # Draw HUD
             frame = draw_hud(frame, total_people, capacity, occupied_pct, empty_pct, status, "Zebronics Crystal Pro")
 
-            # Display frame
-            cv2.imshow(window_name, frame)
+            # Display frame (when GUI enabled)
+            if not args.headless:
+                cv2.imshow(window_name, frame)
 
-            # Telemetry dispatch to DELTA Engine Server
+            # Telemetry dispatch to DELTA Engine Server immediately on change or 1s heartbeat
             now = time.time()
-            if now - last_post_time >= POST_INTERVAL_SEC or status != last_status:
+            count_changed = (total_people != last_posted_count)
+            if (count_changed and (now - last_post_time >= 0.35)) or (now - last_post_time >= POST_INTERVAL_SEC) or (status != last_status):
                 last_post_time = now
                 last_status = status
+                last_posted_count = total_people
+
+                # Build ephemeral anonymous Re-ID tracklets (max 12 per tick) for camera path corroboration
+                fh, fw = frame.shape[:2]
+                default_edge = getattr(args, "edge_zone", "SOUTH") or "SOUTH"
+                tracklets = []
+                for idx, box in enumerate(tracked_boxes[:12]):
+                    bx, by, bw, bh = box
+                    tok, sig_vec = extract_anonymous_signature(frame, box)
+                    edge_z = compute_edge_zone(bx + bw / 2.0, by + bh / 2.0, fw, fh, fallback=default_edge)
+                    tracklets.append({
+                        "token": tok or f"anon_{hall_id}_{idx}",
+                        "signatureVec": sig_vec,
+                        "edgeZone": edge_z,
+                        "state": "ACTIVE",
+                        "ts": int(now * 1000)
+                    })
+
+                cam_logical_id = getattr(args, "camera_id", "") or f"pc-webcam-{camera_idx}"
                 payload = {
                     "hallId": hall_id,
+                    "cameraId": cam_logical_id,
+                    "edgeZone": default_edge,
+                    "calibrationWalk": bool(getattr(args, "calibration_walk", False)),
+                    "tracklets": tracklets,
                     "peopleDetected": total_people,
                     "capacity": capacity,
                     "occupiedPercent": occupied_pct,
+                    "exactOccupiedPercent": exact_occupied_pct,
                     "emptyPercent": empty_pct,
                     "status": status,
-                    "source": "Zebronics ZEB-CRYSTAL PRO 480p CCTV"
+                    "detectionEngine": detectors['mode'],
+                    "inferenceMs": round(inf_ms, 2),
+                    "lensBlocked": lens_blocked,
+                    "timestamp": int(now * 1000),
+                    "physicalCamera": (not use_synthetic),
+                    "isSimulatedFrame": bool(use_synthetic),
+                    "source": (f"USB Camera Index {camera_idx}" if not use_synthetic else "Synthetic Simulation Backdrop (No Physical Camera)")
                 }
                 try:
-                    res = requests.post(api_url, json=payload, headers=build_device_headers(), timeout=0.8)
+                    res = session.post(api_url, json=payload, headers=build_device_headers(), timeout=1.0)
                     if res.status_code == 200:
                         icon = "🔴" if status == "ROOM_FULL" else "⚪" if status == "EMPTY" else "🟢"
-                        print(f"{icon} [CCTV POST] Occupied: {occupied_pct}% | Empty: {empty_pct}% | Count: {total_people}/{capacity} | Status: {status}")
+                        print(f"{icon} [CCTV {detectors['mode']}] {inf_ms:.1f}ms | Occupied: {exact_occupied_pct}% | Empty: {empty_pct}% | Count: {total_people}/{capacity} | {status}")
+                    elif now - last_warn_time > 5.0:
+                        last_warn_time = now
+                        print(f"⚠️ [CCTV POST HTTP {res.status_code}] {res.text[:100]}")
                 except Exception as e:
-                    # Non-blocking if server temporarily offline
-                    pass
+                    if now - last_warn_time > 5.0:
+                        last_warn_time = now
+                        print(f"⚠️ [CCTV POST Network] {e}")
+
+            if args.frames > 0 and frame_counter >= args.frames:
+                break
+
+            if args.headless:
+                time.sleep(0.05)
+                continue
 
             # Key handling
             key = cv2.waitKey(15) & 0xFF
@@ -402,9 +569,14 @@ def run_vision_loop():
                 print("🧹 Cleared simulated attendees & head tracks.")
 
     finally:
+        try:
+            session.close()
+        except Exception:
+            pass
         if cap and cap.isOpened():
             cap.release()
-        cv2.destroyAllWindows()
+        if not args.headless:
+            cv2.destroyAllWindows()
         print("CCTV agent exited cleanly.")
 
 if __name__ == "__main__":

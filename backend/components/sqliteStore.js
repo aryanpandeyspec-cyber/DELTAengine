@@ -2,6 +2,7 @@
 // Guarantees zero data loss across power cuts, sudden unplugs, and process crashes.
 // Uses Node 24's built-in native node:sqlite engine (Zero external npm dependencies).
 
+const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 
@@ -10,6 +11,21 @@ const DB_FILE = path.join(DATA_DIR, 'delta_engine.sqlite');
 
 let db = null;
 let isInitialized = false;
+let stmtCache = new Map();
+
+/**
+ * Returns a cached native SQLite Statement for hot-path operations.
+ * Cache is cleared automatically when the DB closes or test DB swaps.
+ */
+function getStmt(sql) {
+  if (!db) return null;
+  let stmt = stmtCache.get(sql);
+  if (!stmt) {
+    stmt = db.prepare(sql);
+    stmtCache.set(sql, stmt);
+  }
+  return stmt;
+}
 
 function initSqliteStore() {
   if (isInitialized && db) return db;
@@ -19,12 +35,15 @@ function initSqliteStore() {
       fs.mkdirSync(DATA_DIR, { recursive: true });
     }
 
+    stmtCache.clear();
     const { DatabaseSync } = require('node:sqlite');
     db = new DatabaseSync(DB_FILE);
 
-    // 1. Enable Write-Ahead Logging (WAL) for maximum concurrency and power-loss resilience
+    // 1. Enable Write-Ahead Logging (WAL), busy timeout, and automatic checkpointing
     db.exec('PRAGMA journal_mode = WAL;');
     db.exec('PRAGMA synchronous = NORMAL;');
+    db.exec('PRAGMA busy_timeout = 5000;');
+    db.exec('PRAGMA wal_autocheckpoint = 1000;');
     db.exec('PRAGMA foreign_keys = ON;');
 
     // 2. Schema: Sensor Telemetry History
@@ -142,6 +161,39 @@ function initSqliteStore() {
       CREATE INDEX IF NOT EXISTS idx_authorized_roles_role ON authorized_roles(role);
     `);
 
+    // 11. Schema: Short-Lived Password Reset Codes (SHA-256 hashed, single-use, bounded)
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS password_resets (
+        email TEXT PRIMARY KEY,
+        code_hash TEXT NOT NULL,
+        expires_at INTEGER NOT NULL,
+        attempts INTEGER NOT NULL DEFAULT 0,
+        request_count INTEGER NOT NULL DEFAULT 1,
+        window_start INTEGER NOT NULL,
+        created_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_password_resets_expires ON password_resets(expires_at);
+    `);
+
+    // 12. Schema: Persistent Salted Scrypt Password Overrides (Self-Reset & Admin Reset)
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS operator_password_overrides (
+        identity_key TEXT PRIMARY KEY,
+        password_hash TEXT NOT NULL,
+        updated_at INTEGER NOT NULL,
+        source TEXT NOT NULL
+      );
+    `);
+
+    // 13. Schema: Persistent Multi-Venue Floorplan & Camera Topology State
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS spatial_topology_state (
+        key TEXT PRIMARY KEY,
+        value_json TEXT NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+    `);
+
     const defaultAuthorized = [
       { key: 'admin@delta-engine.in', role: 'ADMIN', title: 'Super Admin & Systems Commander', source: 'SYSTEM_SEED' },
       { key: 'aryan.pandey777hyd@gmail.com', role: 'ADMIN', title: 'Lead Architect & Systems Commander', source: 'SYSTEM_SEED' },
@@ -168,10 +220,7 @@ function initSqliteStore() {
     const seedStmt = db.prepare(`
       INSERT INTO authorized_roles (identity_key, role, title, source, created_at, updated_at)
       VALUES (?, ?, ?, ?, ?, ?)
-      ON CONFLICT(identity_key) DO UPDATE SET
-        role = excluded.role,
-        title = excluded.title,
-        updated_at = excluded.updated_at
+      ON CONFLICT(identity_key) DO NOTHING
     `);
 
     const now = Date.now();
@@ -196,7 +245,7 @@ function initSqliteStore() {
 function recordCameraTick(data) {
   if (!db && !initSqliteStore()) return false;
   try {
-    const stmt = db.prepare(`
+    const stmt = getStmt(`
       INSERT INTO sensor_telemetry (hall_id, camera_id, people_detected, capacity, occupied_percent, status, source)
       VALUES (?, ?, ?, ?, ?, ?, ?)
     `);
@@ -222,7 +271,7 @@ function recordCameraTick(data) {
 function recordDoorPassage(gateId, direction, currentCount) {
   if (!db && !initSqliteStore()) return false;
   try {
-    const stmt = db.prepare(`
+    const stmt = getStmt(`
       INSERT INTO door_passages (gate_id, direction, current_count)
       VALUES (?, ?, ?)
     `);
@@ -290,6 +339,10 @@ function getStorageMetrics() {
     const passageCount = db.prepare('SELECT COUNT(*) as count FROM door_passages').get()?.count || 0;
     const shiftCount = db.prepare('SELECT COUNT(*) as count FROM venue_shifts').get()?.count || 0;
     const auditCount = db.prepare('SELECT COUNT(*) as count FROM compliance_audits').get()?.count || 0;
+    const telemetryCursor = getSyncCursor('telemetry');
+    const passageCursor = getSyncCursor('door_passage');
+    const pendingTelemetry = db.prepare('SELECT COUNT(*) as count FROM sensor_telemetry WHERE id > ?').get(telemetryCursor)?.count || 0;
+    const pendingPassages = db.prepare('SELECT COUNT(*) as count FROM door_passages WHERE id > ?').get(passageCursor)?.count || 0;
 
     return {
       status: 'ACTIVE',
@@ -300,10 +353,91 @@ function getStorageMetrics() {
         doorPassages: passageCount,
         venueShifts: shiftCount,
         complianceAudits: auditCount
+      },
+      outbox: {
+        telemetryCursor,
+        passageCursor,
+        pendingTelemetry,
+        pendingPassages,
+        totalPending: pendingTelemetry + pendingPassages
       }
     };
   } catch (err) {
     return { status: 'ERROR', error: err.message };
+  }
+}
+
+/**
+ * Retrieves pending (unsynced) record counts relative to persisted sync cursors.
+ */
+function getOutboxPendingCounts() {
+  if (!db && !initSqliteStore()) return { telemetry: 0, passages: 0, total: 0, telemetryCursor: 0, passageCursor: 0 };
+  try {
+    const telemetryCursor = getSyncCursor('telemetry');
+    const passageCursor = getSyncCursor('door_passage');
+    const telemetry = getStmt('SELECT COUNT(*) as count FROM sensor_telemetry WHERE id > ?').get(telemetryCursor)?.count || 0;
+    const passages = getStmt('SELECT COUNT(*) as count FROM door_passages WHERE id > ?').get(passageCursor)?.count || 0;
+    return { telemetry, passages, total: telemetry + passages, telemetryCursor, passageCursor };
+  } catch (err) {
+    return { telemetry: 0, passages: 0, total: 0, telemetryCursor: 0, passageCursor: 0 };
+  }
+}
+
+/**
+ * Bounded storage maintenance: removes synced telemetry/passage rows beyond retention window
+ * while enforcing an absolute offline safety ceiling and checkpointing WAL pages.
+ */
+function pruneSyncedHistory(maxRetainedRows = 50000, maxUnsyncedCeiling = 100000) {
+  if (!db && !initSqliteStore()) return { telemetryDeleted: 0, passagesDeleted: 0, shiftsDeleted: 0, auditsDeleted: 0 };
+  try {
+    const telemetryCursor = getSyncCursor('telemetry');
+    const passageCursor = getSyncCursor('door_passage');
+    let telemetryDeleted = 0;
+    let passagesDeleted = 0;
+    let shiftsDeleted = 0;
+    let auditsDeleted = 0;
+
+    const telStats = getStmt('SELECT COUNT(*) as cnt, MAX(id) as maxId FROM sensor_telemetry').get();
+    if (telStats && telStats.cnt > maxRetainedRows && telemetryCursor > 0) {
+      const keepFloor = Math.min(telemetryCursor, Math.max(0, (telStats.maxId || 0) - maxRetainedRows));
+      if (keepFloor > 0) {
+        telemetryDeleted += getStmt('DELETE FROM sensor_telemetry WHERE id <= ?').run(keepFloor)?.changes || 0;
+      }
+    }
+    const telOverflowFloor = (telStats?.maxId || 0) - maxUnsyncedCeiling;
+    if (telStats && telStats.cnt > maxUnsyncedCeiling && telOverflowFloor > 0) {
+      telemetryDeleted += getStmt('DELETE FROM sensor_telemetry WHERE id <= ?').run(telOverflowFloor)?.changes || 0;
+    }
+
+    const doorStats = getStmt('SELECT COUNT(*) as cnt, MAX(id) as maxId FROM door_passages').get();
+    if (doorStats && doorStats.cnt > maxRetainedRows && passageCursor > 0) {
+      const keepFloor = Math.min(passageCursor, Math.max(0, (doorStats.maxId || 0) - maxRetainedRows));
+      if (keepFloor > 0) {
+        passagesDeleted += getStmt('DELETE FROM door_passages WHERE id <= ?').run(keepFloor)?.changes || 0;
+      }
+    }
+    const doorOverflowFloor = (doorStats?.maxId || 0) - maxUnsyncedCeiling;
+    if (doorStats && doorStats.cnt > maxUnsyncedCeiling && doorOverflowFloor > 0) {
+      passagesDeleted += getStmt('DELETE FROM door_passages WHERE id <= ?').run(doorOverflowFloor)?.changes || 0;
+    }
+
+    // Keep venue_shifts and compliance_audits bounded under multi-day stress runs
+    const shiftStats = getStmt('SELECT COUNT(*) as cnt, MAX(id) as maxId FROM venue_shifts').get();
+    if (shiftStats && shiftStats.cnt > 10000 && shiftStats.maxId > 10000) {
+      shiftsDeleted = getStmt('DELETE FROM venue_shifts WHERE id <= ?').run(shiftStats.maxId - 10000)?.changes || 0;
+    }
+    const auditStats = getStmt('SELECT COUNT(*) as cnt, MAX(id) as maxId FROM compliance_audits').get();
+    if (auditStats && auditStats.cnt > 10000 && auditStats.maxId > 10000) {
+      auditsDeleted = getStmt('DELETE FROM compliance_audits WHERE id <= ?').run(auditStats.maxId - 10000)?.changes || 0;
+    }
+
+    if ((telemetryDeleted + passagesDeleted + shiftsDeleted + auditsDeleted) > 0) {
+      try { db.exec('PRAGMA wal_checkpoint(PASSIVE);'); } catch (_) {}
+    }
+
+    return { telemetryDeleted, passagesDeleted, shiftsDeleted, auditsDeleted };
+  } catch (err) {
+    return { telemetryDeleted: 0, passagesDeleted: 0, shiftsDeleted: 0, auditsDeleted: 0, error: err.message };
   }
 }
 
@@ -313,7 +447,7 @@ function getStorageMetrics() {
 function getSyncCursor(key) {
   if (!db && !initSqliteStore()) return 0;
   try {
-    const row = db.prepare('SELECT last_id FROM sync_cursors WHERE key = ?').get(key);
+    const row = getStmt('SELECT last_id FROM sync_cursors WHERE key = ?').get(key);
     return row ? (row.last_id || 0) : 0;
   } catch (err) {
     console.warn('[SQLite] getSyncCursor error:', err.message);
@@ -327,7 +461,7 @@ function getSyncCursor(key) {
 function setSyncCursor(key, lastId) {
   if (!db && !initSqliteStore()) return false;
   try {
-    const stmt = db.prepare(`
+    const stmt = getStmt(`
       INSERT INTO sync_cursors (key, last_id, updated_at)
       VALUES (?, ?, CURRENT_TIMESTAMP)
       ON CONFLICT(key) DO UPDATE SET
@@ -451,7 +585,7 @@ function checkAndRecordNonce(nonce, expiresAt) {
   if (!db && !initSqliteStore()) return null;
   const now = Date.now();
   try {
-    const stmt = db.prepare(`
+    const stmt = getStmt(`
       INSERT INTO sensor_nonces (nonce, received_at, expires_at)
       VALUES (?, ?, ?)
     `);
@@ -519,7 +653,7 @@ function checkRevocationStatus(identifier) {
     return { revoked: true, storageError: true, error: 'SQLITE_STORE_UNAVAILABLE' };
   }
   try {
-    const stmt = db.prepare(`
+    const stmt = getStmt(`
       SELECT 1 FROM revoked_tokens 
       WHERE identifier = ? AND expires_at > ?
       LIMIT 1
@@ -645,10 +779,246 @@ function purgeExpiredRevocations() {
   }
 }
 
+function hashPasswordScrypt(plainPassword) {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const derived = crypto.scryptSync(String(plainPassword), salt, 32).toString('hex');
+  return `scrypt:${salt}:${derived}`;
+}
+
+function verifyPasswordScrypt(plainPassword, storedHash) {
+  if (!plainPassword || !storedHash || typeof storedHash !== 'string') return false;
+  const parts = storedHash.split(':');
+  if (parts.length !== 3 || parts[0] !== 'scrypt') return false;
+  try {
+    const [, salt, hexDigest] = parts;
+    const expected = Buffer.from(hexDigest, 'hex');
+    const actual = crypto.scryptSync(String(plainPassword), salt, expected.length);
+    return actual.length === expected.length && crypto.timingSafeEqual(actual, expected);
+  } catch (_) {
+    return false;
+  }
+}
+
+function purgeExpiredPasswordResets() {
+  if (!db && !initSqliteStore()) return 0;
+  try {
+    const stmt = db.prepare('DELETE FROM password_resets WHERE expires_at <= ?');
+    const result = stmt.run(Date.now());
+    return result?.changes || 0;
+  } catch (_) {
+    return 0;
+  }
+}
+
+function createPasswordResetRecord(email, codeHash, ttlMs = 15 * 60 * 1000) {
+  if (!email || !codeHash) return { success: false, error: 'INVALID_RESET_PARAMETERS' };
+  if (!db && !initSqliteStore()) return { success: false, error: 'SQLITE_UNAVAILABLE' };
+
+  const cleanEmail = String(email).trim().toLowerCase();
+  const now = Date.now();
+  try {
+    purgeExpiredPasswordResets();
+    const existing = db.prepare('SELECT request_count, window_start FROM password_resets WHERE email = ? LIMIT 1').get(cleanEmail);
+    let requestCount = 1;
+    let windowStart = now;
+    if (existing && (now - existing.window_start) < 2 * 60 * 1000) {
+      if (existing.request_count >= 5) {
+        return { success: false, throttled: true, error: 'TOO_MANY_RESET_REQUESTS' };
+      }
+      requestCount = existing.request_count + 1;
+      windowStart = existing.window_start;
+    }
+
+    const expiresAt = now + ttlMs;
+    db.prepare(`
+      INSERT INTO password_resets (email, code_hash, expires_at, attempts, request_count, window_start, created_at)
+      VALUES (?, ?, ?, 0, ?, ?, ?)
+      ON CONFLICT(email) DO UPDATE SET
+        code_hash = excluded.code_hash,
+        expires_at = excluded.expires_at,
+        attempts = 0,
+        request_count = excluded.request_count,
+        window_start = excluded.window_start,
+        created_at = excluded.created_at
+    `).run(cleanEmail, String(codeHash), expiresAt, requestCount, windowStart, now);
+
+    return { success: true, expiresAt };
+  } catch (err) {
+    console.warn('[SQLite] createPasswordResetRecord error:', err.message);
+    return { success: false, error: err.message };
+  }
+}
+
+function verifyAndConsumePasswordResetRecord(email, codeHash, maxAttempts = 5) {
+  if (!email || !codeHash) return { valid: false, reason: 'MISSING_FIELDS' };
+  if (!db && !initSqliteStore()) return { valid: false, reason: 'SQLITE_UNAVAILABLE' };
+
+  const cleanEmail = String(email).trim().toLowerCase();
+  const now = Date.now();
+  try {
+    purgeExpiredPasswordResets();
+    const row = db.prepare('SELECT email, code_hash, expires_at, attempts FROM password_resets WHERE email = ? LIMIT 1').get(cleanEmail);
+    if (!row) {
+      return { valid: false, reason: 'NOT_FOUND_OR_EXPIRED' };
+    }
+    if (row.expires_at <= now) {
+      db.prepare('DELETE FROM password_resets WHERE email = ?').run(cleanEmail);
+      return { valid: false, reason: 'EXPIRED' };
+    }
+    if (row.attempts >= maxAttempts) {
+      return { valid: false, reason: 'TOO_MANY_ATTEMPTS', attemptsRemaining: 0 };
+    }
+
+    const expectedBuf = Buffer.from(String(row.code_hash), 'utf8');
+    const providedBuf = Buffer.from(String(codeHash), 'utf8');
+    const isMatch = expectedBuf.length === providedBuf.length && crypto.timingSafeEqual(expectedBuf, providedBuf);
+
+    if (!isMatch) {
+      const nextAttempts = row.attempts + 1;
+      if (nextAttempts >= maxAttempts) {
+        db.prepare('DELETE FROM password_resets WHERE email = ?').run(cleanEmail);
+        return { valid: false, reason: 'TOO_MANY_ATTEMPTS', attemptsRemaining: 0 };
+      }
+      db.prepare('UPDATE password_resets SET attempts = ? WHERE email = ?').run(nextAttempts, cleanEmail);
+      return { valid: false, reason: 'INVALID_CODE', attemptsRemaining: Math.max(0, maxAttempts - nextAttempts) };
+    }
+
+    db.prepare('DELETE FROM password_resets WHERE email = ?').run(cleanEmail);
+    return { valid: true };
+  } catch (err) {
+    console.warn('[SQLite] verifyAndConsumePasswordResetRecord error:', err.message);
+    return { valid: false, reason: 'SQLITE_ERROR' };
+  }
+}
+
+function setOperatorPasswordHash(identityKeys = [], plainPassword, source = 'SELF_RESET') {
+  if (!plainPassword || !Array.isArray(identityKeys) || identityKeys.length === 0) return false;
+  if (!db && !initSqliteStore()) return false;
+  const uniqueKeys = [...new Set(identityKeys.filter(Boolean).map(k => String(k).trim().toLowerCase()))];
+  if (uniqueKeys.length === 0) return false;
+  try {
+    const hash = hashPasswordScrypt(plainPassword);
+    const now = Date.now();
+    const stmt = db.prepare(`
+      INSERT INTO operator_password_overrides (identity_key, password_hash, updated_at, source)
+      VALUES (?, ?, ?, ?)
+      ON CONFLICT(identity_key) DO UPDATE SET
+        password_hash = excluded.password_hash,
+        updated_at = excluded.updated_at,
+        source = excluded.source
+    `);
+    for (const key of uniqueKeys) {
+      stmt.run(key, hash, now, source);
+    }
+    return true;
+  } catch (err) {
+    console.warn('[SQLite] setOperatorPasswordHash error:', err.message);
+    return false;
+  }
+}
+
+function verifyOperatorPasswordOverride(identityKeys = [], plainPassword) {
+  if (!Array.isArray(identityKeys) || identityKeys.length === 0) {
+    return { hasOverride: false, valid: null };
+  }
+  if (!db && !initSqliteStore()) {
+    return { hasOverride: false, valid: null };
+  }
+  const uniqueKeys = [...new Set(identityKeys.filter(Boolean).map(k => String(k).trim().toLowerCase()))];
+  try {
+    const stmt = db.prepare('SELECT identity_key, password_hash FROM operator_password_overrides WHERE identity_key = ? LIMIT 1');
+    for (const key of uniqueKeys) {
+      const row = stmt.get(key);
+      if (row) {
+        return {
+          hasOverride: true,
+          valid: verifyPasswordScrypt(plainPassword, row.password_hash),
+          matchedKey: row.identity_key
+        };
+      }
+    }
+    return { hasOverride: false, valid: null };
+  } catch (err) {
+    console.warn('[SQLite] verifyOperatorPasswordOverride error:', err.message);
+    return { hasOverride: false, valid: null };
+  }
+}
+
+function clearOperatorPasswordOverride(identityKeys = []) {
+  if (!Array.isArray(identityKeys) || identityKeys.length === 0) return false;
+  if (!db && !initSqliteStore()) return false;
+  const uniqueKeys = [...new Set(identityKeys.filter(Boolean).map(k => String(k).trim().toLowerCase()))];
+  try {
+    const stmt = db.prepare('DELETE FROM operator_password_overrides WHERE identity_key = ?');
+    for (const key of uniqueKeys) {
+      stmt.run(key);
+    }
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
+
+/**
+ * Persists normalized multi-venue floorplan, routes, and camera topology in SQLite WAL.
+ */
+function saveSpatialTopologyState(stateObj) {
+  if (!stateObj || typeof stateObj !== 'object') return false;
+  if (!db && !initSqliteStore()) return false;
+  try {
+    const json = JSON.stringify(stateObj);
+    const now = Date.now();
+    const stmt = getStmt(`
+      INSERT INTO spatial_topology_state (key, value_json, updated_at)
+      VALUES (?, ?, ?)
+      ON CONFLICT(key) DO UPDATE SET
+        value_json = excluded.value_json,
+        updated_at = excluded.updated_at
+    `);
+    stmt.run('canonical_topology', json, now);
+    return true;
+  } catch (err) {
+    console.warn('[SQLite] saveSpatialTopologyState error:', err.message);
+    return false;
+  }
+}
+
+/**
+ * Loads persisted multi-venue floorplan, routes, and camera topology from SQLite WAL.
+ */
+function loadSpatialTopologyState() {
+  if (!db && !initSqliteStore()) return null;
+  try {
+    const row = getStmt('SELECT value_json FROM spatial_topology_state WHERE key = ? LIMIT 1').get('canonical_topology');
+    if (!row || !row.value_json) return null;
+    return JSON.parse(row.value_json);
+  } catch (err) {
+    console.warn('[SQLite] loadSpatialTopologyState error:', err.message);
+    return null;
+  }
+}
+
+/**
+ * Cleanly closes the SQLite handle on process shutdown so native handles teardown cleanly on Windows.
+ */
+function closeSqliteStore() {
+  stmtCache.clear();
+  try {
+    if (db && typeof db.close === 'function') {
+      db.close();
+    }
+  } catch (_) {
+  } finally {
+    db = null;
+    isInitialized = false;
+  }
+}
+
 /**
  * Test helper for fault injection: overrides or restores the underlying SQLite db instance.
  */
 function _setDbForTesting(overrideDb) {
+  stmtCache.clear();
   const prev = db;
   db = overrideDb;
   return prev;
@@ -658,6 +1028,9 @@ module.exports = {
   recordTask,
   getPersistedTasks,
   initSqliteStore,
+  closeSqliteStore,
+  saveSpatialTopologyState,
+  loadSpatialTopologyState,
   recordCameraTick,
   recordDoorPassage,
   recordVenueShift,
@@ -667,6 +1040,8 @@ module.exports = {
   getRecentPassages,
   getRecentVenueShifts,
   getStorageMetrics,
+  getOutboxPendingCounts,
+  pruneSyncedHistory,
   getSyncCursor,
   setSyncCursor,
   checkAndRecordNonce,
@@ -677,6 +1052,12 @@ module.exports = {
   getAuthoritativeRole,
   setAuthoritativeRole,
   purgeExpiredRevocations,
+  createPasswordResetRecord,
+  verifyAndConsumePasswordResetRecord,
+  purgeExpiredPasswordResets,
+  setOperatorPasswordHash,
+  verifyOperatorPasswordOverride,
+  clearOperatorPasswordOverride,
   _setDbForTesting
 };
 

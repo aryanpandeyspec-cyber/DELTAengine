@@ -11,6 +11,7 @@ import json
 import time
 import argparse
 import random
+from collections import deque
 import requests
 import serial
 import serial.tools.list_ports
@@ -24,6 +25,33 @@ def build_device_headers():
         "x-timestamp": ts,
         "x-nonce": nonce,
     }
+
+def post_with_outbox(session, api_url, payload, outbox):
+    """Posts door passage event reliably; buffers temporarily if server is restarting/unreachable."""
+    try:
+        res = session.post(api_url, json=payload, headers=build_device_headers(), timeout=2.0)
+        if res.status_code == 200:
+            # Flush any buffered offline events in chronological order
+            while outbox:
+                queued = outbox[0]
+                queued["timestamp"] = int(time.time() * 1000)
+                queued["nonce"] = f"door-flush-{queued['timestamp']}-{random.randint(1000, 9999)}"
+                try:
+                    f_res = session.post(api_url, json=queued, headers=build_device_headers(), timeout=2.0)
+                    if f_res.status_code == 200:
+                        outbox.popleft()
+                    else:
+                        break
+                except Exception:
+                    break
+            return res.json()
+        else:
+            outbox.append(payload)
+            print(f"⚠️ Server returned HTTP {res.status_code}; event buffered ({len(outbox)} queued)")
+    except Exception as req_err:
+        outbox.append(payload)
+        print(f"⚠️ Server offline/unreachable ({req_err}); buffered ({len(outbox)} queued)")
+    return None
 
 if hasattr(sys.stdout, 'reconfigure'):
     sys.stdout.reconfigure(encoding='utf-8', errors='replace')
@@ -58,6 +86,8 @@ def run_mesh_simulation(api_url, hall_id):
         {"id": "gate-c", "name": "Gate C (VIP Passage)", "bias": 0.5}       # balanced
     ]
     net_sim = 45
+    session = requests.Session()
+    outbox = deque(maxlen=2000)
 
     print(f"\n=======================================================")
     print(f"🛰️ DELTA ENGINE - Multi-Gate Mesh Simulator Active")
@@ -89,14 +119,9 @@ def run_mesh_simulation(api_url, hall_id):
             icon = "🟢" if event_type == "ENTRY" else "🔴"
             print(f"{icon} [{chosen_gate['name']}] {event_type} | Hall Net: {net_sim} Pax")
 
-            try:
-                res = requests.post(api_url, json=payload, headers=build_device_headers(), timeout=2)
-                if res.status_code == 200:
-                    data = res.json()
-                    if data.get("surgeTriggered"):
-                        print(f"🔥 [DELTA AUTOPILOT TRIGGERED] Capacity overshoot detected from {chosen_gate['name']}! Auto-reallocating...")
-            except Exception as e:
-                print(f"⚠️ Server sync notice: {e}")
+            data = post_with_outbox(session, api_url, payload, outbox)
+            if data and data.get("surgeTriggered"):
+                print(f"🔥 [DELTA AUTOPILOT TRIGGERED] Capacity overshoot detected from {chosen_gate['name']}! Auto-reallocating...")
 
             time.sleep(random.uniform(1.2, 3.5))
     except KeyboardInterrupt:
@@ -115,6 +140,8 @@ def run_bridge():
     }
     gate_name = gate_names.get(args.gate, f"Gate ({args.gate})")
 
+    session = requests.Session()
+    outbox = deque(maxlen=2000)
     while True:
         port_name = find_esp32_port(args.port)
         print(f"\n=======================================================")
@@ -157,35 +184,30 @@ def run_bridge():
                             payload["gateId"] = args.gate
                             payload["gateName"] = gate_name
                             payload["hallId"] = args.hall
+                            # Use delta tally when ESP32 boots at 0 mid-event so microcontroller reboots don't wipe server totals
+                            if event in ("ENTRY", "EXIT") and "count" not in payload:
+                                payload["count"] = 1
+                            payload.pop("netOccupancy", None)
 
                             icon = "🟢 [ENTRY]" if event == "ENTRY" else "🔴 [EXIT]" if event == "EXIT" else "⚡ [DOOR TRIGGER]"
-                            print(f"{icon} [{gate_name}] Net: {occupancy} | Dist1: {d1}mm | Dist2: {d2}mm (Event: {event})")
+                            print(f"{icon} [{gate_name}] ESP32 Local Net: {occupancy} | Dist1: {d1}mm | Dist2: {d2}mm (Event: {event})")
 
-                            # Forward to DELTA Engine Server
-                            try:
-                                res = requests.post(args.api, json=payload, headers=build_device_headers(), timeout=2)
-                                if res.status_code == 200:
-                                    data = res.json()
-                                    if data.get("surgeTriggered"):
-                                        print(f"🔥 [DELTA AUTOPILOT TRIGGERED] Capacity overshoot detected from {gate_name}! Reallocating room...")
-                            except Exception as req_err:
-                                print(f"⚠️ Server sync notice: DELTA Engine offline or unreachable ({req_err})")
+                            data = post_with_outbox(session, args.api, payload, outbox)
+                            if data and data.get("surgeTriggered"):
+                                print(f"🔥 [DELTA AUTOPILOT TRIGGERED] Capacity overshoot detected from {gate_name}! Reallocating room...")
 
                         except json.JSONDecodeError:
                             pass
                     elif any(k in raw_line for k in ["TARGET DETECTED", "PASSAGE IN PROGRESS", "LED BLINK", "Passage registered"]):
                         print(f"⚡ [ESP32 PASSAGE REGISTERED] {raw_line} -> Forwarding to DELTA Engine Counter...")
-                        try:
-                            res = requests.post(args.api, json={
-                                "event": "DOOR_TRIGGER",
-                                "hallId": args.hall,
-                                "gateId": args.gate,
-                                "gateName": gate_name,
-                                "dist1": 80,
-                                "dist2": 80
-                            }, headers=build_device_headers(), timeout=2)
-                        except Exception as req_err:
-                            print(f"⚠️ Server sync notice: {req_err}")
+                        post_with_outbox(session, args.api, {
+                            "event": "DOOR_TRIGGER",
+                            "hallId": args.hall,
+                            "gateId": args.gate,
+                            "gateName": gate_name,
+                            "dist1": 80,
+                            "dist2": 80
+                        }, outbox)
                     else:
                         print(f"[ESP32 Debug]: {raw_line}")
 

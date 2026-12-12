@@ -626,9 +626,20 @@ async function runTest16_MultiGateMeshAndHardwareCLI() {
 
   // 5. System Integrations 8-Point Matrix
   const integrationsData = await fetchJson('/api/system/integrations');
-  assert(integrationsData.sqlite && integrationsData.sqlite.connected, 'Integrations matrix verifies SQLite WAL engine');
-  assert(integrationsData.cloudSync && integrationsData.cloudSync.connected, 'Integrations matrix verifies CloudSync outbox worker');
-  assert(integrationsData.twilio && integrationsData.twilio.connected, 'Integrations matrix verifies Twilio WhatsApp messaging');
+  assert(integrationsData.sqlite && integrationsData.sqlite.connected === true, 'Integrations matrix verifies SQLite WAL engine');
+  assert(
+    integrationsData.cloudSync &&
+    integrationsData.cloudSync.provider === 'Autonomous Outbox Reconciler' &&
+    integrationsData.cloudSync.connected === (integrationsData.cloudSync.configured && integrationsData.cloudSync.egressPermitted),
+    'Integrations matrix reports CloudSync outbox status consistently with egress policy'
+  );
+  assert(
+    integrationsData.twilio &&
+    typeof integrationsData.twilio.configured === 'boolean' &&
+    typeof integrationsData.twilio.egressPermitted === 'boolean' &&
+    integrationsData.twilio.connected === (integrationsData.twilio.configured && integrationsData.twilio.egressPermitted),
+    'Integrations matrix reports Twilio status honestly by config and egress policy'
+  );
 }
 
 async function main() {

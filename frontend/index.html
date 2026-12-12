@@ -58,19 +58,6 @@
     <img src="doodles/9566941.png" class="doodle-img doodle-956" alt="Doodle 9566941">
   </div>
 
-  <!-- GLOBAL OPERATING MODE & DATA SOURCE PROVENANCE NEUBRUTALIST BANNER -->
-  <div id="delta-mode-banner" class="delta-mode-banner mode-demo" style="background:#fee2e2; border-bottom:3px solid #000; padding:8px 16px; font-family:'Space Grotesk',sans-serif; font-size:12px; font-weight:800; display:flex; justify-content:space-between; align-items:center; z-index:9999; flex-wrap:wrap; gap:8px;">
-    <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
-      <span class="delta-mode-badge" style="background:#ef4444; color:#fff; padding:3px 10px; border:2px solid #000; box-shadow:2px 2px 0px #000; border-radius:6px; letter-spacing:0.5px;">MODE: DEMO_MODE</span>
-      <span class="delta-provenance-badge" style="background:#fef08a; color:#854d0e; padding:3px 10px; border:2px solid #000; box-shadow:2px 2px 0px #000; border-radius:6px;">SOURCE: SYNTHETIC SIMULATION</span>
-      <span class="delta-egress-badge" style="background:#fff; color:#000; padding:3px 10px; border:2px solid #000; border-radius:6px;">CLOUD EGRESS: 100% BLOCKED</span>
-    </div>
-    <div style="display:flex; align-items:center; gap:10px;">
-      <span style="font-size:11px; color:#374151; font-weight:700;">DECISION SUPPORT ONLY • ZERO PHYSICAL ACTUATION</span>
-      <span id="socket-conn-pill" style="background:#22c55e; color:#000; padding:2px 8px; border:2px solid #000; border-radius:4px; font-size:11px; font-weight:800;">● LIVE SOCKET</span>
-    </div>
-  </div>
-
   <div class="app-layout">
     <!-- EXECUTIVE LEFT SIDEBAR LIST -->
     <aside class="app-sidebar" id="app-sidebar">
@@ -350,6 +337,8 @@
               title="Toggle between Eulerian Mega-Crowd (1,000+ Kumbh/Rally) and Precision Room mode">👥 Mode: Auto</button>
             <button id="btn-cctv-tint-fix" class="btn btn-sm btn-white btn-cctv-tint-fix" style="font-weight:800;"
               title="Toggle Camera Color Correction / IR Pink Fix">🎨 Tint: Auto-Fix</button>
+            <button id="btn-cctv-skeleton-toggle" class="btn btn-sm btn-white btn-cctv-skeleton-toggle" style="font-weight:800;"
+              title="Toggle Real-Time 17-Keypoint MoveNet Skeletal Overlay & Fall Detection">🦴 Skeleton: ON</button>
           </div>
           <button id="btn-toggle-cctv-view" class="btn btn-sm btn-yellow" style="font-weight:800;"
             title="Toggle between Full Camera HUD and Compact Bar">🔽 Expand View</button>
@@ -380,6 +369,7 @@
 
             <!-- CCTV Vision Canvas (Overlaid on top with bounding boxes, z-index: 10) -->
             <canvas id="cctv-hud-canvas" width="640" height="480" class="cctv-canvas"></canvas>
+            <button id="btn-center-video-toggle" class="cctv-center-play-btn hidden" type="button" aria-label="Pause or Resume Video" title="Pause / Resume Video">⏸</button>
           </div>
           <div class="cctv-hub-feed-sub">
             <span>🎯 <strong>Camera Density:</strong> Real-time Occupancy & Turnstile Count</span>
@@ -391,6 +381,7 @@
             <span style="font-weight:800; font-size:0.75rem; color:#b91c1c; white-space:nowrap;">📺 Video URL / File:</span>
             <input type="text" class="cctv-inline-yt-input" placeholder="Paste YouTube link or MP4 URL (e.g. /TESTING_IMAGES/cam_fixx.mp4)..." style="flex:1; min-width:180px; padding:5px 8px; font-size:0.75rem; border:2px solid #000; border-radius:6px; font-family:var(--font-mono); background:#fff;">
             <button class="btn btn-sm btn-cctv-inline-yt-play font-bold" style="background:#ef4444; color:#fff; padding:5px 12px; font-size:0.75rem; border:2px solid #000; box-shadow:2px 2px 0px #000;">▶ Play</button>
+            <button id="btn-cctv-pause-video" class="btn btn-sm btn-white btn-cctv-pause-video font-bold" style="padding:5px 10px; font-size:0.75rem; border:2px solid #000; box-shadow:2px 2px 0px #000;" title="Pause or Resume the active YouTube / Video stream" disabled>⏸️ Pause</button>
             <label class="btn btn-sm btn-yellow font-bold" style="padding:5px 8px; font-size:0.75rem; border:2px solid #000; box-shadow:2px 2px 0px #000; cursor:pointer; margin:0;" title="Upload or Select an MP4 video file from your laptop">
               📁 Choose MP4 File
               <input type="file" class="cctv-video-file-input" accept="video/mp4,video/webm,video/*" style="display:none;">
@@ -604,15 +595,15 @@
               style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
               <h2 style="display:flex; align-items:center; margin:0;"><img src="ioncs/live.png" class="header-icon-img"
                   alt="Live"> Live Schedule Matrix</h2>
-              <div style="display:flex; align-items:center; gap:8px;">
+              <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap; max-width:100%;">
                 <input type="text" id="matrix-search-input" placeholder="🔍 Quick filter talks..." class="input-text"
-                  style="font-family:var(--font-mono); font-size:0.78rem; padding:4px 10px; width:180px; border-radius:20px; border:2px solid #000;">
+                  style="font-family:var(--font-mono); font-size:0.78rem; padding:4px 10px; flex:1 1 140px; min-width:0; max-width:220px; border-radius:20px; border:2px solid #000; box-sizing:border-box;">
                 <input type="date" id="schedule-date-picker" class="input-select"
-                  style="font-family:var(--font-mono); font-weight:700; font-size:0.82rem; padding:4px 8px;"
+                  style="font-family:var(--font-mono); font-weight:700; font-size:0.82rem; padding:4px 8px; max-width:100%; box-sizing:border-box;"
                   title="Select Calendar Date to View Schedule Matrix">
                 <span class="badge badge-blue">Dynamic Grid</span>
                 <button id="btn-open-importer" class="btn btn-sm btn-yellow"
-                  style="font-weight:900; font-family:var(--font-mono); font-size:0.75rem; border:2px solid #000; box-shadow:2px 2px 0px #000; padding:4px 10px; cursor:pointer;"
+                  style="font-weight:900; font-family:var(--font-mono); font-size:0.75rem; border:2px solid #000; box-shadow:2px 2px 0px #000; padding:4px 10px; cursor:pointer; max-width:100%; white-space:nowrap;"
                   title="Import Custom Schedule (CSV / Presets / Zero Hardcoding)">
                   📁 Import Schedule ↗
                 </button>
@@ -855,14 +846,78 @@
         <section class="dash-card card-spatial-builder mt-8 mb-8" id="card-spatial-builder" style="grid-column: 1 / -1; width: 100%;">
           <div class="card-header" style="background:#f0f9ff; border-bottom:2.5px solid #000; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
             <h2><img src="ioncs/DB.png" class="header-icon-img" alt="3D"> 📐 2D CAD Blueprint & 3D Spatial Digital Twin Builder</h2>
-            <div style="display:flex; align-items:center; gap:8px;">
-              <span class="badge badge-purple" style="font-family:var(--font-mono); font-weight:800;">Gemini 2.0 Flash / CAD Vector Engine</span>
-              <span class="badge badge-blue" style="font-family:var(--font-mono); font-weight:800;">NFPA-101 Calibrated</span>
+            <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap; max-width:100%;">
+              <span class="badge badge-purple" style="font-family:var(--font-mono); font-weight:800; max-width:100%;">Gemini 2.0 Flash / CAD Vector Engine</span>
+              <span class="badge badge-blue" style="font-family:var(--font-mono); font-weight:800; max-width:100%;">NFPA-101 Calibrated</span>
             </div>
           </div>
           <div class="card-body">
             <div style="font-size:0.85rem; color:#475569; font-weight:600; margin-bottom:14px; line-height:1.5;">
-              Architectural floor-plan processing. Imports CAD drawings, PDFs, and room photos to generate interactive 2D blueprints and spatial maps linked to the room capacity graph.
+              Architectural floor-plan processing. Assign multi-venue rooms, corroborate corridor links offline via connected cameras, and synchronize one identical floorplan across Dashboard, Admin, Signage, and Mobile.
+            </div>
+
+            <!-- IDENTICAL MULTI-VENUE CAMPUS FLOORPLAN & CAMERA CORROBORATOR -->
+            <div id="multi-venue-topology-panel" style="background:#f8fafc; border:2.5px solid #000; border-radius:12px; padding:14px; margin-bottom:16px; box-shadow:4px 4px 0px #000;">
+              <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:10px; min-width:0; max-width:100%;">
+                <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap; min-width:0;">
+                  <span style="font-family:var(--font-mono); font-weight:900; font-size:0.9rem; color:#0f172a;">🏛️ CANONICAL MULTI-VENUE FLOORPLAN &amp; CAMERA PATH CORROBORATOR</span>
+                  <span id="fp-offline-badge" class="badge badge-green" style="font-size:0.68rem; border:1.5px solid #000;">100% OFFLINE SYNCED</span>
+                </div>
+                <div class="fp-route-controls" style="display:flex; gap:6px; flex-wrap:wrap; align-items:center; min-width:0; max-width:100%; width:auto;">
+                  <select id="fp-route-from" class="spatial-select-field" style="font-size:0.75rem; padding:4px 8px; flex:1 1 135px; min-width:0; max-width:100%;" title="Route Origin Room"></select>
+                  <span style="font-weight:900;">→</span>
+                  <select id="fp-route-to" class="spatial-select-field" style="font-size:0.75rem; padding:4px 8px; flex:1 1 135px; min-width:0; max-width:100%;" title="Route Destination Room"></select>
+                  <button type="button" id="btn-fp-find-route" class="btn btn-sm btn-yellow" style="font-size:0.74rem; padding:5px 10px; font-weight:800; white-space:nowrap;">🧭 Find Safest Path</button>
+                </div>
+              </div>
+
+              <div id="index-unified-floorplan-mount" style="margin-bottom:12px;"></div>
+              <div id="fp-route-summary" style="font-family:var(--font-mono); font-size:0.75rem; font-weight:700; color:#0f172a; background:#fef9c3; border:1.5px solid #000; border-radius:6px; padding:6px 10px; margin-bottom:12px; display:none;"></div>
+
+              <!-- Interactive Multi-Venue Assignment, Path Corroboration & Camera Walk Row -->
+              <div class="fp-actions-grid">
+                <!-- 1. Assign Venue -->
+                <div class="fp-action-box">
+                  <div style="font-family:var(--font-mono); font-size:0.72rem; font-weight:900; margin-bottom:6px; color:#1d4ed8;">1. CREATE / ASSIGN VENUE</div>
+                  <div style="display:flex; gap:6px; margin-bottom:8px; min-width:0;">
+                    <input type="text" id="input-fp-venue-name" placeholder="e.g. East Tech Annex" style="flex:1; min-width:0; width:100%; box-sizing:border-box; padding:6px 8px; border:1.5px solid #000; border-radius:5px; font-size:0.78rem; font-weight:600;">
+                  </div>
+                  <button type="button" id="btn-fp-assign-venue" class="btn btn-sm btn-blue w-full" style="font-weight:800; font-size:0.75rem;">➕ Assign Venue</button>
+                </div>
+
+                <!-- 2. Assign Room to Venue -->
+                <div class="fp-action-box">
+                  <div style="font-family:var(--font-mono); font-size:0.72rem; font-weight:900; margin-bottom:6px; color:#059669;">2. ASSIGN ROOM TO VENUE</div>
+                  <div style="display:grid; grid-template-columns:minmax(0, 1fr) 76px; gap:6px; margin-bottom:8px; min-width:0;">
+                    <input type="text" id="input-fp-room-name" placeholder="Room Name (e.g. Bio Lab)" style="min-width:0; width:100%; box-sizing:border-box; padding:6px 8px; border:1.5px solid #000; border-radius:5px; font-size:0.78rem; font-weight:600;">
+                    <input type="number" id="input-fp-room-cap" value="150" min="10" max="10000" title="Room Capacity" style="min-width:0; width:100%; box-sizing:border-box; padding:6px 6px; border:1.5px solid #000; border-radius:5px; font-size:0.78rem; font-weight:700;">
+                  </div>
+                  <div style="display:flex; gap:6px; align-items:center; min-width:0;">
+                    <select id="select-fp-room-venue" class="spatial-select-field" style="flex:1; min-width:0; max-width:100%; width:100%; padding:5px 6px; border:1.5px solid #000; border-radius:5px; font-size:0.75rem; font-weight:700;"></select>
+                    <button type="button" id="btn-fp-assign-room" class="btn btn-sm btn-green" style="font-weight:800; font-size:0.75rem; white-space:nowrap; flex-shrink:0;">➕ Add Room</button>
+                  </div>
+                </div>
+
+                <!-- 3. Corroborate Connecting Path -->
+                <div class="fp-action-box">
+                  <div style="font-family:var(--font-mono); font-size:0.72rem; font-weight:900; margin-bottom:6px; color:#7c3aed;">3. CORROBORATE CONNECTING PATH</div>
+                  <div class="fp-corroborate-row" style="margin-bottom:8px;">
+                    <select id="select-fp-path-from" class="spatial-select-field" style="min-width:0; width:100%; max-width:100%; box-sizing:border-box; padding:5px 4px; border:1.5px solid #000; border-radius:5px; font-size:0.74rem; font-weight:700;"></select>
+                    <select id="select-fp-path-to" class="spatial-select-field" style="min-width:0; width:100%; max-width:100%; box-sizing:border-box; padding:5px 4px; border:1.5px solid #000; border-radius:5px; font-size:0.74rem; font-weight:700;"></select>
+                    <input type="number" id="input-fp-path-dist" value="35" min="2" max="2000" title="Distance in meters" style="min-width:0; width:100%; box-sizing:border-box; padding:5px 4px; border:1.5px solid #000; border-radius:5px; font-size:0.74rem; font-weight:700;">
+                  </div>
+                  <button type="button" id="btn-fp-corroborate-path" class="btn btn-sm btn-yellow w-full" style="font-weight:800; font-size:0.75rem;">🔗 Link &amp; Corroborate Path</button>
+                </div>
+
+                <!-- 4. Pre-Event Camera Auto-Corroboration -->
+                <div class="fp-action-box">
+                  <div style="font-family:var(--font-mono); font-size:0.72rem; font-weight:900; margin-bottom:6px; color:#0284c7;">4. CAMERA WALK AUTO-CORROBORATOR</div>
+                  <div style="font-size:0.72rem; color:#475569; margin-bottom:8px; line-height:1.35;">
+                    Links rooms &amp; measures walk latency from connected cameras offline via anonymous Re-ID signatures.
+                  </div>
+                  <button type="button" id="btn-fp-camera-walk" class="btn btn-sm btn-blue w-full" style="font-weight:800; font-size:0.75rem;">📷 Calibrate Selected Path via Cameras</button>
+                </div>
+              </div>
             </div>
 
             <!-- Multi-Image Dropzone -->
@@ -948,19 +1003,20 @@
             <div id="spatial-results-container" style="display:block;">
               <!-- View Mode Dropdown Box (Default: 2D CAD Blueprint) -->
               <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:14px; background:#f8fafc; border:2px solid #000; border-radius:10px; padding:10px 14px; box-shadow:3px 3px 0px #000; flex-wrap:wrap; gap:10px;">
-                <div style="display:flex; align-items:center; gap:10px;">
+                <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap; min-width:0; max-width:100%; width:100%;">
                   <label for="blueprint-view-mode-select" style="font-family:var(--font-mono); font-weight:800; font-size:0.82rem; color:#0f172a; display:flex; align-items:center; gap:6px;">
                     🗺️ BLUEPRINT VIEW MODE:
                   </label>
-                  <select id="blueprint-view-mode-select" class="spatial-select-field" style="background:#ffffff; color:#0f172a; font-family:var(--font-mono); font-weight:800; font-size:0.8rem; border:2px solid #000; border-radius:6px; padding:5px 12px; box-shadow:2px 2px 0px #000; cursor:pointer;">
+                  <select id="blueprint-view-mode-select" class="spatial-select-field" style="background:#ffffff; color:#0f172a; font-family:var(--font-mono); font-weight:800; font-size:0.8rem; border:2px solid #000; border-radius:6px; padding:5px 12px; box-shadow:2px 2px 0px #000; cursor:pointer; flex:1 1 220px; min-width:0; max-width:100%;">
                     <option value="2d" selected>📐 2D CAD Blueprint (Vector Engine — Default)</option>
+                    <option value="hybrid">⚡ Hybrid Renderer (SVG + React Live Crowd Twin)</option>
                     <option value="3d">🌐 3D Spatial Digital Twin (Three.js Perspective)</option>
                   </select>
                   <!-- Preserved buttons for zero test regression -->
                   <button type="button" id="btn-toggle-view-2d" style="display:none;"></button>
                   <button type="button" id="btn-toggle-view-3d" style="display:none;"></button>
                 </div>
-                <div style="font-size:0.75rem; color:#475569; font-weight:700; font-family:var(--font-mono);">
+                <div id="spatial-renderer-description" style="font-size:0.75rem; color:#475569; font-weight:700; font-family:var(--font-mono);">
                   ⚡ Zero-GPU Lightweight SVG Vector Engine • Full-Width Precision Workspace
                 </div>
               </div>
@@ -969,6 +1025,13 @@
               <div id="spatial-cad-view-container" style="display:block; width:100%; margin-bottom:14px;">
                 <div id="spatial-cad-mount" style="height:620px; min-height:580px; width:100%; display:block;">
                   <!-- Rendered dynamically by CadBlueprint2DEngine -->
+                </div>
+              </div>
+
+              <!-- 1B. HYBRID: SVG + REACT + CANVAS DIGITAL TWIN CONTAINER -->
+              <div id="spatial-hybrid-view-container" style="display:none; width:100%; margin-bottom:14px;">
+                <div id="spatial-hybrid-mount" style="height:620px; min-height:580px; width:100%; display:block;">
+                  <!-- Rendered dynamically by HybridBlueprintController -->
                 </div>
               </div>
 
@@ -1073,6 +1136,40 @@
               </div>
             </div>
 
+          </div>
+        </section>
+
+        <!-- STANDALONE LOW-STRAIN MULTI-VENUE POPULATION DENSITY CHARTS WALL (ISOLATED FROM YOUTUBE LIVES & SINGLE-CAM HUD) -->
+        <section class="dash-card mt-8 mb-8" id="card-multi-venue-density-wall" style="grid-column: 1 / -1; width: 100%; border: 3px solid #000; box-shadow: 5px 5px 0px #000;">
+          <div class="card-header" style="background:#0f172a; color:#f8fafc; border-bottom:2.5px solid #000; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;">
+            <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap; max-width:100%;">
+              <h2 style="margin:0; color:#fff;">📊 Multi-Venue Population Density Charts Wall</h2>
+              <span class="badge" style="font-family:var(--font-mono); font-size:0.7rem; font-weight:900; background:#064e3b; color:#6ee7b7; border:1.5px solid #34d399;">LOW-STRAIN VECTOR ENGINE</span>
+            </div>
+            <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+              <span id="density-strain-telemetry" style="font-family:var(--font-mono); font-size:0.72rem; font-weight:800; color:#34d399; background:#1e293b; padding:4px 10px; border-radius:6px; border:1px solid #334155;">
+                🍃 ECO (0 Extra Video Streams)
+              </span>
+              <select id="density-strain-select" class="spatial-select-field" style="background:#1e293b; color:#fff; border:1.5px solid #38bdf8; font-size:0.75rem; font-weight:800; padding:4px 8px;" title="Control client CPU/GPU render cadence">
+                <option value="ECO" selected>🍃 Eco 1 Hz (Minimal PC Strain)</option>
+                <option value="LIVE">⚡ Live 3 Hz (Real-Time)</option>
+                <option value="PAUSED">⏸️ Pause Charts (0% CPU)</option>
+              </select>
+            </div>
+          </div>
+          <div class="card-body" style="background:#ffffff;">
+            <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:10px;">
+              <div style="font-size:0.8rem; color:#475569; font-weight:600;">
+                Simultaneous multi-screen venue monitoring rendered cleanly from 250-byte telemetry vectors — zero duplicate video decoders, zero interference with YouTube Live streams.
+              </div>
+              <div id="density-venue-filter-bar" style="display:flex; flex-wrap:wrap; gap:6px;"></div>
+            </div>
+
+            <!-- Proportional Campus Venue Density Heatmap Map -->
+            <div id="density-venue-heatmap-map" style="display:flex; flex-wrap:wrap; gap:8px; margin-bottom:14px;"></div>
+
+            <!-- Rolling Population Density Sparkline Screens per Room/Venue -->
+            <div id="density-charts-grid" class="density-charts-grid"></div>
           </div>
         </section>
 
@@ -1813,6 +1910,7 @@
               </div>
               <!-- CCTV Vision Canvas (Overlaid on top with bounding boxes, z-index: 10) -->
               <canvas id="modal-cctv-hud-canvas" width="640" height="480" class="cctv-canvas"></canvas>
+              <button id="btn-modal-center-video-toggle" class="cctv-center-play-btn hidden" type="button" aria-label="Pause or Resume Video" title="Pause / Resume Video">⏸</button>
             </div>
 
             <!-- Direct Inline YouTube / Video URL & File Upload Bar inside Modal -->
@@ -1820,6 +1918,7 @@
               <span style="font-weight:800; font-size:0.75rem; color:#b91c1c; white-space:nowrap;">📺 Video URL / File:</span>
               <input type="text" class="cctv-inline-yt-input" placeholder="Paste YouTube link or MP4 URL (e.g. /TESTING_IMAGES/cam_fixx.mp4)..." style="flex:1; min-width:180px; padding:5px 8px; font-size:0.75rem; border:2px solid #000; border-radius:6px; font-family:var(--font-mono); background:#fff;">
               <button class="btn btn-sm btn-cctv-inline-yt-play font-bold" style="background:#ef4444; color:#fff; padding:5px 12px; font-size:0.75rem; border:2px solid #000; box-shadow:2px 2px 0px #000;">▶ Play</button>
+              <button id="btn-modal-cctv-pause-video" class="btn btn-sm btn-white btn-cctv-pause-video font-bold" style="padding:5px 10px; font-size:0.75rem; border:2px solid #000; box-shadow:2px 2px 0px #000;" title="Pause or Resume the active YouTube / Video stream" disabled>⏸️ Pause</button>
               <label class="btn btn-sm btn-yellow font-bold" style="padding:5px 8px; font-size:0.75rem; border:2px solid #000; box-shadow:2px 2px 0px #000; cursor:pointer; margin:0;" title="Upload or Select an MP4 video file from your laptop">
                 📁 Choose MP4 File
                 <input type="file" class="cctv-video-file-input" accept="video/mp4,video/webm,video/*" style="display:none;">
@@ -2712,21 +2811,27 @@
     <script src="components/dragdrop.js"></script>
     <script src="components/graphVisualizer.js?v=cursorFix4"></script>
     <script src="components/tourGuide.js"></script>
-    <!-- THREE.JS 3D ENGINE & ORBIT CONTROLS -->
+    <!-- THREE.JS 3D ENGINE & ORBIT CONTROLS + REACT 18 HYBRID DIGITAL TWIN -->
     <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
-    <!-- 2D CAD-STYLE BLUEPRINT ENGINE -->
-    <script src="components/cadBlueprint2D.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/react@18/umd/react.production.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/react-dom@18/umd/react-dom.production.min.js"></script>
+    <!-- UNIFIED CANONICAL FLOORPLAN + STANDALONE MULTI-VENUE DENSITY MONITOR -->
+    <script src="components/unifiedFloorplanRenderer.js"></script>
+    <script src="components/multiVenueMonitor.js"></script>
+    <script src="components/cadBlueprint2D.js?v=4.2"></script>
+    <script src="components/hybridBlueprintRenderer.js?v=4.2"></script>
     <script src="components/roomSpatialModel.js"></script>
-    <script src="components/spatialReconstruction.js"></script>
+    <script src="components/spatialReconstruction.js?v=4.2"></script>
     <script src="components/contentPipeline.js"></script>
     <script src="components/stressTester.js"></script>
     <script src="components/auth.js"></script>
-    <!-- REAL-TIME WEBGL OBJECT & PERSON DETECTION (100% FREE & ZERO LATENCY) -->
+    <!-- REAL-TIME WEBGL OBJECT, POSE & PERSON DETECTION (100% FREE & ZERO LATENCY) -->
     <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.22.0/dist/tf.min.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/coco-ssd@2.2.3/dist/coco-ssd.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/pose-detection@2.1.3/dist/pose-detection.min.js"></script>
     <script src="components/pico.js?v=3.0"></script>
     <script src="components/facefinder.js?v=3.0"></script>
-    <script src="components/cctvPerception.js?v=3.5"></script>
+    <script src="components/cctvPerception.js?v=4.0"></script>
 </body>
 
 </html>

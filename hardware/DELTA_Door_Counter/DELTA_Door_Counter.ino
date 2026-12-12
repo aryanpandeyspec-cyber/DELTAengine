@@ -36,7 +36,8 @@ Adafruit_VL53L0X sensor2 = Adafruit_VL53L0X();
 enum DirectionState {
   IDLE,
   ENTRY_STARTED,  // Sensor 1 triggered first
-  EXIT_STARTED    // Sensor 2 triggered first
+  EXIT_STARTED,   // Sensor 2 triggered first
+  WAIT_CLEAR      // Wait until both beams are clear to prevent rebound double-triggers
 };
 
 DirectionState currentState = IDLE;
@@ -284,8 +285,8 @@ void loop() {
         netOccupancy++;
         sendEvent("ENTRY", dist1, dist2);
         blinkLed();
-        currentState = IDLE;
-        delay(150);
+        currentState = WAIT_CLEAR;
+        stateStartTime = now;
       }
       break;
 
@@ -295,8 +296,14 @@ void loop() {
         if (netOccupancy > 0) netOccupancy--;
         sendEvent("EXIT", dist1, dist2);
         blinkLed();
+        currentState = WAIT_CLEAR;
+        stateStartTime = now;
+      }
+      break;
+
+    case WAIT_CLEAR:
+      if (!triggered1 && !triggered2) {
         currentState = IDLE;
-        delay(150);
       }
       break;
   }

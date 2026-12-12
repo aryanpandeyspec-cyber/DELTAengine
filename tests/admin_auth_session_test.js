@@ -8,14 +8,39 @@
  */
 
 const http = require('http');
-const { generateJwt, verifyJwt, SESSION_DURATION_SECONDS } = require('../backend/components/security');
-
+const { spawn } = require('child_process');
+process.env.JWT_SECRET = process.env.JWT_SECRET || 'delta-auth-session-test-secret-2026';
 process.env.ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || 'test-admin-secret-2026!';
 process.env.OPERATOR_PASSWORD = process.env.OPERATOR_PASSWORD || 'test-operator-secret-2026!';
+const { generateJwt, verifyJwt, SESSION_DURATION_SECONDS } = require('../backend/components/security');
 
-const BASE_HOST = 'localhost';
-const BASE_PORT = 3000;
+const BASE_HOST = '127.0.0.1';
+const BASE_PORT = 3091;
 const BASE_URL = `http://${BASE_HOST}:${BASE_PORT}`;
+
+async function startIsolatedServer() {
+  const proc = spawn('node', ['backend/server.js'], {
+    env: {
+      ...process.env,
+      PORT: String(BASE_PORT),
+      HOST: '127.0.0.1',
+      DEMO_MODE: 'true',
+      JWT_SECRET: process.env.JWT_SECRET || 'delta-auth-session-test-secret-2026',
+      ADMIN_PASSWORD: process.env.ADMIN_PASSWORD,
+      OPERATOR_PASSWORD: process.env.OPERATOR_PASSWORD
+    },
+    stdio: 'pipe'
+  });
+  for (let i = 0; i < 30; i++) {
+    try {
+      const r = await request({ path: '/api/health', method: 'GET' });
+      if (r.statusCode === 200) return proc;
+    } catch (_) {}
+    await new Promise(r => setTimeout(r, 200));
+  }
+  try { proc.kill(); } catch (_) {}
+  throw new Error('Isolated admin auth test server failed to start');
+}
 
 let passedCount = 0;
 let totalCount = 0;
@@ -74,6 +99,8 @@ function request(options, postData = null) {
 }
 
 async function runAllAuthTests() {
+  const serverProc = await startIsolatedServer();
+  try {
   console.log('\n\x1b[1m\x1b[36m============================================================\x1b[0m');
   console.log('\x1b[1m\x1b[36m   DELTA ENGINE — ADMIN AUTH & 3-HOUR SESSION VERIFICATION   \x1b[0m');
   console.log('\x1b[1m\x1b[36m============================================================\x1b[0m\n');
@@ -458,6 +485,9 @@ async function runAllAuthTests() {
   }
   console.log('\x1b[1m\x1b[36m============================================================\x1b[0m\n');
 
+  } finally {
+    try { serverProc.kill(); } catch (_) {}
+  }
   process.exit(passedCount === totalCount ? 0 : 1);
 }
 

@@ -22,6 +22,17 @@ function safeSyncUI(selectedId) {
   });
 }
 
+function appendScheduleLogs(logs) {
+  if (!Array.isArray(logs) || typeof appendLog !== 'function') return;
+  logs.forEach(log => {
+    let logType = 'system';
+    if (log.includes('[CONFLICT]')) logType = 'conflict';
+    else if (log.includes('[Action]') || log.includes('[Action ')) logType = 'action';
+    else if (log.includes('Audit clean')) logType = 'success';
+    appendLog(log, logType);
+  });
+}
+
 function updateAgentHealthIndicator(status) {
   const statusEl = document.getElementById('agent-health-status');
   const descEl = document.getElementById('agent-health-desc');
@@ -90,36 +101,8 @@ function startFallbackPolling() {
   }, 8000);
 }
 
-function updateGlobalModeBanner(mode, provenance) {
-  const banner = document.getElementById('delta-mode-banner');
-  if (!banner) return;
-  const isDemo = mode === 'DEMO_MODE';
-  const isShadow = mode === 'SHADOW_MODE';
-
-  banner.className = `delta-mode-banner ${isDemo ? 'mode-demo' : isShadow ? 'mode-shadow' : 'mode-operational'}`;
-  banner.style.background = isDemo ? '#fee2e2' : isShadow ? '#fef9c3' : '#dcfce7';
-
-  const badgeEl = banner.querySelector('.delta-mode-badge');
-  if (badgeEl) {
-    badgeEl.textContent = `MODE: ${mode || 'DEMO_MODE'}`;
-    badgeEl.style.background = isDemo ? '#ef4444' : isShadow ? '#f59e0b' : '#22c55e';
-    badgeEl.style.color = isDemo ? '#fff' : isShadow ? '#000' : '#000';
-  }
-
-  const provEl = banner.querySelector('.delta-provenance-badge');
-  if (provEl) {
-    provEl.textContent = `SOURCE: ${provenance || (isDemo ? 'SYNTHETIC_SIMULATION' : isShadow ? 'SHADOW_FIELD_OBSERVATION' : 'LIVE_FIELD_INGRESS')}`;
-    provEl.style.background = isDemo ? '#fef08a' : isShadow ? '#fed7aa' : '#bbf7d0';
-  }
-
-  const egressEl = banner.querySelector('.delta-egress-badge');
-  if (egressEl) {
-    egressEl.textContent = isDemo 
-      ? 'CLOUD EGRESS: 100% BLOCKED' 
-      : isShadow 
-        ? 'ACTUATION: DISABLED (MONITOR ONLY)' 
-        : 'LIVE PILOT (SUPERVISED)';
-  }
+function updateGlobalModeBanner() {
+  // Global mode banner removed from presentation layout cleanly
 }
 window.updateGlobalModeBanner = updateGlobalModeBanner;
 
@@ -182,8 +165,27 @@ function initWebSockets() {
         if (typeof window.syncAdminDashboard === 'function') {
           window.syncAdminDashboard(payload.data);
         }
+        if (payload.data && payload.data.floorplan && window.DeltaUnifiedFloorplan) {
+          window.DeltaUnifiedFloorplan.applyFloorplanPayload(payload.data.floorplan);
+        } else if (window.DeltaUnifiedFloorplan) {
+          window.DeltaUnifiedFloorplan.syncFromServer();
+        }
+        if (payload.data && payload.data.densityMatrix && window.DeltaMultiVenueMonitor) {
+          window.DeltaMultiVenueMonitor.applyMatrixPayload(payload.data.densityMatrix);
+        }
         if (payload.data && payload.data.operatingMode) {
           updateGlobalModeBanner(payload.data.operatingMode, payload.data.dataProvenance);
+        }
+        break;
+
+      case 'FLOORPLAN_TOPOLOGY_UPDATE':
+      case 'PUBLIC_FLOORPLAN_UPDATE':
+        if (payload.data?.graph) graphState = payload.data.graph;
+        if (payload.data?.floorplan && window.DeltaUnifiedFloorplan) {
+          window.DeltaUnifiedFloorplan.applyFloorplanPayload(payload.data.floorplan);
+        }
+        if (typeof window.handleFloorplanTopologyUpdate === 'function') {
+          window.handleFloorplanTopologyUpdate(payload.data);
         }
         break;
 
@@ -193,28 +195,28 @@ function initWebSockets() {
         }
         break;
 
+      case 'AUTOPILOT_TOGGLED':
       case 'AUTOPILOT_STATUS_UPDATE':
         if (typeof window.setAutopilotMode === 'function') {
-          window.setAutopilotMode(payload.data.autopilotEnabled);
+          const nextMode = payload.data?.autopilotEnabled !== undefined
+            ? payload.data.autopilotEnabled
+            : payload.enabled;
+          window.setAutopilotMode(nextMode);
         }
         break;
 
+      case 'SCHEDULE_UPDATE':
       case 'SCHEDULE_UPDATED':
         previousSchedule = scheduleState ? JSON.parse(JSON.stringify(scheduleState)) : null;
         if (payload.data.graph) graphState = payload.data.graph;
         if (payload.data.schedule) scheduleState = payload.data.schedule;
 
-        if (payload.data.logs && typeof appendLog === 'function') {
-          payload.data.logs.forEach(log => {
-            let logType = 'system';
-            if (log.includes('[CONFLICT]')) logType = 'conflict';
-            else if (log.includes('[Action]')) logType = 'action';
-            else if (log.includes('Audit clean')) logType = 'success';
-            appendLog(log, logType);
-          });
-        }
-
+        appendScheduleLogs(payload.data.logs);
         safeSyncUI(selectedNodeId);
+
+        if (payload.data.approvedProposal?.destinationTarget && typeof highlightHealedDestination === 'function') {
+          requestAnimationFrame(() => highlightHealedDestination(payload.data.approvedProposal.destinationTarget, scheduleState));
+        }
 
         if (payload.data.swarmChat && typeof renderSwarmChat === 'function') {
           renderSwarmChat(payload.data.swarmChat);
@@ -227,14 +229,26 @@ function initWebSockets() {
         }
         break;
 
+      case 'SCHEDULE_PROPOSAL_RESOLVED':
+        if (payload.data?.proposal?.status === 'REJECTED' && typeof createToast === 'function') {
+          createToast('Schedule recommendation rejected; baseline schedule preserved.', 'info');
+        }
+        break;
+
+      case 'SCHEDULE_PROPOSAL_STAGED':
       case 'SCHEDULE_HEALED':
+        if (payload.data.isMassDisruption && window.__deltaMassDisruptionInFlight) {
+          // Initiating browser tab runs the interactive 2-step resolution sequence directly
+          break;
+        }
         updateAgentHealthIndicator('HEALING');
         setTimeout(() => updateAgentHealthIndicator('ONLINE'), 5000);
 
-        // Render swarm chat immediately so agents are seen negotiating in real time!
+        // Render swarm chat and audit logs immediately so activity is visible in real time
         if (payload.data.swarmChat && typeof renderSwarmChat === 'function') {
           renderSwarmChat(payload.data.swarmChat);
         }
+        appendScheduleLogs(payload.data.logs);
 
         const hasConflict = payload.data.hasConflict || (payload.data.logs && payload.data.logs.some(l => l.includes('[CONFLICT]')));
         const isAutopilot = (typeof window.isAutopilotEnabled === 'function')
@@ -248,22 +262,14 @@ function initWebSockets() {
           const conflictText = payload.data.conflictReason || (conflictLog ? conflictLog.replace(/\[.*?\]/g, '').trim() : '⚠️ Self-Healing Triggered: Operational constraint violation detected.');
           const destText = payload.data.destinationTarget || (actionLog ? actionLog.replace(/\[.*?\]/g, '').trim() : '📍 Optimization Solver reallocating talk node to viable venue position.');
 
-          if (isAutopilot) {
-            // --- TESLA AUTONOMOUS AUTOPILOT MODE (Zero-Touch Instant Application) ---
-            previousSchedule = scheduleState ? JSON.parse(JSON.stringify(scheduleState)) : null;
-            graphState = payload.data.graph;
-            scheduleState = payload.data.schedule;
-
-            if (payload.data.logs && typeof appendLog === 'function') {
-              payload.data.logs.forEach(log => {
-                let logType = 'system';
-                if (log.includes('[CONFLICT]')) logType = 'conflict';
-                else if (log.includes('[Action]')) logType = 'action';
-                else if (log.includes('[Solver:')) logType = 'system';
-                else if (log.includes('Audit clean')) logType = 'success';
-                appendLog(log, logType);
-              });
+          if ((isAutopilot || payload.data.isManual) && !payload.data.isPendingApproval) {
+            // --- ZERO-TOUCH AUTO-SHIFT MODE (Instant Schedule Application + Full Visual HUD) ---
+            if (typeof window.hideReallocationCountdown === 'function') {
+              window.hideReallocationCountdown();
             }
+            previousSchedule = scheduleState ? JSON.parse(JSON.stringify(scheduleState)) : null;
+            graphState = payload.data.graph || graphState;
+            scheduleState = payload.data.schedule || scheduleState;
 
             safeSyncUI(selectedNodeId);
 
@@ -281,7 +287,7 @@ function initWebSockets() {
             }
 
             if (typeof highlightHealedDestination === 'function') {
-              highlightHealedDestination(destText, payload.data.schedule);
+              requestAnimationFrame(() => highlightHealedDestination(destText, scheduleState));
             }
           } else {
             // --- MANUAL CO-PILOT MODE (Human Coordinator Countdown Confirmation) ---
@@ -291,22 +297,30 @@ function initWebSockets() {
             }
 
             const fnCountdown = window.triggerReallocationCountdown || (typeof triggerReallocationCountdown === 'function' ? triggerReallocationCountdown : null);
+            const proposal = payload.data.proposal || null;
 
             if (fnCountdown) {
-              fnCountdown(conflictText, destText, () => {
+              fnCountdown(conflictText, destText, async () => {
                 previousSchedule = scheduleState ? JSON.parse(JSON.stringify(scheduleState)) : null;
-                graphState = payload.data.graph;
-                scheduleState = payload.data.schedule;
 
-                if (payload.data.logs && typeof appendLog === 'function') {
-                  payload.data.logs.forEach(log => {
-                    let logType = 'system';
-                    if (log.includes('[CONFLICT]')) logType = 'conflict';
-                    else if (log.includes('[Action]')) logType = 'action';
-                    else if (log.includes('[Solver:')) logType = 'system';
-                    else if (log.includes('Audit clean')) logType = 'success';
-                    appendLog(log, logType);
-                  });
+                if (proposal && proposal.id) {
+                  try {
+                    const approveRes = await fetch(`/api/schedule/proposals/${encodeURIComponent(proposal.id)}/approve`, {
+                      method: 'POST',
+                      headers: { 'Content-Type': 'application/json' }
+                    });
+                    const approveData = await approveRes.json().catch(() => ({}));
+                    if (approveRes.ok && approveData.success && approveData.proposal?.proposedSchedule) {
+                      scheduleState = approveData.proposal.proposedSchedule;
+                    } else if (proposal.proposedSchedule) {
+                      scheduleState = proposal.proposedSchedule;
+                    }
+                  } catch (_) {
+                    if (proposal.proposedSchedule) scheduleState = proposal.proposedSchedule;
+                  }
+                } else {
+                  if (payload.data.graph) graphState = payload.data.graph;
+                  if (payload.data.schedule) scheduleState = payload.data.schedule;
                 }
 
                 safeSyncUI(selectedNodeId);
@@ -317,16 +331,32 @@ function initWebSockets() {
                   });
                   if (typeof showPushAlert === 'function') showPushAlert(payload.data.notifications[0].message);
                 }
+                if (typeof window.showAutopilotResolutionHUD === 'function') {
+                  window.showAutopilotResolutionHUD(conflictText, destText);
+                }
                 if (typeof createToast === 'function') createToast('✨ Self-Healing complete: Talk node redirected to applicable hall!', 'success');
                 if (typeof highlightHealedDestination === 'function') {
-                  highlightHealedDestination(destText, payload.data.schedule);
+                  requestAnimationFrame(() => highlightHealedDestination(destText, scheduleState));
+                }
+              }, {
+                forceReplace: true,
+                onAbort: () => {
+                  if (proposal && proposal.id) {
+                    fetch(`/api/schedule/proposals/${encodeURIComponent(proposal.id)}/reject`, {
+                      method: 'POST',
+                      headers: { 'Content-Type': 'application/json' }
+                    }).catch(() => {});
+                  }
                 }
               });
             } else {
               previousSchedule = scheduleState ? JSON.parse(JSON.stringify(scheduleState)) : null;
-              graphState = payload.data.graph;
-              scheduleState = payload.data.schedule;
+              if (payload.data.graph) graphState = payload.data.graph;
+              if (payload.data.schedule) scheduleState = payload.data.schedule;
               safeSyncUI(selectedNodeId);
+              if (typeof window.showAutopilotResolutionHUD === 'function') {
+                window.showAutopilotResolutionHUD(conflictText, destText);
+              }
             }
           }
         } else {
@@ -334,13 +364,6 @@ function initWebSockets() {
           previousSchedule = scheduleState ? JSON.parse(JSON.stringify(scheduleState)) : null;
           if (payload.data.graph) graphState = payload.data.graph;
           if (payload.data.schedule) scheduleState = payload.data.schedule;
-
-          if (payload.data.logs && typeof appendLog === 'function') {
-            payload.data.logs.forEach(log => {
-              let logType = log.includes('clean') ? 'success' : 'system';
-              appendLog(log, logType);
-            });
-          }
 
           safeSyncUI(selectedNodeId);
         }
@@ -468,6 +491,15 @@ function initWebSockets() {
         if (typeof window.handleCctvOccupancyUpdate === 'function') {
           window.handleCctvOccupancyUpdate(payload.data);
         }
+        if (typeof window.syncSpatialRenderers === 'function' && payload.data) {
+          window.syncSpatialRenderers(payload.data);
+        }
+        if (window.DeltaUnifiedFloorplan) {
+          window.DeltaUnifiedFloorplan.syncFromServer();
+        }
+        if (window.DeltaMultiVenueMonitor) {
+          window.DeltaMultiVenueMonitor.syncFromServer();
+        }
         break;
 
       case 'VOLUNTEER_ALERT':
@@ -498,6 +530,9 @@ function initWebSockets() {
         if (typeof window.handleRoomOccupancyUpdate === 'function') {
           window.handleRoomOccupancyUpdate(payload.data);
         }
+        if (typeof window.syncSpatialRenderers === 'function' && payload.data) {
+          window.syncSpatialRenderers(payload.data);
+        }
         break;
 
       case 'GEMINI_OCCLUSION_ALERT':
@@ -526,6 +561,9 @@ function initWebSockets() {
         break;
 
       case 'OPERATIONAL_INCIDENT_RESOLVED':
+        if (typeof window.syncSpatialRenderers === 'function' && payload.data) {
+          window.syncSpatialRenderers({ ...payload.data, resolved: true });
+        }
         if (payload.data && payload.data.notifications && payload.data.notifications.length > 0) {
           payload.data.notifications.forEach(n => {
             if (typeof createToast === 'function') createToast(n.message, n.type || 'warning');
@@ -651,6 +689,9 @@ function initWebSockets() {
         if (payload.data?.logs && typeof appendLog === 'function') {
           payload.data.logs.forEach(log => appendLog(log, 'system'));
         }
+        if (window.DeltaUnifiedFloorplan) {
+          window.DeltaUnifiedFloorplan.syncFromServer();
+        }
         safeSyncUI(selectedNodeId);
         break;
       }
@@ -666,6 +707,12 @@ function initWebSockets() {
       case 'GATE_MESH_UPDATE': {
         if (typeof window.handleGateMeshUpdate === 'function') {
           window.handleGateMeshUpdate(payload.data);
+        }
+        if (window.DeltaUnifiedFloorplan) {
+          window.DeltaUnifiedFloorplan.syncFromServer();
+        }
+        if (window.DeltaMultiVenueMonitor) {
+          window.DeltaMultiVenueMonitor.syncFromServer();
         }
         break;
       }

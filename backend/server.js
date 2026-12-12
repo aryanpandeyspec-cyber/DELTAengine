@@ -45,8 +45,26 @@ const {
   recordLoginFailure,
   isLoginThrottled,
   clearLoginFailures,
-  resolveAuthoritativeRole
+  resolveAuthoritativeRole,
+  getCanonicalIdentityAliases,
+  getCanonicalEmailForIdentity,
+  createPasswordResetCode,
+  verifyPasswordResetCode,
+  setOperatorPasswordOverride,
+  verifyOperatorPasswordOverride,
+  revokeAllSessionsForIdentity,
+  stopSecurityCleanupTimers
 } = require('./components/security');
+const { sendPasswordResetEmail } = require('./components/supabaseEmailIntegrator');
+const { flushStateToDisk } = require('./components/persistentStore');
+
+function normalizeEmailTypo(val) {
+  let clean = String(val || '').trim();
+  if (!clean) return '';
+  if (clean.toLowerCase().endsWith('@gmai')) clean += 'l.com';
+  else if (clean.toLowerCase().endsWith('@gmail')) clean += '.com';
+  return clean;
+}
 const { getScenarios, getScenario, getActiveScenario, setActiveScenario, getScenarioGraph } = require('./components/scenarioManager');
 const { processOperationalTelemetry, detectIncidentsFromTelemetry, assessOperationalImpact, solveOperationalAction, executeOperationalAction } = require('./components/operationsEngine');
 const { evaluateTelemetryRequirements, evaluateActionFeasibility } = require('./components/incidentModel');
@@ -54,10 +72,15 @@ const { generateVenueVoiceAnnouncement } = require('./components/voiceAnnouncer'
 const { auditVenueCrowdAndRisks, composeDynamicPAScript, auditVisualSceneWithGemini } = require('./components/geminiAuditor');
 const { dispatchTwilioWhatsApp, isTwilioConfigured } = require('./components/twilioDispatcher');
 const { normalizeHallId, getHallDisplayName, getAssignedPersonnelForHall, dispatchHallTargetedAlert } = require('./components/volunteerRouter');
+const { VALID_YT_ID, resolveYouTubeStreamInfo, proxyYouTubeVideoStream } = require('./components/youtubeStreamProxy');
 const { reconstructRoom3DFromImages } = require('./components/spatial3dEngine');
-const { validateFloorPlanFile, inspectSourceDocument, reconstructCadGeometryFromSource, recalibrateScaleWithPoints } = require('./components/cadFloorplanParser');
+const { validateFloorPlanFile, inspectSourceDocument, reconstructCadGeometryFromSource, recalibrateScaleWithPoints, buildCadModelFromSpatialModel } = require('./components/cadFloorplanParser');
 const sqliteStore = require('./components/sqliteStore');
 try { sqliteStore.initSqliteStore(); } catch (e) { console.warn('[SQLite] Init notice:', e.message); }
+const canonicalFloorplan = require('./components/canonicalFloorplan');
+const cameraCorroborator = require('./components/cameraTopologyCorroborator');
+const densityHistoryTracker = require('./components/densityHistoryTracker');
+try { cameraCorroborator.hydrateTopologyFromSqlite(db); } catch (e) { console.warn('[SpatialTopology] Hydrate warning:', e.message); }
 const cloudSyncWorker = require('./components/cloudSyncWorker');
 try { cloudSyncWorker.startCloudSyncWorker(6000); } catch (e) { console.warn('[CloudSync] Init notice:', e.message); }
 const redisBroker = require('./components/redisBroker');
@@ -94,14 +117,18 @@ app.set('trust proxy', 1);
 const server = http.createServer(app);
 const wss = new WebSocket.Server({
   server,
+  maxPayload: 1024 * 1024, // 1 MiB ceiling prevents single-frame WebSocket memory exhaustion
   verifyClient: (info, callback) => {
     const origin = info.req.headers.origin;
     const host = info.req.headers.host;
     if (origin) {
       try {
         const parsedOrigin = new URL(origin);
-        const isLoopback = ['localhost', '127.0.0.1'].includes(parsedOrigin.hostname);
-        const isLocalSubnet = /^192\.168\.\d+\.\d+$/.test(parsedOrigin.hostname) || /^10\.\d+\.\d+\.\d+$/.test(parsedOrigin.hostname);
+        const isLoopback = ['localhost', '127.0.0.1', '::1', '[::1]'].includes(parsedOrigin.hostname);
+        const isLocalSubnet =
+          /^192\.168\.\d+\.\d+$/.test(parsedOrigin.hostname) ||
+          /^10\.\d+\.\d+\.\d+$/.test(parsedOrigin.hostname) ||
+          /^172\.(1[6-9]|2\d|3[0-1])\.\d+\.\d+$/.test(parsedOrigin.hostname);
         const matchesHost = host && (parsedOrigin.host === host || parsedOrigin.hostname === host.split(':')[0]);
         const allowedCustom = process.env.ALLOWED_ORIGINS ? process.env.ALLOWED_ORIGINS.split(',').map(s => s.trim()) : [];
         const isAllowedCustom = allowedCustom.includes(parsedOrigin.origin) || allowedCustom.includes(parsedOrigin.hostname);
@@ -122,7 +149,7 @@ const wss = new WebSocket.Server({
 app.use((req, res, next) => {
   res.header('Access-Control-Allow-Origin', '*');
   res.header('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
-  res.header('Access-Control-Allow-Headers', 'Origin, X-Requested-With, Content-Type, Accept, Authorization');
+  res.header('Access-Control-Allow-Headers', 'Origin, X-Requested-With, Content-Type, Accept, Authorization, x-csrf-token, x-device-token, x-sensor-key, x-api-key, x-timestamp, x-nonce, x-auth-transport, x-client-type, x-device-model');
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('X-Frame-Options', 'SAMEORIGIN');
   res.setHeader('X-XSS-Protection', '1; mode=block');
@@ -134,8 +161,8 @@ app.use((req, res, next) => {
   next();
 });
 
-app.use(express.json({ limit: '15mb' }));
-app.use(express.urlencoded({ extended: true, limit: '15mb' }));
+app.use(express.json({ limit: '60mb' }));
+app.use(express.urlencoded({ extended: true, limit: '60mb' }));
 app.use(rateLimiter); // Apply Rate Limiter to prevent DoS attacks
 
 // Prevent browser from caching perception engine & client scripts (Defeats bfcache & back-button retention)
@@ -245,8 +272,8 @@ app.get('/volunteer', (req, res) => {
   res.sendFile(path.join(__dirname, '../frontend/volunteer.html'));
 });
 
-app.get(['/app', '/mobile'], (req, res) => {
-  res.sendFile(path.join(__dirname, '../frontend/app.html'));
+app.get(['/app', '/app.html', '/mobile'], (req, res) => {
+  res.redirect(302, '/volunteer.html');
 });
 
 app.get('/download-deck', (req, res) => {
@@ -256,7 +283,7 @@ app.get('/download-deck', (req, res) => {
 // --- ROLE-BASED AUTHENTICATION & JWT ENDPOINTS (DELTA ENGINE v3.6 - SUPABASE AUTH) ---
 app.post('/api/auth/login', async (req, res) => {
   const { email, username, role, password, passkey } = req.body || {};
-  const rawInput = (email || username || (role === 'admin' ? 'admin@delta-engine.in' : 'coordinator@delta-engine.in')).trim();
+  const rawInput = normalizeEmailTypo(email || username || (role === 'admin' ? 'admin@delta-engine.in' : 'coordinator@delta-engine.in'));
   const providedPass = (password !== undefined ? String(password) : (passkey !== undefined ? String(passkey) : '')).trim();
 
   // Brute-force lockout protection: 5 consecutive failures = 15-minute lockout
@@ -278,26 +305,11 @@ app.post('/api/auth/login', async (req, res) => {
 
   // 1. Live Enterprise Authentication via Supabase Auth
   const supabaseEgress = isCloudEgressPermitted('Supabase');
+  let supabaseAuthNotice = null;
   if (supabase && supabaseEgress.permitted && providedPass) {
     let targetEmail = rawInput;
-    // Auto-fix common email domain typos (e.g. @gmai -> @gmail.com)
-    if (targetEmail.endsWith('@gmai')) targetEmail += 'l.com';
-    else if (targetEmail.endsWith('@gmail')) targetEmail += '.com';
-
     if (!targetEmail.includes('@')) {
-      const emailMap = {
-        'admin_marcus': 'admin@delta-engine.in',
-        'admin': 'admin@delta-engine.in',
-        'marcus': 'admin@delta-engine.in',
-        'superadmin': 'admin@delta-engine.in',
-        'aryan': 'aryan.pandey777hyd@gmail.com',
-        'aryan_pandey': 'aryan.pandey777hyd@gmail.com',
-        'suryansh': 'coordinator@delta-engine.in',
-        'coordinator': 'coordinator@delta-engine.in',
-        'shahid': 'ops@delta-engine.in',
-        'volunteer': 'volunteer@delta-engine.in'
-      };
-      targetEmail = emailMap[targetEmail.toLowerCase()] || `${targetEmail.toLowerCase()}@delta-engine.in`;
+      targetEmail = getCanonicalEmailForIdentity(targetEmail);
     }
 
     try {
@@ -310,8 +322,26 @@ app.post('/api/auth/login', async (req, res) => {
       });
       sbData = authRes.data;
       sbError = authRes.error;
+      if (sbError && String(sbError.message || '').toLowerCase().includes('email not confirmed')) {
+        supabaseAuthNotice = 'EMAIL_NOT_CONFIRMED';
+      }
 
       if (sbData?.user && !sbError) {
+        const overrideAliases = [
+          rawInput,
+          targetEmail,
+          sbData.user.id,
+          ...getCanonicalIdentityAliases(targetEmail)
+        ];
+        const overrideStatus = verifyOperatorPasswordOverride(overrideAliases, providedPass);
+        if (overrideStatus.hasOverride && !overrideStatus.valid) {
+          recordLoginFailure(req.ip, rawInput);
+          return res.status(401).json({
+            success: false,
+            error: 'Invalid credentials. Please use your updated password or "Forgot Password".'
+          });
+        }
+
         clearLoginFailures(req.ip, rawInput);
         const sbUser = sbData.user;
         const meta = sbUser.user_metadata || {};
@@ -370,54 +400,86 @@ app.post('/api/auth/login', async (req, res) => {
     }
   }
 
-  // 2. Pre-seeded operators / Fallback verification
+  // 2. Pre-seeded operators & persistent password-reset override verification
   let targetUsername = rawInput.includes('@') ? rawInput.split('@')[0] : rawInput;
+  const canonicalAliases = getCanonicalIdentityAliases(rawInput);
   let userRecord = OPERATOR_CREDENTIALS[rawInput] || OPERATOR_CREDENTIALS[targetUsername];
   if (!userRecord) {
     const foundKey = Object.keys(OPERATOR_CREDENTIALS).find(k =>
       k.toLowerCase() === rawInput.toLowerCase() ||
-      k.toLowerCase() === targetUsername.toLowerCase()
+      k.toLowerCase() === targetUsername.toLowerCase() ||
+      canonicalAliases.includes(k.toLowerCase())
     );
     if (foundKey) userRecord = OPERATOR_CREDENTIALS[foundKey];
   }
 
-  // Strict Fail-Closed Check: Unregistered accounts are strictly rejected
-  if (!userRecord) {
-    recordLoginFailure(req.ip, rawInput);
-    appendForensicAuditLog('LOGIN_FAILED', targetUsername, 'UNAUTHENTICATED', 'AUTH_PORTAL', {
-      ip: req.ip,
-      reason: 'USER_NOT_REGISTERED'
-    });
-    return res.status(401).json({
-      success: false,
-      error: 'Invalid credentials. User account is not registered or authorized.'
-    });
-  }
+  const overrideCheck = verifyOperatorPasswordOverride([rawInput, rawInput.toLowerCase(), targetUsername, ...canonicalAliases], providedPass);
 
-  // Password verification: authenticate strictly against authorized user record password
-  const expectedPassword = userRecord.password;
-  if (!expectedPassword) {
-    recordLoginFailure(req.ip, rawInput);
-    appendForensicAuditLog('LOGIN_FAILED', targetUsername, userRecord.role, 'AUTH_PORTAL', {
-      ip: req.ip,
-      reason: 'LOCAL_FALLBACK_AUTH_DISABLED_MISSING_SECRET'
-    });
-    return res.status(401).json({
-      success: false,
-      error: 'Invalid credentials. Local fallback login is disabled because no administrator password has been configured in the environment.'
-    });
-  }
+  if (overrideCheck.hasOverride) {
+    if (!overrideCheck.valid) {
+      recordLoginFailure(req.ip, rawInput);
+      appendForensicAuditLog('LOGIN_FAILED', targetUsername, userRecord?.role || 'OPERATOR', 'AUTH_PORTAL', {
+        ip: req.ip,
+        reason: 'INVALID_RESET_OVERRIDE_PASSWORD'
+      });
+      return res.status(401).json({
+        success: false,
+        error: 'Invalid credentials. Please enter your updated password or use "Forgot Password" to reset it.'
+      });
+    }
 
-  if (providedPass !== expectedPassword) {
-    recordLoginFailure(req.ip, rawInput);
-    appendForensicAuditLog('LOGIN_FAILED', targetUsername, userRecord.role, 'AUTH_PORTAL', {
-      ip: req.ip,
-      reason: 'INVALID_CREDENTIALS'
-    });
-    return res.status(401).json({
-      success: false,
-      error: 'Invalid credentials. Please verify your username and password.'
-    });
+    if (!userRecord) {
+      const cleanEmail = rawInput.includes('@') ? rawInput.toLowerCase() : getCanonicalEmailForIdentity(rawInput);
+      const mapped = resolveAuthoritativeRole({ id: cleanEmail, email: cleanEmail }, cleanEmail);
+      userRecord = {
+        id: `usr_${crypto.createHash('sha256').update(cleanEmail).digest('hex').slice(0, 12)}`,
+        name: cleanEmail.split('@')[0],
+        email: cleanEmail,
+        role: mapped.role,
+        title: mapped.title
+      };
+    }
+  } else {
+    // Strict Fail-Closed Check: Unregistered accounts are strictly rejected
+    if (!userRecord) {
+      recordLoginFailure(req.ip, rawInput);
+      appendForensicAuditLog('LOGIN_FAILED', targetUsername, 'UNAUTHENTICATED', 'AUTH_PORTAL', {
+        ip: req.ip,
+        reason: supabaseAuthNotice || 'USER_NOT_REGISTERED'
+      });
+      return res.status(401).json({
+        success: false,
+        error: supabaseAuthNotice === 'EMAIL_NOT_CONFIRMED'
+          ? 'Email confirmation pending in Supabase Auth. Use "Forgot Password" to verify recovery and activate sign-in, or confirm your email.'
+          : 'Invalid credentials. User account is not registered or authorized.'
+      });
+    }
+
+    // Password verification: authenticate strictly against authorized user record password
+    const expectedPassword = userRecord.password;
+    if (!expectedPassword) {
+      recordLoginFailure(req.ip, rawInput);
+      appendForensicAuditLog('LOGIN_FAILED', targetUsername, userRecord.role, 'AUTH_PORTAL', {
+        ip: req.ip,
+        reason: 'LOCAL_FALLBACK_AUTH_DISABLED_MISSING_SECRET'
+      });
+      return res.status(401).json({
+        success: false,
+        error: 'Invalid credentials. Local fallback login is disabled because no administrator password has been configured in the environment. Use "Forgot Password" to set a personal recovery password or switch DELTA_MODE to OPERATIONAL.'
+      });
+    }
+
+    if (providedPass !== expectedPassword) {
+      recordLoginFailure(req.ip, rawInput);
+      appendForensicAuditLog('LOGIN_FAILED', targetUsername, userRecord.role, 'AUTH_PORTAL', {
+        ip: req.ip,
+        reason: 'INVALID_CREDENTIALS'
+      });
+      return res.status(401).json({
+        success: false,
+        error: 'Invalid credentials. Please verify your email and password, or click "Forgot Password" to reset.'
+      });
+    }
   }
 
   clearLoginFailures(req.ip, rawInput);
@@ -607,33 +669,118 @@ app.post('/api/admin/roles/assign', authenticateToken, requireRole(['ADMIN']), (
 });
 
 // Dynamic Operator & Volunteer Roster Endpoint (Non-Hardcoded Universal Personnel)
-app.get('/api/operators', authenticateToken, requireRole(['ADMIN', 'COORDINATOR', 'SAFETY']), (req, res) => {
+function assignRadioChannelForRole(roleStr, locationStr) {
+  const txt = `${roleStr || ''} ${locationStr || ''}`.toLowerCase();
+  if (txt.includes('safety') || txt.includes('security') || txt.includes('egress') || txt.includes('gate') || txt.includes('door')) return '2';
+  if (txt.includes('med') || txt.includes('first aid') || txt.includes('health')) return '3';
+  if (txt.includes('stage') || txt.includes('av') || txt.includes('audio') || txt.includes('tech') || txt.includes('mic')) return '4';
+  return '1';
+}
+
+app.get('/api/operators', authenticateToken, requireRole(['ADMIN', 'COORDINATOR', 'SAFETY', 'VOLUNTEER']), (req, res) => {
+  const callerRole = String(req.user?.role || '').toUpperCase();
+  const includePii = ['ADMIN', 'SUPER_ADMIN', 'COORDINATOR', 'SAFETY'].includes(callerRole);
   const activeList = getActiveSessions();
-  const dynamicPersonnel = (db.volunteers || []).map(v => {
+  const seenKeys = new Set();
+  const dynamicPersonnel = [];
+
+  for (const s of activeList) {
+    if (s.status !== 'ACTIVE') continue;
+    const key = String(s.email || s.name || s.id).toLowerCase();
+    seenKeys.add(key);
+    dynamicPersonnel.push({
+      id: s.id || s.sessionId,
+      name: s.name || 'Operator',
+      role: String(s.role || 'OPERATOR').toUpperCase(),
+      ...(includePii ? { email: s.email } : {}),
+      assignedHall: s.deviceModel || 'Command Mesh',
+      location: 'Live Terminal',
+      channel: assignRadioChannelForRole(s.role, s.deviceModel),
+      status: 'ONLINE'
+    });
+  }
+
+  for (const v of (db.volunteers || [])) {
+    const key = String(v.email || v.name || v.id).toLowerCase();
+    if (seenKeys.has(key)) continue;
+    seenKeys.add(key);
     const isOnline = activeList.some(s => s.status === 'ACTIVE' && (
-      s.name.toLowerCase() === v.name.toLowerCase() ||
-      s.email.toLowerCase() === (v.email || '').toLowerCase()
+      String(s.name || '').toLowerCase() === String(v.name || '').toLowerCase() ||
+      (v.email && String(s.email || '').toLowerCase() === String(v.email || '').toLowerCase())
     ));
-    return {
+    dynamicPersonnel.push({
       id: v.id,
       name: v.name,
-      role: (v.role || 'Volunteer').toUpperCase(),
-      email: v.email || `${v.name.toLowerCase()}@delta-engine.in`,
+      role: String(v.role || 'VOLUNTEER').toUpperCase(),
+      ...(includePii && v.email ? { email: v.email } : {}),
       assignedHall: v.assignedHallId || 'General',
       location: v.location || 'Monitored Venue',
+      channel: assignRadioChannelForRole(v.role, v.location),
       status: isOnline ? 'ONLINE' : (v.status || 'ON DUTY')
-    };
-  });
-
-  // Ensure system role archetypes are available for clean command hierarchy
-  const systemRoster = [
-    { id: 'usr_admin', name: 'Super Administrator', role: 'ADMIN', email: 'admin@delta-engine.in', assignedHall: 'Central Command Desk', status: 'ONLINE' },
-    ...dynamicPersonnel
-  ];
+    });
+  }
 
   res.json({
     success: true,
-    operators: systemRoster
+    operators: dynamicPersonnel
+  });
+});
+
+// Live Dynamic Event Schedule Endpoint (Zero Hardcoded Stages)
+app.get('/api/schedule', (req, res) => {
+  const activeDate = db.activeDate || new Date().toISOString().slice(0, 10);
+  const sched = (typeof db.getSchedule === 'function' ? db.getSchedule(activeDate) : db.schedule) || {};
+  const halls = db.graph?.halls || {};
+  const topics = db.graph?.topics || {};
+  const slots = db.graph?.slots || {};
+  const speakers = db.graph?.speakers || {};
+
+  const now = new Date();
+  const currentDecimalHour = now.getHours() + (now.getMinutes() / 60) + (now.getSeconds() / 3600);
+  const sessions = [];
+
+  for (const [slotId, slotMap] of Object.entries(sched)) {
+    if (!slotMap || typeof slotMap !== 'object') continue;
+    const slot = slots[slotId] || {};
+    for (const [hallId, topicId] of Object.entries(slotMap)) {
+      if (!topicId || !topics[topicId]) continue;
+      const topic = topics[topicId];
+      const hall = halls[hallId] || {};
+      const speaker = speakers[topic.speakerId] || {};
+      const startHour = typeof slot.startHour === 'number' ? slot.startHour : 9.0;
+      const durationMin = Number(topic.duration) || 60;
+      const endHour = startHour + (durationMin / 60);
+      const isLive = currentDecimalHour >= startHour && currentDecimalHour < endHour;
+      const remainingSeconds = isLive
+        ? Math.max(0, Math.round((endHour - currentDecimalHour) * 3600))
+        : (currentDecimalHour < startHour
+          ? Math.round((startHour - currentDecimalHour) * 3600)
+          : durationMin * 60);
+
+      sessions.push({
+        id: `${hallId}_${slotId}`,
+        hallId,
+        hallName: hall.name || hallId,
+        slotId,
+        timeLabel: slot.time || slot.label || `${Math.floor(startHour)}:00`,
+        startHour,
+        endHour,
+        durationMinutes: durationMin,
+        topicId,
+        title: topic.title || 'Scheduled Session',
+        speakerName: speaker.name || '',
+        isLive,
+        remainingSeconds
+      });
+    }
+  }
+
+  sessions.sort((a, b) => a.startHour - b.startHour);
+  res.json({
+    success: true,
+    activeDate,
+    activeScenario: getActiveScenario().id,
+    sessions
   });
 });
 
@@ -692,7 +839,7 @@ app.post('/api/auth/register', async (req, res) => {
         name: data.user.user_metadata?.name,
         role: 'UNASSIGNED'
       },
-      message: 'Account registered successfully. An administrator must assign an operational role before system access is granted.'
+      message: 'Account registered successfully with Field/Volunteer access enabled. An administrator can assign an elevated role anytime.'
     });
   } catch (err) {
     res.status(500).json({ success: false, error: err.message });
@@ -821,10 +968,28 @@ app.post('/api/auth/logout', (req, res) => {
 });
 
 // --- SUPABASE OAUTH PROVIDER STATUS & VERIFICATION ENDPOINT ---
+// --- SUPABASE OAUTH PROVIDER STATUS & VERIFICATION ENDPOINT ---
+// Probes Supabase /auth/v1/authorize to check whether third-party OAuth providers are enabled,
+// and exposes public operating mode + public Supabase client settings (never secret keys).
 app.get('/api/auth/provider-status', (req, res) => {
   const provider = String(req.query.provider || 'google').toLowerCase().trim();
   const supabaseUrl = process.env.SUPABASE_URL || 'https://frlrazzskbzmtlqrswjl.supabase.co';
+  const publicAnonKey = process.env.SUPABASE_PUBLISHABLE_KEY || process.env.SUPABASE_ANON_KEY || '';
+  const operatingMode = typeof getOperationalMode === 'function' ? getOperationalMode() : 'DEMO_MODE';
+  const supabaseEgress = isCloudEgressPermitted('Supabase');
+  const resendEgress = isCloudEgressPermitted('Resend');
+  const projectRef = supabaseUrl.replace('https://', '').split('.')[0];
   const probeUrl = `${supabaseUrl}/auth/v1/authorize?provider=${encodeURIComponent(provider)}`;
+
+  const baseStatusMeta = {
+    operatingMode,
+    cloudAuthPermitted: !!supabaseEgress.permitted,
+    emailDeliveryPermitted: !!resendEgress.permitted,
+    supabaseConfigured: !!supabase,
+    supabaseUrl,
+    supabaseAnonKey: publicAnonKey,
+    supabaseProject: projectRef
+  };
 
   const probeReq = https.get(probeUrl, (probeRes) => {
     let data = '';
@@ -859,11 +1024,11 @@ app.get('/api/auth/provider-status', (req, res) => {
         enabled: isEnabled,
         statusCode: probeRes.statusCode,
         error: errorMsg,
-        supabaseProject: supabaseUrl.replace('https://', '').split('.')[0],
+        ...baseStatusMeta,
         instructions: isEnabled ? null : {
           setupRequired: true,
           docsUrl: 'https://supabase.com/docs/guides/auth/social-login',
-          dashboardUrl: `https://supabase.com/dashboard/project/${supabaseUrl.replace('https://', '').split('.')[0]}/auth/providers`
+          dashboardUrl: `https://supabase.com/dashboard/project/${projectRef}/auth/providers`
         }
       });
     });
@@ -875,7 +1040,8 @@ app.get('/api/auth/provider-status', (req, res) => {
       success: false,
       provider,
       enabled: false,
-      error: err.message
+      error: err.message,
+      ...baseStatusMeta
     });
   });
 
@@ -885,11 +1051,280 @@ app.get('/api/auth/provider-status', (req, res) => {
         success: true,
         provider,
         enabled: false,
-        error: 'Supabase provider probe timeout'
+        error: 'Supabase provider probe timeout',
+        ...baseStatusMeta
       });
     }
     probeReq.destroy();
   });
+});
+
+// --- PASSWORD RECOVERY & SELF-SERVICE RESET (6-DIGIT SINGLE-USE VERIFICATION CODE) ---
+app.post('/api/auth/forgot-password', async (req, res) => {
+  try {
+    const rawEmailInput = normalizeEmailTypo(req.body?.email || req.body?.username || '');
+    if (!rawEmailInput) {
+      return res.status(400).json({
+        success: false,
+        error: 'Email address or operator username is required.'
+      });
+    }
+
+    const cleanEmail = getCanonicalEmailForIdentity(rawEmailInput);
+    const mode = typeof getOperationalMode === 'function' ? getOperationalMode() : 'DEMO_MODE';
+    const supabaseEgress = isCloudEgressPermitted('Supabase');
+    const resendEgress = isCloudEgressPermitted('Resend');
+
+    if (isLoginThrottled(req.ip, `reset:${cleanEmail}`)) {
+      return res.status(429).json({
+        success: false,
+        error: 'TOO_MANY_ATTEMPTS',
+        message: 'Too many recovery attempts. Please wait 15 minutes or ask an Administrator to reset your password.'
+      });
+    }
+
+    const aliases = getCanonicalIdentityAliases(rawEmailInput);
+    const hasLocalRecord = Boolean(
+      OPERATOR_CREDENTIALS[rawEmailInput] ||
+      OPERATOR_CREDENTIALS[cleanEmail] ||
+      Object.keys(OPERATOR_CREDENTIALS).some(k => aliases.includes(k.toLowerCase())) ||
+      sqliteStore.getAuthoritativeRole(cleanEmail, cleanEmail)
+    );
+
+    let matchedSupabaseUser = null;
+    if (supabase && supabaseEgress.permitted) {
+      try {
+        const listRes = await supabase.auth.admin.listUsers({ page: 1, perPage: 200 });
+        matchedSupabaseUser = (listRes?.data?.users || []).find(
+          u => u.email && u.email.toLowerCase() === cleanEmail
+        ) || null;
+      } catch (e) {
+        console.warn('[Auth Recovery] Supabase user lookup warning:', e.message);
+      }
+    }
+
+    let emailSent = false;
+    let deliveryChannel = 'NONE';
+    const accountExists = Boolean(hasLocalRecord || matchedSupabaseUser);
+
+    if (accountExists) {
+      const codeRes = createPasswordResetCode(cleanEmail);
+      if (codeRes.throttled) {
+        return res.status(429).json({
+          success: false,
+          error: 'TOO_MANY_ATTEMPTS',
+          message: 'Please wait a couple of minutes before requesting another verification code.'
+        });
+      }
+
+      if (codeRes.success) {
+        if (resendEgress.permitted && process.env.RESEND_API_KEY) {
+          const mailRes = await sendPasswordResetEmail({
+            email: cleanEmail,
+            resetCode: codeRes.code,
+            expiresInMinutes: codeRes.expiresInMinutes
+          });
+          if (mailRes && mailRes.success && !mailRes.isSynthetic && !mailRes.isShadow) {
+            emailSent = true;
+            deliveryChannel = 'RESEND_EMAIL';
+          }
+        }
+
+        if (!emailSent) {
+          deliveryChannel = resendEgress.permitted ? 'SERVER_CONSOLE_FALLBACK' : `LOCAL_TERMINAL_${mode}`;
+          if (mode === 'DEMO_MODE' || process.env.NODE_ENV !== 'production') {
+            console.log(`🔑 [Auth Recovery (${mode})] 6-digit password reset code for ${cleanEmail}: ${codeRes.code} (valid 15m; suppressed from HTTP JSON)`);
+          }
+        }
+
+        appendForensicAuditLog('PASSWORD_RESET_REQUESTED', cleanEmail, 'RECOVERY', 'AUTH_PORTAL', {
+          ip: req.ip,
+          mode,
+          deliveryChannel,
+          emailSent
+        });
+      }
+    }
+
+    const hint = emailSent
+      ? 'Check your email (or verified admin inbox) for the 6-digit verification code.'
+      : (resendEgress.permitted
+        ? 'Cloud email did not deliver directly; check the DELTA backend terminal or ask an Administrator for assistance.'
+        : `Cloud email delivery is paused in ${mode}. Check the DELTA backend terminal log for your local 6-digit reset code, or ask an Administrator.`);
+
+    return res.json({
+      success: true,
+      mode,
+      emailDeliveryPermitted: !!resendEgress.permitted,
+      emailSent,
+      hint,
+      message: `If an account matches ${cleanEmail}, a 6-digit password reset code has been generated (valid for 15 minutes).`
+    });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+app.post('/api/auth/reset-password', async (req, res) => {
+  try {
+    const rawEmailInput = normalizeEmailTypo(req.body?.email || req.body?.username || '');
+    const cleanCode = String(req.body?.code || req.body?.otp || '').trim();
+    const newPassword = String(req.body?.newPassword || req.body?.password || '').trim();
+
+    if (!rawEmailInput || !cleanCode || !newPassword) {
+      return res.status(400).json({
+        success: false,
+        error: 'Email, 6-digit verification code, and new password are required.'
+      });
+    }
+    if (newPassword.length < 6) {
+      return res.status(400).json({
+        success: false,
+        error: 'New password must be at least 6 characters long.'
+      });
+    }
+
+    const cleanEmail = getCanonicalEmailForIdentity(rawEmailInput);
+    const throttleKey = `reset:${cleanEmail}`;
+    if (isLoginThrottled(req.ip, throttleKey)) {
+      return res.status(429).json({
+        success: false,
+        error: 'TOO_MANY_ATTEMPTS',
+        message: 'Too many invalid reset attempts. Please request a fresh verification code later.'
+      });
+    }
+
+    const check = verifyPasswordResetCode(cleanEmail, cleanCode);
+    if (!check.valid) {
+      recordLoginFailure(req.ip, throttleKey);
+      appendForensicAuditLog('PASSWORD_RESET_FAILED', cleanEmail, 'RECOVERY', 'AUTH_PORTAL', {
+        ip: req.ip,
+        reason: check.reason
+      });
+      const status = check.reason === 'TOO_MANY_ATTEMPTS' ? 429 : 400;
+      const errMsg = check.reason === 'TOO_MANY_ATTEMPTS'
+        ? 'Too many incorrect codes. Request a new 6-digit reset code.'
+        : 'Invalid or expired 6-digit reset code.';
+      return res.status(status).json({ success: false, error: errMsg, reason: check.reason });
+    }
+
+    const supabaseEgress = isCloudEgressPermitted('Supabase');
+    let supabaseSynced = false;
+    if (supabase && supabaseEgress.permitted) {
+      try {
+        const listRes = await supabase.auth.admin.listUsers({ page: 1, perPage: 200 });
+        const sbUser = (listRes?.data?.users || []).find(
+          u => u.email && u.email.toLowerCase() === cleanEmail
+        );
+        if (sbUser) {
+          const upd = await supabase.auth.admin.updateUserById(sbUser.id, {
+            password: newPassword,
+            email_confirm: true
+          });
+          if (!upd.error) supabaseSynced = true;
+        }
+      } catch (e) {
+        console.warn('[Auth Recovery] Supabase password sync warning:', e.message);
+      }
+    }
+
+    const aliases = [...new Set([cleanEmail, rawEmailInput.toLowerCase(), ...getCanonicalIdentityAliases(cleanEmail)])];
+    const saved = setOperatorPasswordOverride(aliases, newPassword, 'SELF_PASSWORD_RESET');
+    if (!saved) {
+      return res.status(500).json({
+        success: false,
+        error: 'Failed to persist updated credentials in security database.'
+      });
+    }
+
+    clearLoginFailures(req.ip, cleanEmail);
+    clearLoginFailures(req.ip, rawEmailInput);
+    clearLoginFailures(req.ip, throttleKey);
+    for (const alias of aliases) {
+      clearLoginFailures(req.ip, alias);
+    }
+
+    const revoked = revokeAllSessionsForIdentity(cleanEmail, cleanEmail, 'Self-Service Password Reset');
+    for (const sId of revoked.sessionIds) {
+      terminateWebSocketsForSession(sId);
+    }
+
+    appendForensicAuditLog('PASSWORD_RESET_COMPLETED', cleanEmail, 'RECOVERY', 'AUTH_PORTAL', {
+      ip: req.ip,
+      supabaseSynced,
+      revokedSessions: revoked.count
+    });
+
+    return res.json({
+      success: true,
+      supabaseSynced,
+      revokedSessions: revoked.count,
+      message: 'Password updated securely. All prior sessions have been invalidated — please sign in with your new password.'
+    });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// Administrator Password Reset Tool (Requires ADMIN)
+app.post('/api/admin/operators/reset-password', authenticateToken, requireRole(['ADMIN']), async (req, res) => {
+  try {
+    const rawTarget = normalizeEmailTypo(req.body?.email || req.body?.identityKey || '');
+    const newPassword = String(req.body?.newPassword || req.body?.password || '').trim();
+    if (!rawTarget || newPassword.length < 6) {
+      return res.status(400).json({
+        success: false,
+        error: 'Target email/identityKey and a newPassword (min 6 characters) are required.'
+      });
+    }
+
+    const cleanEmail = getCanonicalEmailForIdentity(rawTarget);
+    const aliases = [...new Set([cleanEmail, rawTarget.toLowerCase(), ...getCanonicalIdentityAliases(cleanEmail)])];
+
+    const supabaseEgress = isCloudEgressPermitted('Supabase');
+    let supabaseSynced = false;
+    if (supabase && supabaseEgress.permitted) {
+      try {
+        const listRes = await supabase.auth.admin.listUsers({ page: 1, perPage: 200 });
+        const sbUser = (listRes?.data?.users || []).find(
+          u => u.email && u.email.toLowerCase() === cleanEmail
+        );
+        if (sbUser) {
+          const upd = await supabase.auth.admin.updateUserById(sbUser.id, {
+            password: newPassword,
+            email_confirm: true
+          });
+          if (!upd.error) supabaseSynced = true;
+        }
+      } catch (_) {}
+    }
+
+    const saved = setOperatorPasswordOverride(aliases, newPassword, `ADMIN_RESET:${req.user?.name || 'Administrator'}`);
+    if (!saved) {
+      return res.status(500).json({ success: false, error: 'Failed to update password in security store.' });
+    }
+
+    const revoked = revokeAllSessionsForIdentity(cleanEmail, req.user?.name || 'Administrator', 'Admin Password Reset');
+    for (const sId of revoked.sessionIds) {
+      terminateWebSocketsForSession(sId);
+    }
+
+    appendForensicAuditLog('ADMIN_PASSWORD_RESET', req.user?.name || 'Administrator', 'ADMIN', cleanEmail, {
+      ip: req.ip,
+      supabaseSynced,
+      revokedSessions: revoked.count
+    });
+
+    return res.json({
+      success: true,
+      target: cleanEmail,
+      supabaseSynced,
+      revokedSessions: revoked.count,
+      message: `Password reset successfully for ${cleanEmail}.`
+    });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
 });
 
 // --- SUPABASE OAUTH SESSION EXCHANGE & JWT CONVERTER ---
@@ -990,11 +1425,11 @@ app.get('/api/audit/forensic-logs', authenticateToken, requireRole(['ADMIN']), (
   });
 });
 
-// Configure multer with strict file size limits (20MB max)
+// Configure multer with strict file size limits (25MB max per photo, up to 12 files)
 const storage = multer.memoryStorage();
 const upload = multer({
   storage: storage,
-  limits: { fileSize: 20 * 1024 * 1024 }
+  limits: { fileSize: 25 * 1024 * 1024, files: 12 }
 });
 
 /**
@@ -1035,7 +1470,7 @@ function terminateWebSocketsForSession(sessionId, tokenSignature = null) {
 function isOperationalRole(role) {
   if (!role) return false;
   const r = String(role).toUpperCase();
-  return ['ADMIN', 'SUPER_ADMIN', 'COORDINATOR', 'SAFETY', 'SAFETY_DIRECTOR', 'VOLUNTEER'].includes(r);
+  return ['ADMIN', 'SUPER_ADMIN', 'COORDINATOR', 'SAFETY', 'SAFETY_DIRECTOR', 'VOLUNTEER', 'UNASSIGNED'].includes(r);
 }
 
 function isSpatialAuthorizedRole(role) {
@@ -1094,6 +1529,7 @@ function getPublicViewerStatePayload() {
     })),
     operatingMode: getOperationalMode(),
     dataProvenance: resolveDataProvenance('PUBLIC_SIGNAGE', null).provenance,
+    floorplan: canonicalFloorplan.getSanitizedPublicFloorplan(db),
     isPublicView: true
   };
 }
@@ -1112,6 +1548,7 @@ function getPublicStateEndpointPayload() {
     topics: Object.values(publicGraph.topics),
     operatingMode: getOperationalMode(),
     dataProvenance: resolveDataProvenance('PUBLIC_SIGNAGE', null).provenance,
+    floorplan: canonicalFloorplan.getSanitizedPublicFloorplan(db),
     isPublicView: true
   };
 }
@@ -1123,7 +1560,7 @@ function getSocketStatePayload(userRecord) {
     return getPublicViewerStatePayload();
   }
   const isStaff = ['ADMIN', 'SUPER_ADMIN', 'COORDINATOR', 'SAFETY', 'SAFETY_DIRECTOR'].includes(roleUpper);
-  const isVolunteer = roleUpper === 'VOLUNTEER';
+  const isVolunteer = roleUpper === 'VOLUNTEER' || roleUpper === 'UNASSIGNED';
 
   return {
     graph: isStaff ? db.graph : null,
@@ -1145,6 +1582,8 @@ function getSocketStatePayload(userRecord) {
     activeScenario: getActiveScenario().id,
     scenarios: isStaff ? getScenarios() : [],
     rooms: db.roomsState,
+    floorplan: canonicalFloorplan.compileCanonicalFloorplan(db),
+    densityMatrix: densityHistoryTracker.buildDensityMatrix(db),
     tasks: (isStaff || isVolunteer) ? db.incidentTasks : [],
     messages: (isStaff || isVolunteer) ? (db.meshMessages || []) : [],
     checkinsCount: isStaff ? (db.attendeeCheckins ? db.attendeeCheckins.length : 0) : 0,
@@ -1159,6 +1598,8 @@ const PUBLIC_BROADCAST_ALLOWLIST = new Set([
   'INIT_STATE', // Handled specially: public viewers receive getPublicViewerStatePayload()
   'PUBLIC_ANNOUNCEMENT',
   'PUBLIC_SCHEDULE_UPDATE',
+  'PUBLIC_FLOORPLAN_UPDATE',
+  'PUBLIC_DENSITY_MATRIX',
   'SCHEDULE_UPDATE',
   'SCHEDULE_UPDATED',
   'SCHEDULE_HEALED'
@@ -1175,6 +1616,7 @@ const STAFF_ONLY_BROADCAST_TYPES = new Set([
   'SUPERVISOR_ACTION_LOGGED',
   'STATE_RESET',
   'CAD_BLUEPRINT_UPDATE',
+  'FLOORPLAN_TOPOLOGY_UPDATE',
   'VENUE_SPATIAL_MODEL_UPDATE',
   'GRAPH_UPDATED',
   'AUTOPILOT_TOGGLED',
@@ -1209,10 +1651,10 @@ function broadcast(message, skipClusterPublish = false) {
           }
 
           const userRole = String(client.user?.role || '').toUpperCase();
-          const isOperational = client.user && isOperationalRole(userRole) && userRole !== 'UNASSIGNED';
+          const isOperational = client.user && isOperationalRole(userRole) && userRole !== 'DENIED';
 
           // DENY BY DEFAULT FOR WEBSOCKET BROADCASTS:
-          // Unassigned and unauthenticated connections are strictly forbidden from receiving
+          // Unauthenticated connections are strictly forbidden from receiving
           // any broadcast message unless the type is explicitly allowlisted as public.
           if (!isOperational && !isPublic) {
             return;
@@ -1229,8 +1671,8 @@ function broadcast(message, skipClusterPublish = false) {
             }
           }
 
-          // Staff-only broadcasts: exclude VOLUNTEER role
-          if (userRole === 'VOLUNTEER' && STAFF_ONLY_BROADCAST_TYPES.has(message.type)) {
+          // Staff-only broadcasts: exclude VOLUNTEER and UNASSIGNED field roles
+          if ((userRole === 'VOLUNTEER' || userRole === 'UNASSIGNED') && STAFF_ONLY_BROADCAST_TYPES.has(message.type)) {
             return;
           }
 
@@ -1401,21 +1843,22 @@ wss.on('connection', (ws, req) => {
     }
 
     const role = String(ws.user.role || '').toUpperCase();
-    if (!isOperationalRole(role) || role === 'UNASSIGNED') {
+    const effectiveRole = role === 'UNASSIGNED' ? 'VOLUNTEER' : role;
+    if (!isOperationalRole(role) || role === 'DENIED') {
       try {
         ws.send(JSON.stringify({
           type: 'FORBIDDEN_ACTION',
           action: actionName,
-          error: `Account role is UNASSIGNED. Operational action ${actionName} is forbidden.`
+          error: `Account role "${role}" does not permit operational action ${actionName}.`
         }));
       } catch (e) { }
       if (typeof appendForensicAuditLog === 'function') {
-        appendForensicAuditLog('UNAUTHORIZED_WS_ACTION', ws.user.name || ws.user.role, 'BLOCKED', `Unassigned socket action: ${actionName}`, { userRole: role });
+        appendForensicAuditLog('UNAUTHORIZED_WS_ACTION', ws.user.name || ws.user.role, 'BLOCKED', `Denied socket action: ${actionName}`, { userRole: role });
       }
       return false;
     }
 
-    if (role === 'ADMIN' || role === 'SUPER_ADMIN' || allowedRoles.map(r => r.toUpperCase()).includes(role)) {
+    if (effectiveRole === 'ADMIN' || effectiveRole === 'SUPER_ADMIN' || allowedRoles.map(r => r.toUpperCase()).includes(effectiveRole)) {
       return true;
     }
 
@@ -1472,7 +1915,7 @@ wss.on('connection', (ws, req) => {
         }
 
         const userRole = String(verified.role || '').toUpperCase();
-        if (!isOperationalRole(userRole) || userRole === 'UNASSIGNED') {
+        if (!isOperationalRole(userRole) || userRole === 'DENIED') {
           ws.user = null;
           ws.unassignedUser = verified;
           ws.sessionId = verified.sessionId || null;
@@ -1482,8 +1925,8 @@ wss.on('connection', (ws, req) => {
             ws.send(JSON.stringify({
               type: 'AUTH_RESTRICTED',
               error: 'ACCESS_DENIED_UNASSIGNED_ROLE',
-              message: 'Account authenticated, but role is UNASSIGNED. Access to operational telemetry and controls is denied.',
-              user: { name: verified.name || verified.username, role: 'UNASSIGNED' }
+              message: 'Account is denied access by an administrator.',
+              user: { name: verified.name || verified.username, role: userRole || 'DENIED' }
             }));
             ws.send(JSON.stringify({
               type: 'INIT_STATE',
@@ -1799,20 +2242,58 @@ app.get('/api/rooms', (req, res) => {
   const token = extractToken(req);
   const user = token ? verifyJwt(token) : null;
   const roleUpper = String(user?.role || '').toUpperCase();
+  const isStaff = isOperationalRole(roleUpper) && !user.isRevoked;
 
-  if (isOperationalRole(roleUpper) && !user.isRevoked) {
-    return res.json({ success: true, rooms: db.roomsState, isPublicView: false });
+  const merged = { ...(db.roomsState || {}) };
+  const legacyToHall = { room1: 'hall-1', room2: 'hall-2', room3: 'hall-3', room4: 'hall-4' };
+  const representedHalls = new Set(Object.values(legacyToHall));
+  const dormantMacroIds = new Set(['hall-kumbh', 'hall-rally', 'hall-stadium']);
+
+  for (const [hId, h] of Object.entries(db.graph?.halls || {})) {
+    if (!h) continue;
+    if (dormantMacroIds.has(hId) && !h.forceVisible) continue;
+    if (representedHalls.has(hId) || merged[hId]) continue;
+    const cap = Number(h.capacity) || 150;
+    const occ = Number(db.cctvState?.[hId]?.peopleDetected ?? h.occupancy ?? 0);
+    const pct = cap > 0 ? Math.min(100, Math.round((occ / cap) * 100)) : 0;
+    const st = pct >= 85 ? 'critical' : (pct >= 60 ? 'elevated' : 'nominal');
+    merged[hId] = {
+      name: h.name || hId,
+      note: `${h.name || hId} active • ${occ}/${cap} Pax`,
+      percent: pct,
+      occupancy: occ,
+      capacity: cap,
+      status: st,
+      label: `${pct}% • ${st === 'critical' ? 'Critical' : (st === 'elevated' ? 'Elevated' : 'Nominal')}`,
+      seats: `${occ} / ${cap} Seats`
+    };
+  }
+
+  // Enrich legacy room1..4 with real capacities/names from graphDb halls
+  for (const [rKey, hId] of Object.entries(legacyToHall)) {
+    const h = db.graph?.halls?.[hId];
+    if (merged[rKey] && h) {
+      merged[rKey] = {
+        ...merged[rKey],
+        name: h.name || merged[rKey].name,
+        capacity: Number(h.capacity) || undefined
+      };
+    }
+  }
+
+  if (isStaff) {
+    return res.json({ success: true, rooms: merged, isPublicView: false });
   }
 
   // Public & UNASSIGNED callers receive sanitized room availability with zero internal operational notes
   const publicRooms = {};
-  for (const [rId, r] of Object.entries(db.roomsState || {})) {
+  for (const [rId, r] of Object.entries(merged)) {
     publicRooms[rId] = {
+      name: r.name,
       percent: r.percent,
       status: r.status,
       label: r.label,
       seats: r.seats
-      // note is strictly omitted from public view
     };
   }
   return res.json({ success: true, rooms: publicRooms, isPublicView: true });
@@ -1970,6 +2451,9 @@ app.post('/api/tasks/create', authenticateToken, requireRole(['ADMIN', 'COORDINA
   };
   if (!db.incidentTasks) db.incidentTasks = [];
   db.incidentTasks.unshift(newTask);
+  if (db.incidentTasks.length > 500) {
+    db.incidentTasks.length = 500;
+  }
   try { sqliteStore.recordTask(newTask); } catch (e) { }
 
   broadcast({
@@ -2745,7 +3229,9 @@ app.get('/api/compliance/fire-marshal-audit', authenticateToken, requireRole(['A
     const cap = hall.capacity || (hId === 'hall-1' ? 250 : 200);
     const cctvOcc = db.cctvState?.[hId]?.peopleDetected ?? db.cctvState?.turingHallOccupancy;
     const occ = hall.currentOccupancy ?? (cctvOcc !== undefined ? cctvOcc : (hId === 'hall-1' ? 180 : Math.round(cap * 0.45)));
-    const densityM2Pax = +(hall.spatialModel?.dimensions?.areaM2 ? (hall.spatialModel.dimensions.areaM2 / Math.max(occ, 1)).toFixed(2) : (cap > 200 ? 1.4 : 1.8));
+    const estimatedAreaM2 = hall.spatialModel?.dimensions?.areaM2 || (cap * 1.4);
+    const densityM2Pax = +(occ > 0 ? (estimatedAreaM2 / occ).toFixed(2) : estimatedAreaM2.toFixed(2));
+    const crowdDensityPaxPerM2 = +(occ / Math.max(1, estimatedAreaM2)).toFixed(3);
     const flowRatePaxMin = (hall.spatialModel?.capacityMetrics?.egressFlowRatePaxPerMin) || (Math.max(1, hall.doorsCount || 2) * 60);
     const status = occ > cap ? 'HAZARD_BREACH' : (occ > cap * 0.85 ? 'WARNING_DENSITY' : 'NOMINAL');
 
@@ -2757,8 +3243,9 @@ app.get('/api/compliance/fire-marshal-audit', authenticateToken, requireRole(['A
       hallName: hall.name,
       capacity: cap,
       occupancy: occ,
-      occupancyPercent: Math.round((occ / cap) * 100),
+      occupancyPercent: +(cap > 0 ? ((occ / cap) * 100).toFixed(1) : 0),
       densityM2Pax,
+      crowdDensityPaxPerM2,
       minRequiredM2Pax: 1.4,
       flowRatePaxMin,
       status
@@ -2882,50 +3369,102 @@ app.post('/api/cctv/gemini-scene-audit', authenticateToken, requireRole(['ADMIN'
   res.json(result);
 });
 
-// Cloud Integrations Diagnostic & Connection Status
+// Cloud Integrations Diagnostic & Connection Status (Honest Egress Reporting)
 app.get('/api/system/integrations', authenticateToken, requireRole(['ADMIN', 'COORDINATOR']), (req, res) => {
+  const operatingMode = getOperationalMode();
+  const supaAllowed = isCloudEgressPermitted('Supabase').permitted;
+  const supaConfigured = !!(process.env.SUPABASE_URL && (process.env.SUPABASE_SECRET_KEY || process.env.SUPABASE_KEY || process.env.SUPABASE_ANON_KEY));
+  const resendAllowed = isCloudEgressPermitted('Resend').permitted;
+  const resendConfigured = !!process.env.RESEND_API_KEY;
+  const elevenAllowed = isCloudEgressPermitted('ElevenLabs').permitted;
+  const elevenConfigured = !!process.env.ELEVENLABS_API_KEY;
+  const geminiAllowed = isCloudEgressPermitted('Gemini').permitted;
+  const geminiConfigured = !!process.env.GEMINI_API_KEY;
+  const groqAllowed = isCloudEgressPermitted('Groq').permitted;
+  const groqConfigured = !!(process.env.GROQ_API_KEY || getGroqApiKey());
+  const twilioAllowed = isCloudEgressPermitted('Twilio').permitted;
+  const twilioConfigured = isTwilioConfigured();
+  const cloudSyncConfigured = typeof cloudSyncWorker !== 'undefined';
+
   res.json({
+    operatingMode,
     supabase: {
-      connected: !!(process.env.SUPABASE_URL && (process.env.SUPABASE_SECRET_KEY || process.env.SUPABASE_KEY || process.env.SUPABASE_ANON_KEY)),
+      configured: supaConfigured,
+      egressPermitted: supaAllowed,
+      connected: supaConfigured && supaAllowed,
       provider: 'Supabase PostgreSQL & Cloud Persistence',
-      projectUrl: process.env.SUPABASE_URL || 'https://frlrazzskbzmtlqrswjl.supabase.co'
+      projectUrl: process.env.SUPABASE_URL || 'https://frlrazzskbzmtlqrswjl.supabase.co',
+      status: supaAllowed ? (supaConfigured ? 'Connected' : 'Missing Credentials') : `Suppressed (${operatingMode})`
     },
     resend: {
-      connected: !!process.env.RESEND_API_KEY,
+      configured: resendConfigured,
+      egressPermitted: resendAllowed,
+      connected: resendConfigured && resendAllowed,
       provider: 'Resend Cloud Mailer (DKIM/SPF)',
       sender: 'onboarding@resend.dev',
-      verifiedRecipient: 'aryan.pandey777hyd@gmail.com'
+      verifiedRecipient: 'aryan.pandey777hyd@gmail.com',
+      status: resendAllowed ? (resendConfigured ? 'Connected' : 'Missing API Key') : `Suppressed (${operatingMode})`
     },
     elevenlabs: {
-      connected: !!process.env.ELEVENLABS_API_KEY,
+      configured: elevenConfigured,
+      egressPermitted: elevenAllowed,
+      connected: elevenConfigured && elevenAllowed,
       provider: 'ElevenLabs Studio Voice API',
       model: 'eleven_flash_v2_5',
-      voice: 'Nico Robin (Calm & Elegant)'
+      voice: 'Nico Robin (Calm & Elegant)',
+      status: elevenAllowed ? (elevenConfigured ? 'Connected' : 'Local Audio Cache') : `Suppressed (${operatingMode})`
     },
     gemini: {
-      connected: !!process.env.GEMINI_API_KEY,
+      configured: geminiConfigured,
+      egressPermitted: geminiAllowed,
+      connected: geminiConfigured && geminiAllowed,
       provider: 'Google Gemini Multimodal Safety Engine',
-      models: ['gemini-3.5-flash', 'gemini-3.8-flash']
+      models: ['gemini-3.5-flash', 'gemini-3.8-flash'],
+      status: geminiAllowed ? (geminiConfigured ? 'Connected' : 'Missing API Key') : `Suppressed (${operatingMode})`
     },
     groq: {
-      connected: !!(process.env.GROQ_API_KEY || getGroqApiKey()),
+      configured: groqConfigured,
+      egressPermitted: groqAllowed,
+      connected: groqConfigured && groqAllowed,
       provider: 'Groq Cloud High-Speed LPU',
-      models: ['llama-3.3-70b-versatile', 'llama-3.1-8b-instant']
+      models: ['llama-3.3-70b-versatile', 'llama-3.1-8b-instant'],
+      status: groqAllowed ? (groqConfigured ? 'Connected' : 'Heuristic Swarm Mode') : `Suppressed (${operatingMode})`
     },
     sqlite: {
+      configured: true,
+      egressPermitted: true,
       connected: true,
       provider: 'Embedded SQLite WAL Engine (Node 24)',
-      mode: 'ACID Crash-Proof WAL'
+      mode: 'ACID Crash-Proof WAL',
+      outbox: sqliteStore.getOutboxPendingCounts()
     },
-    cloudSync: {
-      connected: typeof cloudSyncWorker !== 'undefined',
-      provider: 'Autonomous Outbox Reconciler',
-      status: 'Active'
-    },
+    cloudSync: (() => {
+      const syncMetrics = cloudSyncConfigured ? cloudSyncWorker.getSyncMetrics() : null;
+      const needsMig = Boolean(syncMetrics?.migrationRequired);
+      return {
+        configured: cloudSyncConfigured,
+        egressPermitted: supaAllowed,
+        connected: cloudSyncConfigured && supaAllowed && !needsMig,
+        provider: 'Autonomous Outbox Reconciler',
+        migrationRequired: needsMig,
+        missingTables: syncMetrics?.missingTables || [],
+        migrationSqlFile: syncMetrics?.migrationSqlFile || 'scripts/migrations/001_create_edge_log_tables.sql',
+        status: !supaAllowed
+          ? `Buffered in SQLite Outbox (${operatingMode})`
+          : (needsMig
+            ? `Migration Required (${(syncMetrics.missingTables || []).join(', ')})`
+            : (cloudSyncConfigured ? 'Active' : 'Disabled')),
+        progress: syncMetrics
+      };
+    })(),
     twilio: {
-      connected: true,
+      configured: twilioConfigured,
+      egressPermitted: twilioAllowed,
+      connected: twilioConfigured && twilioAllowed,
       provider: 'Twilio Programmable Messaging',
-      status: isTwilioConfigured() ? 'Active Twilio API' : 'Direct WhatsApp Click-to-Chat (Ready for SID)'
+      status: twilioConfigured
+        ? (twilioAllowed ? 'Active Twilio API' : `Suppressed (${operatingMode})`)
+        : (twilioAllowed ? 'Not Configured (SMS/WhatsApp API keys unset)' : `Not Configured & Suppressed (${operatingMode})`)
     }
   });
 });
@@ -3082,6 +3621,9 @@ app.post('/api/cctv/streams', authenticateToken, requireRole(['ADMIN', 'COORDINA
   };
 
   db.cctvEdgeStreams.push(newStream);
+  if (db.cctvEdgeStreams.length > 100) {
+    db.cctvEdgeStreams.shift();
+  }
   broadcast({
     type: 'CCTV_STREAM_REGISTERED',
     data: newStream
@@ -3133,6 +3675,123 @@ app.get('/api/cctv/rtsp-proxy/:streamId', authenticateToken, requireRole(['ADMIN
     streamId,
     mode: stream?.protocol || 'RTSP'
   });
+});
+
+// 5. YouTube Stream Metadata & Same-Origin Video Proxy (Authenticated + Egress-Policy Guarded)
+app.get('/api/cctv/youtube-info/:ytId', authenticateToken, requireRole(['ADMIN', 'COORDINATOR', 'SAFETY', 'VOLUNTEER']), async (req, res) => {
+  const { ytId } = req.params;
+  if (!VALID_YT_ID.test(ytId || '')) {
+    return res.status(400).json({ success: false, error: 'Invalid YouTube video ID' });
+  }
+  const egressCheck = isCloudEgressPermitted('YouTube');
+  if (!egressCheck.permitted) {
+    return res.status(503).json({ success: false, blockedByEgressPolicy: true, mode: egressCheck.mode, error: egressCheck.reason });
+  }
+  try {
+    const info = await resolveYouTubeStreamInfo(ytId);
+    res.json({
+      success: true,
+      ytId: info.ytId,
+      title: info.title,
+      duration: info.duration,
+      isLive: info.isLive,
+      width: info.width,
+      height: info.height,
+      streamUrl: `/api/cctv/youtube-stream/${info.ytId}`
+    });
+  } catch (err) {
+    res.status(422).json({ success: false, error: err.message || 'Unable to extract YouTube video stream' });
+  }
+});
+
+app.get('/api/cctv/youtube-stream/:ytId', authenticateToken, requireRole(['ADMIN', 'COORDINATOR', 'SAFETY', 'VOLUNTEER']), async (req, res) => {
+  const { ytId } = req.params;
+  if (!VALID_YT_ID.test(ytId || '')) {
+    return res.status(400).json({ success: false, error: 'Invalid YouTube video ID' });
+  }
+  const egressCheck = isCloudEgressPermitted('YouTube');
+  if (!egressCheck.permitted) {
+    return res.status(503).json({ success: false, blockedByEgressPolicy: true, mode: egressCheck.mode, error: egressCheck.reason });
+  }
+  try {
+    await proxyYouTubeVideoStream(ytId, req, res);
+  } catch (err) {
+    if (!res.headersSent) {
+      res.status(422).json({ success: false, error: err.message || 'Unable to stream YouTube video' });
+    }
+  }
+});
+
+// 6. Local Disk-Cached COCO-SSD Model Endpoint (Eliminates 20-60s CDN Cold-Start Stalls)
+const ALLOWED_COCO_BASES = new Set(['ssdlite_mobilenet_v2', 'ssd_mobilenet_v2']);
+const VALID_COCO_FILE = /^(model\.json|group1-shard\d+of\d+)$/;
+app.get('/api/vision/coco-model/:base/:file', authenticateToken, requireRole(['ADMIN', 'COORDINATOR', 'SAFETY', 'VOLUNTEER']), async (req, res) => {
+  const { base, file } = req.params;
+  if (!ALLOWED_COCO_BASES.has(base) || !VALID_COCO_FILE.test(file || '')) {
+    return res.status(400).json({ error: 'Invalid model path' });
+  }
+  const cacheDir = path.join(__dirname, 'data', 'coco_cache', base);
+  const localPath = path.join(cacheDir, file);
+  try {
+    if (!fs.existsSync(localPath)) {
+      const egressCheck = isCloudEgressPermitted('VisionModelCache');
+      if (!egressCheck.permitted) {
+        return res.status(503).json({ success: false, blockedByEgressPolicy: true, mode: egressCheck.mode, error: egressCheck.reason });
+      }
+      fs.mkdirSync(cacheDir, { recursive: true });
+      const upstreamUrl = `https://storage.googleapis.com/tfjs-models/savedmodel/${base}/${file}`;
+      const r = await fetch(upstreamUrl);
+      if (!r.ok) return res.status(r.status).json({ error: `Upstream HTTP ${r.status}` });
+      const buf = Buffer.from(await r.arrayBuffer());
+      fs.writeFileSync(localPath, buf);
+    }
+    res.setHeader('Content-Type', file.endsWith('.json') ? 'application/json' : 'application/octet-stream');
+    res.setHeader('Cache-Control', 'public, max-age=604800');
+    return res.sendFile(localPath);
+  } catch (err) {
+    return res.status(502).json({ error: err.message || 'Model cache error' });
+  }
+});
+
+// 7. Local Disk-Cached MoveNet MultiPose Lightning Endpoint (Real 17-Keypoint Skeletal Tracking)
+const VALID_MOVENET_FILE = /^(model\.json|group1-shard\d+of\d+\.bin)$/;
+app.get('/api/vision/movenet-model/:file', authenticateToken, requireRole(['ADMIN', 'COORDINATOR', 'SAFETY', 'VOLUNTEER']), async (req, res) => {
+  const { file } = req.params;
+  if (!VALID_MOVENET_FILE.test(file || '')) {
+    return res.status(400).json({ error: 'Invalid MoveNet model file' });
+  }
+  const cacheDir = path.join(__dirname, 'data', 'movenet_cache');
+  const localPath = path.join(cacheDir, file);
+  try {
+    if (!fs.existsSync(localPath)) {
+      const egressCheck = isCloudEgressPermitted('VisionModelCache');
+      if (!egressCheck.permitted) {
+        return res.status(503).json({ success: false, blockedByEgressPolicy: true, mode: egressCheck.mode, error: egressCheck.reason });
+      }
+      fs.mkdirSync(cacheDir, { recursive: true });
+      const bundleUrl = 'https://www.kaggle.com/models/google/movenet/TfJs/multipose-lightning/1/model.json?tfjs-format=compressed';
+      const r = await fetch(bundleUrl);
+      if (!r.ok) return res.status(r.status).json({ error: `Upstream MoveNet HTTP ${r.status}` });
+      const tmpArchive = path.join(cacheDir, '_bundle.tar.gz');
+      fs.writeFileSync(tmpArchive, Buffer.from(await r.arrayBuffer()));
+      await new Promise((resolve, reject) => {
+        const { execFile } = require('child_process');
+        execFile('tar', ['-xzf', tmpArchive, '-C', cacheDir], { timeout: 15000 }, (err) => {
+          try { fs.unlinkSync(tmpArchive); } catch (_) {}
+          if (err) reject(err);
+          else resolve();
+        });
+      });
+    }
+    if (!fs.existsSync(localPath)) {
+      return res.status(404).json({ error: 'MoveNet model file not found in cache' });
+    }
+    res.setHeader('Content-Type', file.endsWith('.json') ? 'application/json' : 'application/octet-stream');
+    res.setHeader('Cache-Control', 'public, max-age=604800');
+    return res.sendFile(localPath);
+  } catch (err) {
+    return res.status(502).json({ error: err.message || 'MoveNet model cache error' });
+  }
 });
 
 // Dedicated Anti-Spam Guest Speaker Email Dispatcher
@@ -3816,6 +4475,7 @@ app.post('/api/schedule/proposals/:id/reject', authenticateToken, requireRole(['
 
 // Master System Reset (Requires ADMIN)
 app.post('/api/reset', authenticateToken, requireRole(['ADMIN']), (req, res) => {
+  const prevAutopilotEnabled = db.autopilotEnabled === true;
   if (typeof db.reset === 'function') {
     db.reset();
   } else {
@@ -3826,6 +4486,8 @@ app.post('/api/reset', authenticateToken, requireRole(['ADMIN']), (req, res) => 
     if (db.graph.topics['topic-2']) db.graph.topics['topic-2'].interest = 140;
     if (db.graph.topics['topic-3']) db.graph.topics['topic-3'].interest = 180;
   }
+  db.autopilotEnabled = prevAutopilotEnabled;
+  db.lastCctvAlerts = {};
 
   const timeStr = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
   const resetPayload = {
@@ -3862,7 +4524,8 @@ app.post('/api/simulate/delay', authenticateToken, requireRole(['ADMIN', 'COORDI
     const speakerName = db.graph.speakers[speakerId].name;
     const eventDesc = `Simulated event: Speaker "${speakerName}" flight delayed by ${safeDelay} minutes.`;
 
-    const healingReport = await runSelfHealingAgent(eventDesc, db, broadcast);
+    const isAutoShift = Boolean(req.body?.autoShift || req.body?.isManual);
+    const healingReport = await runSelfHealingAgent(eventDesc, db, broadcast, { isManual: isAutoShift });
     if (typeof db.persist === 'function') db.persist();
     res.json({
       success: true,
@@ -3887,7 +4550,8 @@ app.post('/api/simulate/capacity', authenticateToken, requireRole(['ADMIN', 'COO
     const topicTitle = db.graph.topics[topicId].title;
     const eventDesc = `Simulated surge: Interest for "${topicTitle}" increased from ${oldInterest} to ${safeCount} attendees.`;
 
-    const healingReport = await runSelfHealingAgent(eventDesc, db, broadcast);
+    const isAutoShift = Boolean(req.body?.autoShift || req.body?.isManual);
+    const healingReport = await runSelfHealingAgent(eventDesc, db, broadcast, { isManual: isAutoShift });
     if (typeof db.persist === 'function') db.persist();
     res.json({
       success: true,
@@ -4040,6 +4704,34 @@ app.get('/api/sensors/health', (req, res) => {
   });
 });
 
+// Synchronize live hall occupancy metrics across graph, room state, and CCTV dashboard state
+function syncHallOccupancyState(targetHallId, hall, occupancy, timeStr) {
+  const hallCap = Math.max(1, Number(hall?.capacity) || 250);
+  if (db.graph?.halls?.[targetHallId]) {
+    db.graph.halls[targetHallId].currentOccupancy = occupancy;
+  }
+  const hallToRoomKey = { 'hall-1': 'room1', 'hall-2': 'room2', 'hall-3': 'room3', 'hall-4': 'room4' };
+  const roomKey = hallToRoomKey[targetHallId];
+  if (roomKey && db.roomsState?.[roomKey]) {
+    const pct = Math.min(100, Math.round((occupancy / hallCap) * 100));
+    const roomStatus = pct >= 95 ? 'critical' : pct >= 80 ? 'warning' : 'nominal';
+    db.roomsState[roomKey].percent = pct;
+    db.roomsState[roomKey].status = roomStatus;
+    db.roomsState[roomKey].label = `${pct}% • ${roomStatus === 'critical' ? 'Full' : roomStatus === 'warning' ? 'Near Cap' : 'Nominal'}`;
+    db.roomsState[roomKey].seats = `${occupancy} / ${hallCap} Seats`;
+  }
+  if (db.cctvState && db.cctvState[targetHallId]) {
+    const occPct = Math.min(100, Math.round((occupancy / hallCap) * 100));
+    db.cctvState[targetHallId].peopleDetected = occupancy;
+    db.cctvState[targetHallId].occupiedPercent = occPct;
+    db.cctvState[targetHallId].emptyPercent = Math.max(0, 100 - occPct);
+    db.cctvState[targetHallId].timestamp = timeStr;
+  }
+  try {
+    densityHistoryTracker.recordDensitySample(targetHallId, { occupancy, capacity: hallCap });
+  } catch (_) {}
+}
+
 // Telemetry console log throttling to keep terminal clean during high-frequency sensor ticks
 let lastLoggedDoorTick = 0;
 let lastLoggedFaceTick = 0;
@@ -4055,6 +4747,12 @@ app.post('/api/sensors/door', authenticateDeviceOrOperator, async (req, res) => 
     const hall = db.graph.halls[targetHallId] || { name: 'Turing Hall', capacity: 250 };
     const timeStr = new Date().toLocaleTimeString();
     const provenance = resolveDataProvenance('iot-door-sensor', req.user?.role);
+
+    if (!db.hallDoorTotals) db.hallDoorTotals = {};
+    if (!db.hallDoorTotals[targetHallId]) {
+      db.hallDoorTotals[targetHallId] = { entries: 0, exits: 0, net: 0 };
+    }
+    const hallDoor = db.hallDoorTotals[targetHallId];
 
     // Multi-Gate Mesh Tracking
     const targetGateId = gateId || 'gate-a';
@@ -4109,13 +4807,15 @@ app.post('/api/sensors/door', authenticateDeviceOrOperator, async (req, res) => 
 
     // Every time the sensor glows / triggers, directly register an entry (decoupled from camera)
     if (event === 'DOOR_TRIGGER') {
-      doorSensorTotalEntries++;
-      doorSensorNetOccupancy++;
-      currentGate.entries++;
-      currentGate.net++;
+      hallDoor.entries += tallyDelta;
+      hallDoor.net += tallyDelta;
+      doorSensorTotalEntries = hallDoor.entries;
+      doorSensorNetOccupancy = hallDoor.net;
+      currentGate.entries += tallyDelta;
+      currentGate.net = hallDoor.net;
+      currentGate.hallId = targetHallId;
       currentGate.lastUpdated = timeStr;
-      try { sqliteStore.recordDoorPassage(targetGateId, 'ENTRY', doorSensorNetOccupancy); } catch (e) { }
-
+      try { sqliteStore.recordDoorPassage(targetGateId, 'ENTRY', hallDoor.net); } catch (e) { }
 
       const nowTrigger = Date.now();
       if (nowTrigger - lastLoggedDoorTick > TELEMETRY_LOG_COOLDOWN_MS) {
@@ -4123,13 +4823,7 @@ app.post('/api/sensors/door', authenticateDeviceOrOperator, async (req, res) => 
         console.log(`[IoT Door Sensor] 💡 [${targetGateName}] Glow Passage Registered (+1 In) -> Total In: ${doorSensorTotalEntries}, Net: ${doorSensorNetOccupancy} Pax`);
       }
 
-      // Update db.cctvState
-      if (db.cctvState && db.cctvState[targetHallId]) {
-        db.cctvState[targetHallId].peopleDetected = doorSensorNetOccupancy;
-        db.cctvState[targetHallId].occupiedPercent = Math.min(100, Math.round((doorSensorNetOccupancy / hall.capacity) * 100));
-        db.cctvState[targetHallId].emptyPercent = Math.max(0, 100 - db.cctvState[targetHallId].occupiedPercent);
-        db.cctvState[targetHallId].timestamp = timeStr;
-      }
+      syncHallOccupancyState(targetHallId, hall, doorSensorNetOccupancy, timeStr);
 
       broadcast({
         type: 'DOOR_TRIGGER',
@@ -4185,56 +4879,44 @@ app.post('/api/sensors/door', authenticateDeviceOrOperator, async (req, res) => 
     }
 
     if (event === 'ENTRY') {
-      doorSensorTotalEntries = (entries !== undefined && parseInt(entries, 10) >= 0) ? parseInt(entries, 10) : (doorSensorTotalEntries + tallyDelta);
-      doorSensorNetOccupancy = (netOccupancy !== undefined && parseInt(netOccupancy, 10) >= 0) ? parseInt(netOccupancy, 10) : (doorSensorNetOccupancy + tallyDelta);
-      currentGate.entries = (entries !== undefined && parseInt(entries, 10) >= 0) ? parseInt(entries, 10) : (currentGate.entries + tallyDelta);
-      currentGate.net = doorSensorNetOccupancy;
+      const parsedEntries = parseInt(entries, 10);
+      const parsedNet = parseInt(netOccupancy, 10);
+      hallDoor.entries = (entries !== undefined && !isNaN(parsedEntries) && parsedEntries >= 0) ? parsedEntries : (hallDoor.entries + tallyDelta);
+      hallDoor.net = (netOccupancy !== undefined && !isNaN(parsedNet) && parsedNet >= 0) ? parsedNet : (hallDoor.net + tallyDelta);
+      doorSensorTotalEntries = hallDoor.entries;
+      doorSensorNetOccupancy = hallDoor.net;
+      currentGate.entries = (entries !== undefined && !isNaN(parsedEntries) && parsedEntries >= 0) ? parsedEntries : (currentGate.entries + tallyDelta);
+      currentGate.net = hallDoor.net;
+      currentGate.hallId = targetHallId;
     } else if (event === 'EXIT') {
-      doorSensorTotalExits = (exits !== undefined && parseInt(exits, 10) >= 0) ? parseInt(exits, 10) : (doorSensorTotalExits + tallyDelta);
-      if (netOccupancy !== undefined && parseInt(netOccupancy, 10) >= 0) {
-        doorSensorNetOccupancy = parseInt(netOccupancy, 10);
+      const parsedExits = parseInt(exits, 10);
+      const parsedNet = parseInt(netOccupancy, 10);
+      hallDoor.exits = (exits !== undefined && !isNaN(parsedExits) && parsedExits >= 0) ? parsedExits : (hallDoor.exits + tallyDelta);
+      if (netOccupancy !== undefined && !isNaN(parsedNet) && parsedNet >= 0) {
+        hallDoor.net = parsedNet;
       } else {
-        doorSensorNetOccupancy = Math.max(0, doorSensorNetOccupancy - tallyDelta);
+        hallDoor.net = Math.max(0, hallDoor.net - tallyDelta);
       }
-      currentGate.exits = (exits !== undefined && parseInt(exits, 10) >= 0) ? parseInt(exits, 10) : (currentGate.exits + tallyDelta);
-      currentGate.net = doorSensorNetOccupancy;
+      doorSensorTotalExits = hallDoor.exits;
+      doorSensorNetOccupancy = hallDoor.net;
+      currentGate.exits = (exits !== undefined && !isNaN(parsedExits) && parsedExits >= 0) ? parsedExits : (currentGate.exits + tallyDelta);
+      currentGate.net = hallDoor.net;
+      currentGate.hallId = targetHallId;
     }
     currentGate.lastUpdated = timeStr;
-    try { sqliteStore.recordDoorPassage(targetGateId, event || 'ENTRY', doorSensorNetOccupancy); } catch (e) { }
+    try { sqliteStore.recordDoorPassage(targetGateId, event || 'ENTRY', hallDoor.net); } catch (e) { }
 
+    const occupancy = (netOccupancy !== undefined && netOccupancy !== null && !isNaN(parseInt(netOccupancy, 10)))
+      ? Math.max(0, parseInt(netOccupancy, 10))
+      : Math.max(0, hallDoor.net);
 
-    const occupancy = (netOccupancy !== undefined && netOccupancy !== null)
-      ? parseInt(netOccupancy, 10)
-      : (doorSensorNetOccupancy >= 0 ? doorSensorNetOccupancy : 0);
-
-    const hallCap = Math.max(1, Number(hall?.capacity) || 250);
-    if (db.graph?.halls?.[targetHallId]) {
-      db.graph.halls[targetHallId].currentOccupancy = occupancy;
-    }
-    const hallToRoomKey = { 'hall-1': 'room1', 'hall-2': 'room2', 'hall-3': 'room3', 'hall-4': 'room4' };
-    const roomKey = hallToRoomKey[targetHallId];
-    if (roomKey && db.roomsState?.[roomKey]) {
-      const pct = Math.min(100, Math.round((occupancy / hallCap) * 100));
-      const roomStatus = pct >= 95 ? 'critical' : pct >= 80 ? 'warning' : 'nominal';
-      db.roomsState[roomKey].percent = pct;
-      db.roomsState[roomKey].status = roomStatus;
-      db.roomsState[roomKey].label = `${pct}% • ${roomStatus === 'critical' ? 'Full' : roomStatus === 'warning' ? 'Near Cap' : 'Nominal'}`;
-      db.roomsState[roomKey].seats = `${occupancy} / ${hallCap} Seats`;
-    }
+    syncHallOccupancyState(targetHallId, hall, occupancy, timeStr);
 
     const nowDoor = Date.now();
     const isHighOccupancy = occupancy >= (hall.capacity * 0.8);
     if (isHighOccupancy || (nowDoor - lastLoggedDoorTick > TELEMETRY_LOG_COOLDOWN_MS)) {
       lastLoggedDoorTick = nowDoor;
       console.log(`[IoT Door Sensor] ${event} at ${targetGateName}: Hall ${hall.name} | Occupancy: ${occupancy}/${hall.capacity} pax (In: ${entries || doorSensorTotalEntries}, Out: ${exits || doorSensorTotalExits})`);
-    }
-
-    // Update db.cctvState
-    if (db.cctvState && db.cctvState[targetHallId]) {
-      db.cctvState[targetHallId].peopleDetected = occupancy;
-      db.cctvState[targetHallId].occupiedPercent = Math.min(100, Math.round((occupancy / hall.capacity) * 100));
-      db.cctvState[targetHallId].emptyPercent = Math.max(0, 100 - db.cctvState[targetHallId].occupiedPercent);
-      db.cctvState[targetHallId].timestamp = timeStr;
     }
 
     // Broadcast live occupancy update to all connected frontend clients
@@ -4382,7 +5064,8 @@ app.post('/api/sensors/face-passage', authenticateDeviceOrOperator, async (req, 
       const topic = db.graph.topics[activeTopicId];
       topic.interest = occupancy;
       const eventDesc = `⚡ Camera & Sensor Fusion: "${hall.name}" capacity breached! Live headcount ${occupancy} exceeds limit of ${hall.capacity}.`;
-      const healingReport = await runSelfHealingAgent(eventDesc, db, broadcast);
+      const isAutoShift = Boolean(req.body?.autoShift || req.body?.isManual);
+      const healingReport = await runSelfHealingAgent(eventDesc, db, broadcast, { isManual: isAutoShift });
       return res.json({ success: true, passageData, healingReport });
     }
   }
@@ -4394,7 +5077,7 @@ app.post('/api/sensors/face-passage', authenticateDeviceOrOperator, async (req, 
 const ephemeralSpatialPlans = new Map();
 
 // Periodic cleaner: automatically purges expired room plans from memory
-setInterval(() => {
+const ephemeralPlanCleanupInterval = setInterval(() => {
   const now = Date.now();
   for (const [id, plan] of ephemeralSpatialPlans.entries()) {
     if (plan.expiresAt && now > plan.expiresAt) {
@@ -4403,6 +5086,7 @@ setInterval(() => {
     }
   }
 }, 15 * 60 * 1000);
+if (typeof ephemeralPlanCleanupInterval.unref === 'function') ephemeralPlanCleanupInterval.unref();
 
 // --- DEDICATED 3D VENUE SPATIAL RECONSTRUCTION API (Google Gemini Multimodal Vision) ---
 // Cross-references multiple physical hall photos (entrance, stage, seating rows, ceiling)
@@ -4412,12 +5096,45 @@ app.post('/api/spatial/reconstruct-3d', authenticateToken, requireRole(['ADMIN',
     const hallId = req.body.hallId || 'hall-1';
     const hallName = req.body.hallName || (db.graph.halls[hallId] ? db.graph.halls[hallId].name : 'Turing Hall');
 
-    // Collect images from multipart files and/or JSON body
+    // Collect images & filenames from multipart files and/or JSON body
     let imagePayloads = [];
+    let photoFilenames = [];
     if (req.files && req.files.length > 0) {
-      imagePayloads = req.files.map(f => `data:${f.mimetype};base64,${f.buffer.toString('base64')}`);
-    } else if (req.body.images && Array.isArray(req.body.images)) {
+      const allowedMimeTypes = new Set(['image/jpeg', 'image/jpg', 'image/png', 'image/webp', 'image/gif', 'application/pdf']);
+      const extToMime = { '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png', '.webp': 'image/webp', '.gif': 'image/gif', '.pdf': 'application/pdf' };
+
+      imagePayloads = req.files.map((f, idx) => {
+        const ext = path.extname(f.originalname || '').toLowerCase();
+        const rawMime = (f.mimetype || '').toLowerCase();
+        const resolvedMime = (rawMime && rawMime !== 'application/octet-stream') ? rawMime : (extToMime[ext] || rawMime);
+
+        if (!allowedMimeTypes.has(resolvedMime)) {
+          const err = new Error(`Unsupported file format "${resolvedMime || ext || 'unknown'}" for "${f.originalname || `photo #${idx + 1}`}". Supported formats: JPEG, PNG, WEBP, GIF, PDF.`);
+          err.statusCode = 400;
+          err.code = 'UNSUPPORTED_IMAGE_FORMAT';
+          throw err;
+        }
+        if (!f.buffer || f.buffer.length === 0) {
+          const err = new Error(`Uploaded file "${f.originalname || `photo #${idx + 1}`}" is empty.`);
+          err.statusCode = 400;
+          err.code = 'EMPTY_IMAGE_FILE';
+          throw err;
+        }
+        if (f.originalname) photoFilenames.push(f.originalname);
+        return `data:${resolvedMime === 'image/jpg' ? 'image/jpeg' : resolvedMime};base64,${f.buffer.toString('base64')}`;
+      });
+    } else if (req.body.images !== undefined) {
+      if (!Array.isArray(req.body.images)) {
+        return res.status(400).json({
+          success: false,
+          error: 'Invalid request format: "images" must be an array.',
+          code: 'INVALID_IMAGES_PAYLOAD'
+        });
+      }
       imagePayloads = req.body.images;
+      if (Array.isArray(req.body.photoFilenames)) {
+        photoFilenames = req.body.photoFilenames;
+      }
     } else if (req.body.image) {
       imagePayloads = [req.body.image];
     }
@@ -4426,6 +5143,7 @@ app.post('/api/spatial/reconstruct-3d', authenticateToken, requireRole(['ADMIN',
 
     const spatialModel = await reconstructRoom3DFromImages({
       images: imagePayloads,
+      photoFilenames,
       hallId,
       hallName,
       engine,
@@ -4443,39 +5161,49 @@ app.post('/api/spatial/reconstruct-3d', authenticateToken, requireRole(['ADMIN',
       hallId,
       hallName,
       spatialModel,
+      cadBlueprint: spatialModel.cadBlueprint || null,
       calculatedCapacity: spatialModel.capacityMetrics.capacity,
-      message: `Successfully calibrated 3D digital twin for "${hallName}" from ${spatialModel.imagesAnalyzedCount} multi-angle photo(s).`
+      message: `Successfully calibrated spatial twin for "${hallName}" from ${spatialModel.imagesAnalyzedCount} multi-angle photo(s).`
     });
   } catch (err) {
-    console.error('[Spatial 3D API Error]', err);
-    res.status(500).json({ success: false, error: err.message });
+    const status = err.statusCode || 500;
+    console.error(`[Spatial 3D API Error ${status}]`, err.message);
+    res.status(status).json({
+      success: false,
+      error: err.message || 'Spatial reconstruction failed.',
+      code: err.code || 'SPATIAL_RECONSTRUCTION_ERROR'
+    });
   }
 });
 
-app.get('/api/spatial/model/:hallId', (req, res) => {
-  const hallId = req.params.hallId || 'hall-1';
-  const hall = db.graph.halls[hallId];
-  const token = extractToken(req);
-  const user = token ? verifyJwt(token) : null;
-  const roleUpper = String(user?.role || '').toUpperCase();
-  const isAuthorized = user && !user.isRevoked && isSpatialAuthorizedRole(roleUpper);
+app.get('/api/spatial/model/:hallId', async (req, res) => {
+  try {
+    const hallId = req.params.hallId || 'hall-1';
+    const hall = db.graph.halls[hallId];
+    const token = extractToken(req);
+    const user = token ? verifyJwt(token) : null;
+    const roleUpper = String(user?.role || '').toUpperCase();
+    const isAuthorized = user && !user.isRevoked && isSpatialAuthorizedRole(roleUpper);
 
-  if (isAuthorized) {
-    const rawModel = (hall && hall.spatialModel) ? hall.spatialModel : reconstructRoom3DFromImages({ images: [], hallId, hallName: hall ? hall.name : 'Turing Hall', db: null, broadcast: null });
-    const safeModel = { ...rawModel };
-    delete safeModel.planId;
-    return res.json({ success: true, hallId, spatialModel: safeModel });
+    if (isAuthorized) {
+      const rawModel = (hall && hall.spatialModel) ? hall.spatialModel : await reconstructRoom3DFromImages({ images: [], hallId, hallName: hall ? hall.name : 'Turing Hall', db: null, broadcast: null });
+      const safeModel = { ...rawModel };
+      delete safeModel.planId;
+      return res.json({ success: true, hallId, spatialModel: safeModel });
+    }
+
+    // Approved minimal public response
+    return res.json({
+      success: true,
+      hallId,
+      hallName: hall ? hall.name : 'Turing Hall',
+      capacity: hall ? hall.capacity : 250,
+      isPublicAggregate: true,
+      minimal: true
+    });
+  } catch (err) {
+    return res.status(500).json({ success: false, error: err.message });
   }
-
-  // Approved minimal public response
-  return res.json({
-    success: true,
-    hallId,
-    hallName: hall ? hall.name : 'Turing Hall',
-    capacity: hall ? hall.capacity : 250,
-    isPublicAggregate: true,
-    minimal: true
-  });
 });
 
 // --- 📐 2D CAD BLUEPRINT & GEOMETRIC RECONSTRUCTION REST APIS ---
@@ -4571,7 +5299,7 @@ app.post('/api/spatial/cad-save', authenticateToken, requireRole(['ADMIN', 'COOR
     if (!cadModel || !cadModel.hallId) {
       return res.status(400).json({ success: false, error: 'Valid cadModel with hallId is required.' });
     }
-    const hallId = normalizeHallId(cadModel.hallId) || cadModel.hallId;
+    const hallId = db.graph.halls[cadModel.hallId] ? cadModel.hallId : (normalizeHallId(cadModel.hallId) || cadModel.hallId);
     const effectiveCap = cadModel.capacityMetrics?.effectiveCapacity || 333;
 
     if (!db.graph.halls[hallId]) {
@@ -4582,10 +5310,30 @@ app.post('/api/spatial/cad-save', authenticateToken, requireRole(['ADMIN', 'COOR
     }
     db.graph.halls[hallId].cadBlueprint = cadModel;
 
+    // Keep linked 3D spatial model synchronized with CAD edits/calibration
+    if (db.graph.halls[hallId].spatialModel) {
+      const sm = db.graph.halls[hallId].spatialModel;
+      if (cadModel.hallName) sm.hallName = cadModel.hallName;
+      if (cadModel.dimensions) {
+        sm.dimensions.width = cadModel.dimensions.widthM || sm.dimensions.width;
+        sm.dimensions.length = cadModel.dimensions.lengthM || sm.dimensions.length;
+        sm.dimensions.height = cadModel.dimensions.heightM || sm.dimensions.height;
+        sm.dimensions.areaM2 = cadModel.dimensions.areaM2 || sm.dimensions.areaM2;
+      }
+      if (cadModel.capacityMetrics) {
+        sm.capacityMetrics.capacity = effectiveCap;
+        sm.capacityMetrics.safeEgressCap = cadModel.capacityMetrics.safeEgressCap || effectiveCap;
+        sm.capacityMetrics.highDensityCap = cadModel.capacityMetrics.highDensityCap || sm.capacityMetrics.highDensityCap;
+        sm.capacityMetrics.standingCap = cadModel.capacityMetrics.standingCap || sm.capacityMetrics.standingCap;
+      }
+      if (cadModel.measurementBasis) sm.measurementBasis = cadModel.measurementBasis;
+      sm.cadBlueprint = cadModel;
+    }
+
     // Broadcast over WebSocket to all clients
     broadcast({
       type: 'CAD_BLUEPRINT_UPDATE',
-      data: { hallId, cadModel, capacity: effectiveCap }
+      data: { hallId, cadModel, spatialModel: db.graph.halls[hallId].spatialModel || null, capacity: effectiveCap }
     });
 
     res.json({
@@ -4611,6 +5359,10 @@ app.get('/api/spatial/cad/:hallId', (req, res) => {
     if (hall && hall.cadBlueprint) {
       return res.json({ success: true, hallId, cadModel: hall.cadBlueprint });
     }
+    if (hall && hall.spatialModel) {
+      const generated = buildCadModelFromSpatialModel(hall.spatialModel);
+      if (generated) return res.json({ success: true, hallId, cadModel: generated });
+    }
 
     const defaultSample = path.join(__dirname, '../frontend/venue_room_plan_blueprint.pdf');
     let buf = Buffer.from('%PDF-1.4 mock');
@@ -4628,18 +5380,185 @@ app.get('/api/spatial/cad/:hallId', (req, res) => {
     return res.json({ success: true, hallId, cadModel: defaultCad });
   }
 
-  // Approved minimal public response: basic bounding dimensions only, no raw architectural layers/polygons
-  return res.json({
-    success: true,
-    hallId,
-    hallName: hall ? hall.name : 'Turing Hall',
-    isPublicAggregate: true,
-    minimal: true,
-    dimensions: {
-      widthM: hall?.cadBlueprint?.dimensions?.widthM || 20,
-      lengthM: hall?.cadBlueprint?.dimensions?.lengthM || 30
+    return res.json({
+      success: true,
+      hallId,
+      hallName: hall ? hall.name : 'Turing Hall',
+      isPublicAggregate: true,
+      minimal: true,
+      dimensions: {
+        widthM: hall?.cadBlueprint?.dimensions?.widthM || 20,
+        lengthM: hall?.cadBlueprint?.dimensions?.lengthM || 30
+      }
+    });
+});
+
+// =========================================================================
+// UNIFIED MULTI-VENUE FLOORPLAN & CAMERA PATH CORROBORATION APIS
+// =========================================================================
+
+function broadcastFloorplanTopology(fromId = null, toId = null, matchedTransitions = []) {
+  try {
+    const staffFloorplan = canonicalFloorplan.compileCanonicalFloorplan(db, { fromId, toId });
+    const publicFloorplan = canonicalFloorplan.getSanitizedPublicFloorplan(db, { fromId, toId });
+    broadcast({
+      type: 'FLOORPLAN_TOPOLOGY_UPDATE',
+      data: {
+        floorplan: staffFloorplan,
+        matchedTransitions,
+        graph: db.graph
+      }
+    });
+    broadcast({
+      type: 'PUBLIC_FLOORPLAN_UPDATE',
+      data: {
+        floorplan: publicFloorplan
+      }
+    });
+    return { staffFloorplan, publicFloorplan };
+  } catch (_) {
+    return null;
+  }
+}
+
+app.get('/api/spatial/floorplan', (req, res) => {
+  try {
+    const token = extractToken(req);
+    const user = token ? verifyJwt(token) : null;
+    const roleUpper = String(user?.role || '').toUpperCase();
+    const isOperational = user && !user.isRevoked && isOperationalRole(roleUpper);
+    const fromId = req.query.from ? String(req.query.from) : null;
+    const toId = req.query.to ? String(req.query.to) : null;
+
+    if (isOperational) {
+      const floorplan = canonicalFloorplan.compileCanonicalFloorplan(db, { fromId, toId });
+      return res.json({
+        success: true,
+        isPublicView: false,
+        offlineCapable: true,
+        floorplan,
+        corroboration: cameraCorroborator.getCorroborationSnapshot(db)
+      });
     }
-  });
+
+    const publicFloorplan = canonicalFloorplan.getSanitizedPublicFloorplan(db, { fromId, toId });
+    return res.json({
+      success: true,
+      isPublicView: true,
+      offlineCapable: true,
+      floorplan: publicFloorplan
+    });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+app.get('/api/spatial/density-matrix', (req, res) => {
+  try {
+    const token = extractToken(req);
+    const user = token ? verifyJwt(token) : null;
+    const roleUpper = String(user?.role || '').toUpperCase();
+    const isOperational = user && !user.isRevoked && isOperationalRole(roleUpper);
+    const venueId = req.query.venueId ? String(req.query.venueId) : null;
+
+    if (isOperational) {
+      const matrix = densityHistoryTracker.buildDensityMatrix(db, { venueId, isPublic: false });
+      return res.json({ success: true, isPublicView: false, matrix });
+    }
+    const matrix = densityHistoryTracker.getPublicDensityMatrix(db, { venueId });
+    return res.json({ success: true, isPublicView: true, matrix });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+app.post('/api/spatial/venues/assign', authenticateToken, requireRole(['ADMIN', 'COORDINATOR']), (req, res) => {
+  try {
+    const { name, id, venueId, type, totalCapacity, color, bounds } = req.body || {};
+    if (!name && !id && !venueId) {
+      return res.status(400).json({ success: false, error: 'Venue name or id is required.' });
+    }
+    const venue = cameraCorroborator.assignOrUpdateVenue(db, { id: id || venueId, name, type, totalCapacity, color, bounds });
+    const synced = broadcastFloorplanTopology();
+    res.json({
+      success: true,
+      venue,
+      floorplan: synced?.staffFloorplan || canonicalFloorplan.compileCanonicalFloorplan(db),
+      message: `Venue "${venue.name}" (${venue.id}) assigned and synchronized across floorplans.`
+    });
+  } catch (err) {
+    res.status(400).json({ success: false, error: err.message });
+  }
+});
+
+app.post('/api/spatial/rooms/assign', authenticateToken, requireRole(['ADMIN', 'COORDINATOR']), (req, res) => {
+  try {
+    const payload = req.body || {};
+    if (!payload.name && !payload.hallName && !payload.id && !payload.hallId) {
+      return res.status(400).json({ success: false, error: 'Room name or id is required.' });
+    }
+    const room = cameraCorroborator.assignOrUpdateRoom(db, payload);
+    const synced = broadcastFloorplanTopology();
+    res.json({
+      success: true,
+      room,
+      floorplan: synced?.staffFloorplan || canonicalFloorplan.compileCanonicalFloorplan(db),
+      message: `Room "${room.name}" assigned to venue "${room.venueId}" (Capacity: ${room.capacity} pax).`
+    });
+  } catch (err) {
+    res.status(400).json({ success: false, error: err.message });
+  }
+});
+
+app.post('/api/spatial/paths/corroborate', authenticateToken, requireRole(['ADMIN', 'COORDINATOR']), (req, res) => {
+  try {
+    const route = cameraCorroborator.corroborateOrLinkPath(db, req.body || {});
+    const synced = broadcastFloorplanTopology(route.from, route.to);
+    res.json({
+      success: true,
+      route,
+      floorplan: synced?.staffFloorplan || canonicalFloorplan.compileCanonicalFloorplan(db, { fromId: route.from, toId: route.to }),
+      message: `Path "${route.from} <-> ${route.to}" (${route.distanceMeters}m, ${route.transitTimeSeconds}s) status: ${route.corroborationStatus}.`
+    });
+  } catch (err) {
+    res.status(400).json({ success: false, error: err.message });
+  }
+});
+
+app.post('/api/spatial/cameras/register', authenticateToken, requireRole(['ADMIN', 'COORDINATOR']), (req, res) => {
+  try {
+    const payload = req.body || {};
+    if (!payload.hallId) {
+      return res.status(400).json({ success: false, error: 'hallId is required to assign a camera.' });
+    }
+    const camera = cameraCorroborator.registerCameraNode(db, payload);
+    const synced = broadcastFloorplanTopology();
+    res.json({
+      success: true,
+      camera,
+      floorplan: synced?.staffFloorplan || canonicalFloorplan.compileCanonicalFloorplan(db),
+      message: `Camera "${camera.name}" linked to ${camera.hallId} (${camera.edgeZone} wall).`
+    });
+  } catch (err) {
+    res.status(400).json({ success: false, error: err.message });
+  }
+});
+
+app.post('/api/spatial/cameras/corroborate-walk', authenticateToken, requireRole(['ADMIN', 'COORDINATOR', 'SAFETY']), (req, res) => {
+  try {
+    const result = cameraCorroborator.runPreEventCameraWalkCalibration(db, req.body || {});
+    const firstRoom = result.matchedTransitions[0]?.fromHall || null;
+    const lastRoom = result.matchedTransitions[result.matchedTransitions.length - 1]?.toHall || null;
+    const synced = broadcastFloorplanTopology(firstRoom, lastRoom, result.matchedTransitions);
+    res.json({
+      success: true,
+      ...result,
+      floorplan: synced?.staffFloorplan || canonicalFloorplan.compileCanonicalFloorplan(db, { fromId: firstRoom, toId: lastRoom }),
+      message: `Pre-event camera walk calibrated ${result.updatedPaths.length} corridor path(s) offline.`
+    });
+  } catch (err) {
+    res.status(400).json({ success: false, error: err.message });
+  }
 });
 
 async function handleSlidesUpload(req, res) {
@@ -5381,14 +6300,16 @@ app.post('/api/sim/mass-disruption', authenticateToken, requireRole(['ADMIN', 'C
     step1Schedule['slot-2']['hall-1'] = null;
     step1Schedule['slot-3']['hall-1'] = 'topic-3';
 
-    // Step 2: Resolve slot-1 Lovelace capacity overflow by moving topic-3 to slot-3 Hopper Room
-    const step2Schedule = JSON.parse(JSON.stringify(currentSched));
+    // Step 2: Isolate topic-3 ("Kubernetes Auto-Healing Runtimes") to Slot 3 in Hopper Room (hall-3)
+    const step2Schedule = JSON.parse(JSON.stringify(step1Schedule));
     ['slot-1', 'slot-2', 'slot-3', 'slot-4'].forEach(s => {
       if (!step2Schedule[s]) step2Schedule[s] = {};
     });
     step2Schedule['slot-1']['hall-1'] = 'topic-1';
-    step2Schedule['slot-2']['hall-1'] = 'topic-2';
-    step2Schedule['slot-3']['hall-1'] = 'topic-3';
+    step2Schedule['slot-1']['hall-2'] = 'topic-2';
+    step2Schedule['slot-2']['hall-1'] = null;
+    step2Schedule['slot-3']['hall-1'] = null;
+    step2Schedule['slot-3']['hall-3'] = 'topic-3';
     step2Schedule['slot-4']['hall-1'] = null;
 
     // Apply final schedule to DB
@@ -5463,6 +6384,7 @@ app.post('/api/sim/mass-disruption', authenticateToken, requireRole(['ADMIN', 'C
 
     res.json({
       success: true,
+      isMassDisruption: true,
       steps,
       finalSchedule: db.schedule,
       finalGraph: db.graph
@@ -5487,7 +6409,9 @@ db.cctvState = {
     occupiedPercent: 0,
     emptyPercent: 100,
     status: 'EMPTY',
-    source: 'Zebronics ZEB-CRYSTAL PRO 480p CCTV',
+    source: 'Awaiting Live Camera Stream',
+    physicalCamera: false,
+    isSimulatedFrame: true,
     lastUpdated: new Date().toLocaleTimeString()
   }
 };
@@ -5517,8 +6441,13 @@ app.post('/api/sensors/camera', authenticateDeviceOrOperator, async (req, res) =
       timestamp: Date.now()
     };
 
-    // Filter active cameras updated in the last 20 seconds
+    // Prune stale cameras (>20s inactive) & aggregate active cameras updated in the last 20 seconds
     const nowMs = Date.now();
+    for (const [k, camEntry] of Object.entries(db.cctvMultiCam[targetHallId])) {
+      if ((nowMs - camEntry.timestamp) >= 20000 && k !== camId) {
+        delete db.cctvMultiCam[targetHallId][k];
+      }
+    }
     const activeCams = Object.values(db.cctvMultiCam[targetHallId]).filter(c => (nowMs - c.timestamp) < 20000);
 
     // Aggregate: 'max' for overlapping room FOVs (default), 'sum' for segmented multi-zone rooms
@@ -5530,10 +6459,11 @@ app.post('/api/sensors/camera', authenticateDeviceOrOperator, async (req, res) =
         : Math.max(...activeCams.map(c => c.count));
     }
 
-    // Calculate exact percentages
+    // Calculate exact percentages with sub-percent resolution + bounded gauge width
+    const exactOccupiedPercent = Math.round((currentCount / targetCap) * 1000) / 10;
     const occupiedPercent = Math.min(100, Math.round((currentCount / targetCap) * 100));
     const emptyPercent = Math.max(0, 100 - occupiedPercent);
-
+    const overflowCount = Math.max(0, currentCount - targetCap);
 
     let currentStatus = status;
     if (!currentStatus) {
@@ -5544,31 +6474,51 @@ app.post('/api/sensors/camera', authenticateDeviceOrOperator, async (req, res) =
     }
 
     const provenance = resolveDataProvenance(source || 'cctv-camera', req.user?.role);
+    const cameraTimeStr = new Date().toLocaleTimeString();
     const cameraPayload = {
       hallId: targetHallId,
       hallName: hall.name,
       peopleDetected: currentCount,
       capacity: targetCap,
       occupiedPercent,
+      exactOccupiedPercent,
       emptyPercent,
+      overflowCount,
       status: currentStatus,
-      source: source || 'Zebronics ZEB-CRYSTAL PRO 480p CCTV',
+      source: source || 'Camera Stream (Unspecified Hardware)',
+      physicalCamera: req.body?.physicalCamera !== undefined ? Boolean(req.body.physicalCamera) : undefined,
+      isSimulatedFrame: req.body?.isSimulatedFrame === true,
       isSynthetic: provenance.isSynthetic,
       isShadow: provenance.isShadow,
       provenance: provenance.provenance,
-      timestamp: new Date().toLocaleTimeString()
+      timestamp: cameraTimeStr
     };
 
     db.cctvState[targetHallId] = cameraPayload;
+    syncHallOccupancyState(targetHallId, { ...hall, capacity: targetCap }, currentCount, cameraTimeStr);
     try { sqliteStore.recordCameraTick(cameraPayload); } catch (e) { }
 
-    // Throttled WebSocket Broadcast (Anti-Freeze Guard)
-    // Only broadcast immediately if occupancy changed significantly (+/-2), status transitioned, or 3s heartbeat elapsed
+    // Offline Multi-Camera Cross-View Transition Matching & Path Corroboration
+    const corrResult = cameraCorroborator.ingestCameraTracklets(db, {
+      cameraId: camId,
+      hallId: targetHallId,
+      edgeZone: req.body?.edgeZone || 'SOUTH',
+      calibrationWalk: req.body?.calibrationWalk === true,
+      peopleDetected: currentCount,
+      tracklets: req.body?.tracklets,
+      timestampMs: req.body?.timestamp
+    });
+    if (corrResult.updatedPaths && corrResult.updatedPaths.length > 0) {
+      broadcastFloorplanTopology(null, null, corrResult.matchedTransitions);
+    }
+
+    // Throttled WebSocket Broadcast (Immediate 1-pax responsiveness in small/demo scenes, smoothed above 30 pax)
     if (!global._lastBroadcastByHall) global._lastBroadcastByHall = {};
     const lastBroadcast = global._lastBroadcastByHall[targetHallId] || { count: -999, status: '', time: 0 };
     const countDiff = Math.abs(currentCount - lastBroadcast.count);
     const timeDiff = nowMs - lastBroadcast.time;
-    const shouldBroadcast = countDiff >= 2 || currentStatus !== lastBroadcast.status || timeDiff >= 3000;
+    const minDeltaToPush = (currentCount <= 30 || lastBroadcast.count <= 30) ? 1 : 2;
+    const shouldBroadcast = countDiff >= minDeltaToPush || currentStatus !== lastBroadcast.status || timeDiff >= 3000;
 
     if (shouldBroadcast) {
       global._lastBroadcastByHall[targetHallId] = { count: currentCount, status: currentStatus, time: nowMs };
@@ -5579,11 +6529,14 @@ app.post('/api/sensors/camera', authenticateDeviceOrOperator, async (req, res) =
     }
 
     // Evaluate Volunteer & Coordinator Notification triggers ONLY on state transition with per-hall cooldown
+    // Explicit staff auto-shift simulation buttons can bypass transition deduplication cleanly.
     const now = Date.now();
     if (!db.lastCctvAlerts) db.lastCctvAlerts = {};
     const prevHallAlert = db.lastCctvAlerts[targetHallId] || { status: null, timestamp: 0 };
+    const isStaffOperator = Boolean(req.user && ['ADMIN', 'COORDINATOR', 'SAFETY'].includes(String(req.user.role).toUpperCase()));
+    const isManualAutoShift = isStaffOperator && req.body?.autoShift === true;
 
-    if (prevHallAlert.status !== currentStatus && (now - prevHallAlert.timestamp > 30000)) {
+    if ((prevHallAlert.status !== currentStatus && (now - prevHallAlert.timestamp > 30000)) || isManualAutoShift) {
       db.lastCctvAlerts[targetHallId] = { status: currentStatus, timestamp: now };
 
       if (currentStatus === 'ROOM_FULL' || occupiedPercent >= 95) {
@@ -5602,8 +6555,8 @@ app.post('/api/sensors/camera', authenticateDeviceOrOperator, async (req, res) =
           sendWhatsAppNotification
         });
 
-        // Autonomous Venue Shift & Capacity Self-Healing Engine (Autopilot must be explicitly engaged)
-        if (db.autopilotEnabled === true && currentCount > targetCap) {
+        // Autonomous Venue Shift & Capacity Self-Healing Engine (Autopilot engaged OR explicit staff trigger)
+        if ((db.autopilotEnabled === true || isManualAutoShift) && currentCount >= targetCap) {
           let activeTopicId = null;
           if (db.schedule) {
             for (const slotId in db.schedule) {
@@ -5614,11 +6567,10 @@ app.post('/api/sensors/camera', authenticateDeviceOrOperator, async (req, res) =
             }
           }
           if (activeTopicId && db.graph?.topics?.[activeTopicId]) {
-            const oldInterest = db.graph.topics[activeTopicId].interest;
-            db.graph.topics[activeTopicId].interest = currentCount;
-            const eventDesc = `CCTV Automated Sensor Alert: ${hall.name} exceeded capacity (${currentCount}/${targetCap} attendees). Reallocating session "${db.graph.topics[activeTopicId].title}" to viable venue.`;
+            db.graph.topics[activeTopicId].interest = Math.max(currentCount, targetCap + 1);
+            const eventDesc = `CCTV Automated Sensor Alert: ${hall.name} reached ${occupiedPercent}% capacity (${currentCount}/${targetCap} attendees). Reallocating session "${db.graph.topics[activeTopicId].title}" to viable venue.`;
             console.log(`[CCTV Autopilot] 🚨 ${eventDesc}`);
-            runSelfHealingAgent(eventDesc, db, broadcast).catch(e => console.warn('[CCTV Self-Healing Solver Error]:', e.message));
+            runSelfHealingAgent(eventDesc, db, broadcast, { isManual: isManualAutoShift }).catch(e => console.warn('[CCTV Self-Healing Solver Error]:', e.message));
           }
         }
 
@@ -5694,6 +6646,40 @@ app.get('/api/system/storage/records', authenticateToken, requireRole(['ADMIN'])
   res.json({ success: true, type, count: records.length, records });
 });
 
+// Global Express JSON error handler: guarantees body-parser, Multer, and route errors
+// return structured JSON instead of Express's default HTML error page (<!DOCTYPE html>).
+app.use((err, req, res, next) => {
+  if (!err) return next();
+  if (res.headersSent) return next(err);
+
+  let status = err.status || err.statusCode || 500;
+  let message = err.message || 'Internal server error';
+
+  if (err.type === 'entity.too.large' || err.name === 'PayloadTooLargeError') {
+    status = 413;
+    message = 'Uploaded request exceeds the server size limit. Please reduce image sizes or upload fewer photos.';
+  } else if (err.name === 'MulterError') {
+    status = 400;
+    if (err.code === 'LIMIT_FILE_SIZE') {
+      message = 'An uploaded file exceeds the 25 MB per-file limit.';
+    } else if (err.code === 'LIMIT_FILE_COUNT' || err.code === 'LIMIT_UNEXPECTED_FILE') {
+      message = 'Too many files uploaded (maximum 12 photographs allowed).';
+    } else {
+      message = `File upload error: ${err.message}`;
+    }
+  } else if (err instanceof SyntaxError && err.status === 400 && 'body' in err) {
+    status = 400;
+    message = 'Malformed JSON request body.';
+  }
+
+  console.error(`[API Error ${status}] ${req.method} ${req.originalUrl}:`, err.message);
+  return res.status(status).json({
+    success: false,
+    error: message,
+    code: err.code || err.name || 'SERVER_ERROR'
+  });
+});
+
 if (require.main === module) {
   server.on('error', (err) => {
     if (err.code === 'EADDRINUSE') {
@@ -5747,5 +6733,65 @@ if (require.main === module) {
   });
 }
 
+
+app.locals.closeAllTimers = () => {
+  try { cloudSyncWorker.stopCloudSyncWorker(); } catch (_) {}
+  try { if (typeof redisBroker.stopRedisCluster === 'function') redisBroker.stopRedisCluster(); } catch (_) {}
+  try { stopSecurityCleanupTimers(); } catch (_) {}
+  try { clearInterval(ephemeralPlanCleanupInterval); } catch (_) {}
+  try { clearInterval(wsHeartbeatInterval); } catch (_) {}
+  try { wss.close(); } catch (_) {}
+  try { sqliteStore.closeSqliteStore(); } catch (_) {}
+};
+
+// Global Express JSON error handler: guarantees body-parser, Multer, and route errors
+// return structured JSON instead of Express's default HTML error page (<!DOCTYPE html>).
+app.use((err, req, res, next) => {
+  if (!err) return next();
+  if (res.headersSent) return next(err);
+
+  let status = err.status || err.statusCode || 500;
+  let message = err.message || 'Internal server error';
+
+  if (err.type === 'entity.too.large' || err.name === 'PayloadTooLargeError') {
+    status = 413;
+    message = 'Uploaded request exceeds the server size limit. Please reduce image sizes or upload fewer photos.';
+  } else if (err.name === 'MulterError') {
+    status = 400;
+    if (err.code === 'LIMIT_FILE_SIZE') {
+      message = 'An uploaded file exceeds the 25 MB per-file limit.';
+    } else if (err.code === 'LIMIT_FILE_COUNT' || err.code === 'LIMIT_UNEXPECTED_FILE') {
+      message = 'Too many files uploaded (maximum 12 photographs allowed).';
+    } else {
+      message = `File upload error: ${err.message}`;
+    }
+  } else if (err instanceof SyntaxError && err.status === 400 && 'body' in err) {
+    status = 400;
+    message = 'Malformed JSON request body.';
+  }
+
+  console.error(`[API Error ${status}] ${req.method} ${req.originalUrl}:`, err.message);
+  return res.status(status).json({
+    success: false,
+    error: message,
+    code: err.code || err.name || 'SERVER_ERROR'
+  });
+});
+
+if (require.main === module) {
+  let shutdownInProgress = false;
+  function handleGracefulShutdown(signalName) {
+    if (shutdownInProgress) return;
+    shutdownInProgress = true;
+    console.log(`\n🛑 [Shutdown] Received ${signalName}. Flushing state and closing pipelines...`);
+    try { flushStateToDisk(db); } catch (_) {}
+    try { app.locals.closeAllTimers(); } catch (_) {}
+    try { server.close(() => process.exit(0)); } catch (_) {}
+    const forceTimer = setTimeout(() => process.exit(0), 2000);
+    if (typeof forceTimer.unref === 'function') forceTimer.unref();
+  }
+  process.on('SIGINT', () => handleGracefulShutdown('SIGINT'));
+  process.on('SIGTERM', () => handleGracefulShutdown('SIGTERM'));
+}
 
 module.exports = app;

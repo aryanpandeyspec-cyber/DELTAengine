@@ -4,11 +4,41 @@
 const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
+const { spawn } = require('child_process');
 
 const ROOT_DIR = path.resolve(__dirname, '..');
-const BASE_URL = 'http://localhost:3000';
+const TEST_PORT = 3093;
+const BASE_URL = `http://127.0.0.1:${TEST_PORT}`;
 
 async function runDynamicDataAudit() {
+  const adminPassword = process.env.ADMIN_PASSWORD || 'test-admin-secret-2026!';
+  const serverProc = spawn('node', ['backend/server.js'], {
+    env: {
+      ...process.env,
+      PORT: String(TEST_PORT),
+      HOST: '127.0.0.1',
+      DEMO_MODE: 'true',
+      JWT_SECRET: process.env.JWT_SECRET || 'delta-dynamic-data-test-secret-2026',
+      ADMIN_PASSWORD: adminPassword,
+      OPERATOR_PASSWORD: process.env.OPERATOR_PASSWORD || 'test-operator-secret-2026!'
+    },
+    stdio: 'pipe'
+  });
+
+  let ready = false;
+  for (let i = 0; i < 30; i++) {
+    try {
+      const r = await fetch(`${BASE_URL}/api/health`);
+      if (r.ok) { ready = true; break; }
+    } catch (_) {}
+    await new Promise(r => setTimeout(r, 200));
+  }
+  if (!ready) {
+    try { serverProc.kill(); } catch (_) {}
+    throw new Error('Isolated dynamic data test server failed to start');
+  }
+
+  try {
   console.log('================================================================');
   console.log('  DELTA ENGINE — REAL-WORLD DYNAMIC DATA & HARDWARE AUDIT       ');
   console.log('================================================================\n');
@@ -113,10 +143,21 @@ async function runDynamicDataAudit() {
   // --- SUITE 4: Mesh Walkie-Talkie & Inter-Device Messaging API ---
   console.log('\n[SUITE 4] Real-Time Mesh Walkie-Talkie API Endpoints');
 
+  const authLogin = await fetch(`${BASE_URL}/api/auth/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email: 'admin@delta-engine.in', password: adminPassword })
+  });
+  const authData = await authLogin.json();
+  const authHeaders = {
+    'Content-Type': 'application/json',
+    'Authorization': `Bearer ${authData.token}`
+  };
+
   await asyncTest('POST /api/messages/send dispatches and broadcasts message', async () => {
     const res = await fetch(`${BASE_URL}/api/messages/send`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: authHeaders,
       body: JSON.stringify({
         sender: 'Shahid',
         recipient: 'Aryan Pandey',
@@ -128,12 +169,13 @@ async function runDynamicDataAudit() {
     const data = await res.json();
     assert.strictEqual(data.success, true);
     assert.strictEqual(data.delivered, true);
-    assert.strictEqual(data.message.sender, 'Shahid');
+    // Server enforces sender = verified JWT user identity (ignores client-spoofed sender)
+    assert.strictEqual(data.message.sender, authData.user.name);
     assert.strictEqual(data.message.text, 'Stage mic check complete, perimeter is nominal.');
   });
 
   await asyncTest('GET /api/messages returns active mesh message stream', async () => {
-    const res = await fetch(`${BASE_URL}/api/messages`);
+    const res = await fetch(`${BASE_URL}/api/messages`, { headers: authHeaders });
     assert.strictEqual(res.status, 200, 'Status should be 200 OK');
     const data = await res.json();
     assert.strictEqual(data.success, true);
@@ -163,7 +205,10 @@ async function runDynamicDataAudit() {
   console.log('================================================================\n');
 
   if (passed !== total) {
-    process.exit(1);
+    process.exitCode = 1;
+  }
+  } finally {
+    try { serverProc.kill(); } catch (_) {}
   }
 }
 

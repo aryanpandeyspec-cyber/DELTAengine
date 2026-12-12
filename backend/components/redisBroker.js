@@ -16,6 +16,7 @@ let publishedCount = 0;
 let receivedCount = 0;
 let clusterMessageListeners = [];
 let reconnectTimer = null;
+let isShuttingDown = false;
 
 const REDIS_CONFIG = parseRedisUrl(
   process.env.REDIS_URL || process.env.DRAGONFLY_URL || `redis://${process.env.REDIS_HOST || '127.0.0.1'}:${process.env.REDIS_PORT || '6379'}`
@@ -46,20 +47,41 @@ function encodeRespCommand(args) {
   return out;
 }
 
+function cleanupSockets() {
+  if (redisPubSocket) {
+    try { redisPubSocket.removeAllListeners(); redisPubSocket.destroy(); } catch (_) {}
+    redisPubSocket = null;
+  }
+  if (redisSubSocket) {
+    try { redisSubSocket.removeAllListeners(); redisSubSocket.destroy(); } catch (_) {}
+    redisSubSocket = null;
+  }
+}
+
 /**
  * Initializes Redis / Dragonfly connection for horizontal Pub/Sub clustering.
  */
 function initRedisCluster() {
+  if (isShuttingDown) return;
   if (reconnectTimer) {
     clearTimeout(reconnectTimer);
     reconnectTimer = null;
   }
+  cleanupSockets();
 
   // 1. Dedicated Publisher Socket
   const pub = new net.Socket();
   pub.setNoDelay(true);
+  pub.setTimeout(2500);
+
+  pub.on('timeout', () => {
+    isConnected = false;
+    try { pub.destroy(); } catch (_) {}
+    scheduleReconnect();
+  });
 
   pub.connect(REDIS_CONFIG.port, REDIS_CONFIG.host, () => {
+    pub.setTimeout(0);
     if (REDIS_CONFIG.password) {
       pub.write(encodeRespCommand(['AUTH', REDIS_CONFIG.password]));
     }
@@ -86,6 +108,7 @@ function initRedisCluster() {
 
   pub.on('close', () => {
     isConnected = false;
+    scheduleReconnect();
   });
 
   redisPubSocket = pub;
@@ -93,23 +116,53 @@ function initRedisCluster() {
   // 2. Dedicated Subscriber Socket
   const sub = new net.Socket();
   sub.setNoDelay(true);
+  sub.setTimeout(2500);
+
+  sub.on('timeout', () => {
+    try { sub.destroy(); } catch (_) {}
+    scheduleReconnect();
+  });
 
   sub.connect(REDIS_CONFIG.port, REDIS_CONFIG.host, () => {
+    sub.setTimeout(0);
     if (REDIS_CONFIG.password) {
       sub.write(encodeRespCommand(['AUTH', REDIS_CONFIG.password]));
     }
     sub.write(encodeRespCommand(['SUBSCRIBE', CLUSTER_CHANNEL]));
   });
 
-  let subBuffer = '';
+  let subBuffer = Buffer.alloc(0);
+  const MAX_SUB_BUFFER_BYTES = 1024 * 1024; // 1MB cap against malformed frames
   sub.on('data', (chunk) => {
-    subBuffer += chunk.toString();
-    // Parse RESP message arrays
-    while (subBuffer.includes('\r\n')) {
-      const match = subBuffer.match(/\$([0-9]+)\r\n([^\r\n]*)\r\n/);
-      if (!match) break;
-      const payloadStr = match[2];
-      subBuffer = subBuffer.substring(match.index + match[0].length);
+    subBuffer = Buffer.concat([subBuffer, chunk]);
+    if (subBuffer.length > MAX_SUB_BUFFER_BYTES) {
+      subBuffer = Buffer.alloc(0);
+      return;
+    }
+
+    // Parse RESP bulk strings ($len\r\n<payload>\r\n) accurately by byte length
+    while (subBuffer.length > 0) {
+      const dollarIdx = subBuffer.indexOf(0x24); // '$'
+      if (dollarIdx === -1) {
+        subBuffer = Buffer.alloc(0);
+        break;
+      }
+      if (dollarIdx > 0) {
+        subBuffer = subBuffer.subarray(dollarIdx);
+      }
+      const headerEnd = subBuffer.indexOf('\r\n');
+      if (headerEnd === -1) break;
+      const len = parseInt(subBuffer.subarray(1, headerEnd).toString('ascii'), 10);
+      if (Number.isNaN(len) || len < 0) {
+        subBuffer = subBuffer.subarray(headerEnd + 2);
+        continue;
+      }
+      const payloadStart = headerEnd + 2;
+      const payloadEnd = payloadStart + len;
+      if (subBuffer.length < payloadEnd + 2) break; // Wait for full frame
+
+      const payloadStr = subBuffer.subarray(payloadStart, payloadEnd).toString('utf8');
+      subBuffer = subBuffer.subarray(payloadEnd + 2);
 
       if (payloadStr.startsWith('{') && payloadStr.endsWith('}')) {
         try {
@@ -127,19 +180,37 @@ function initRedisCluster() {
   });
 
   sub.on('error', () => {
-    // Handled gracefully without crash
+    isConnected = false;
+  });
+
+  sub.on('close', () => {
+    isConnected = false;
+    scheduleReconnect();
   });
 
   redisSubSocket = sub;
 }
 
 function scheduleReconnect() {
-  if (reconnectTimer) return;
+  if (isShuttingDown || reconnectTimer) return;
   // Non-blocking background retry every 15 seconds
   reconnectTimer = setTimeout(() => {
     reconnectTimer = null;
     initRedisCluster();
   }, 15000);
+  if (typeof reconnectTimer.unref === 'function') {
+    reconnectTimer.unref();
+  }
+}
+
+function stopRedisCluster() {
+  isShuttingDown = true;
+  if (reconnectTimer) {
+    clearTimeout(reconnectTimer);
+    reconnectTimer = null;
+  }
+  cleanupSockets();
+  isConnected = false;
 }
 
 /**
@@ -204,6 +275,7 @@ module.exports = {
   NODE_ID,
   CLUSTER_CHANNEL,
   initRedisCluster,
+  stopRedisCluster,
   publishClusterMessage,
   onClusterMessage,
   getClusterStatus

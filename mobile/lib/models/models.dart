@@ -9,8 +9,8 @@ class RoomTelemetry {
   final String status; // OPTIMAL, ELEVATED, CRITICAL, OVERFLOW
   final double predictedRisk; // 0..1
   final String trend; // STABLE, RISING, FALLING
-  final double temperature; // Celsius
-  final int co2; // ppm
+  final double? temperature; // Celsius (null unless physical env sensor connected)
+  final int? co2; // ppm (null unless physical CO2 sensor connected)
   final int doorCountIn;
   final int doorCountOut;
 
@@ -23,8 +23,8 @@ class RoomTelemetry {
     required this.status,
     required this.predictedRisk,
     this.trend = 'STABLE',
-    this.temperature = 22.5,
-    this.co2 = 650,
+    this.temperature,
+    this.co2,
     this.doorCountIn = 0,
     this.doorCountOut = 0,
   });
@@ -49,7 +49,32 @@ class RoomTelemetry {
       }
     }
 
-    final id = json['id']?.toString() ?? json['roomId']?.toString() ?? json['hallId']?.toString() ?? 'room-unknown';
+    final rawId = json['id']?.toString() ?? json['roomId']?.toString() ?? json['hallId']?.toString() ?? 'room-unknown';
+    String id;
+    switch (rawId.trim().toLowerCase()) {
+      case 'hall-1':
+      case 'hall1':
+        id = 'room1';
+        break;
+      case 'hall-2':
+      case 'hall2':
+        id = 'room2';
+        break;
+      case 'hall-3':
+      case 'hall3':
+        id = 'room3';
+        break;
+      case 'hall-4':
+      case 'hall4':
+        id = 'room4';
+        break;
+      case 'hall-5':
+      case 'hall5':
+        id = 'room5';
+        break;
+      default:
+        id = rawId;
+    }
 
     // Set standard capacity fallback if not provided
     if (cap == 0) {
@@ -125,25 +150,27 @@ class RoomTelemetry {
     }
 
     final rawStatus = json['status']?.toString().toUpperCase() ?? '';
-    final status = rawStatus == 'NOMINAL' || rawStatus == 'OPTIMAL'
-        ? (density >= 80 ? 'CRITICAL' : density >= 60 ? 'ELEVATED' : 'OPTIMAL')
-        : rawStatus == 'ALERT' || rawStatus == 'CRITICAL'
-            ? 'CRITICAL'
-            : (density >= 80 ? 'CRITICAL' : density >= 60 ? 'ELEVATED' : 'OPTIMAL');
+    final status = (rawStatus == 'ROOM_FULL' || rawStatus == 'CRITICAL_SURGE' || rawStatus == 'ALERT' || rawStatus == 'CRITICAL')
+        ? 'CRITICAL'
+        : (rawStatus == 'NEAR_CAPACITY' || rawStatus == 'ELEVATED' || rawStatus == 'WARNING')
+            ? 'ELEVATED'
+            : (rawStatus == 'EMPTY' || rawStatus == 'NOMINAL' || rawStatus == 'OPTIMAL')
+                ? (density >= 95 ? 'CRITICAL' : density >= 80 ? 'ELEVATED' : 'OPTIMAL')
+                : (density >= 80 ? 'CRITICAL' : density >= 60 ? 'ELEVATED' : 'OPTIMAL');
 
     final inCount = (json['doorCountIn'] is num)
         ? (json['doorCountIn'] as num).toInt()
-        : (json['entries'] is num ? (json['entries'] as num).toInt() : (occ * 1.15).round());
+        : (json['entries'] is num ? (json['entries'] as num).toInt() : 0);
     final outCount = (json['doorCountOut'] is num)
         ? (json['doorCountOut'] as num).toInt()
-        : (json['exits'] is num ? (json['exits'] as num).toInt() : (inCount - occ).clamp(0, inCount));
+        : (json['exits'] is num ? (json['exits'] as num).toInt() : 0);
 
-    final temp = (json['temperature'] is num)
-        ? (json['temperature'] as num).toDouble()
-        : (21.5 + (density > 75 ? 2.5 : 0.8));
-    final co2 = (json['co2'] is num)
+    final double? temp = (json['temperature'] is num)
+        ? double.parse((json['temperature'] as num).toDouble().toStringAsFixed(1))
+        : null;
+    final int? co2 = (json['co2'] is num)
         ? (json['co2'] as num).toInt()
-        : (500 + (density * 4.5).round());
+        : null;
 
     return RoomTelemetry(
       id: id,
@@ -156,7 +183,7 @@ class RoomTelemetry {
           ? (json['predictedRisk'] as num).toDouble()
           : (density >= 80 ? 0.85 : (density >= 60 ? 0.55 : 0.2)),
       trend: json['trend']?.toString() ?? (density > 75 ? 'RISING' : 'STABLE'),
-      temperature: double.parse(temp.toStringAsFixed(1)),
+      temperature: temp,
       co2: co2,
       doorCountIn: inCount,
       doorCountOut: outCount,
@@ -469,27 +496,83 @@ class DynamicOperatorProfile {
   final String email;
   final String assignedHall;
   final String location;
+  final String channel;
   final String status;
 
   DynamicOperatorProfile({
     required this.id,
     required this.name,
     required this.role,
-    required this.email,
+    this.email = '',
     required this.assignedHall,
     required this.location,
+    this.channel = '1',
     required this.status,
   });
 
   factory DynamicOperatorProfile.fromJson(Map<String, dynamic> json) {
+    final roleStr = json['role']?.toString() ?? 'VOLUNTEER';
+    final locStr = json['location']?.toString() ?? '';
+    String resolvedCh = json['channel']?.toString().trim() ?? '';
+    if (resolvedCh.isEmpty) {
+      final combined = '$roleStr $locStr'.toLowerCase();
+      if (combined.contains('safety') || combined.contains('security') || combined.contains('gate') || combined.contains('egress')) {
+        resolvedCh = '2';
+      } else if (combined.contains('med') || combined.contains('aid')) {
+        resolvedCh = '3';
+      } else if (combined.contains('stage') || combined.contains('av') || combined.contains('audio')) {
+        resolvedCh = '4';
+      } else {
+        resolvedCh = '1';
+      }
+    }
     return DynamicOperatorProfile(
       id: json['id']?.toString() ?? '',
       name: json['name']?.toString() ?? 'Operator',
-      role: json['role']?.toString() ?? 'VOLUNTEER',
+      role: roleStr,
       email: json['email']?.toString() ?? '',
-      assignedHall: json['assignedHall']?.toString() ?? 'Main Concourse',
-      location: json['location']?.toString() ?? 'Zone A',
+      assignedHall: json['assignedHall']?.toString() ?? 'Unassigned',
+      location: locStr.isNotEmpty ? locStr : 'On Station',
+      channel: resolvedCh,
       status: json['status']?.toString() ?? 'ON_DUTY',
+    );
+  }
+}
+
+class ScheduleSession {
+  final String id;
+  final String hallId;
+  final String hallName;
+  final String title;
+  final String speakerName;
+  final String timeLabel;
+  final bool isLive;
+  final int remainingSeconds;
+  final int durationMinutes;
+
+  ScheduleSession({
+    required this.id,
+    required this.hallId,
+    required this.hallName,
+    required this.title,
+    this.speakerName = '',
+    this.timeLabel = '',
+    this.isLive = false,
+    this.remainingSeconds = 0,
+    this.durationMinutes = 60,
+  });
+
+  factory ScheduleSession.fromJson(Map<String, dynamic> json) {
+    return ScheduleSession(
+      id: json['id']?.toString() ?? '',
+      hallId: json['hallId']?.toString() ?? 'hall-1',
+      hallName: json['hallName']?.toString() ?? json['hallId']?.toString() ?? 'Stage',
+      title: json['title']?.toString() ?? 'Scheduled Session',
+      speakerName: json['speakerName']?.toString() ?? '',
+      timeLabel: json['timeLabel']?.toString() ?? '',
+      isLive: json['isLive'] == true,
+      remainingSeconds: (json['remainingSeconds'] is num) ? (json['remainingSeconds'] as num).toInt() : 0,
+      durationMinutes: (json['durationMinutes'] is num) ? (json['durationMinutes'] as num).toInt() : 60,
     );
   }
 }
@@ -504,6 +587,7 @@ class AttendeeBadgeResult {
   final List<String> allowedZones;
   final bool tamperCheckPassed;
   final String message;
+  final int? totalCheckedIn;
 
   AttendeeBadgeResult({
     required this.valid,
@@ -515,25 +599,50 @@ class AttendeeBadgeResult {
     required this.allowedZones,
     required this.tamperCheckPassed,
     required this.message,
+    this.totalCheckedIn,
   });
 
   factory AttendeeBadgeResult.fromJson(Map<String, dynamic> json) {
+    final statusStr = json['status']?.toString().toLowerCase() ?? '';
+    final isOk = json['valid'] == true || statusStr == 'valid' || statusStr == 'approved' || json['verified'] == true;
+    final rawAccess = json['roomAccess']?.toString();
+    final List<String> zones = (json['allowedZones'] is List)
+        ? (json['allowedZones'] as List).map((e) => e.toString()).toList()
+        : (rawAccess != null && rawAccess.isNotEmpty ? [rawAccess] : const []);
     return AttendeeBadgeResult(
-      valid: json['valid'] == true || json['status'] == 'APPROVED' || json['verified'] == true,
-      ticketId: json['ticketId']?.toString() ?? json['id']?.toString() ?? 'UNKNOWN',
-      name: json['name']?.toString() ?? json['attendeeName']?.toString() ?? 'Unknown Attendee',
-      tier: json['tier']?.toString().toUpperCase() ?? 'GENERAL',
-      checkedIn: json['checkedIn'] == true || json['status'] == 'APPROVED',
-      checkinTime: json['checkinTime'] != null
-          ? DateTime.tryParse(json['checkinTime'].toString())
-          : DateTime.now(),
-      allowedZones: (json['allowedZones'] is List)
-          ? (json['allowedZones'] as List).map((e) => e.toString()).toList()
-          : ['Auditorium', 'Exhibition Hall'],
-      tamperCheckPassed: json['tamperCheckPassed'] != false,
-      message: json['message']?.toString() ?? 'Badge successfully verified',
+      valid: isOk,
+      ticketId: json['ticketId']?.toString() ?? json['code']?.toString() ?? json['id']?.toString() ?? '',
+      name: json['name']?.toString() ?? json['attendeeName']?.toString() ?? 'Delegate',
+      tier: (json['tier'] ?? json['passType'])?.toString().toUpperCase() ?? 'DELEGATE',
+      checkedIn: json['checkedIn'] == true || isOk,
+      checkinTime: json['checkinTime'] != null ? DateTime.tryParse(json['checkinTime'].toString()) : DateTime.now(),
+      allowedZones: zones,
+      tamperCheckPassed: json['tamperCheckPassed'] == true || isOk,
+      message: json['message']?.toString() ?? (isOk ? 'Verified against server roster' : 'Verification pending'),
+      totalCheckedIn: (json['totalCheckedIn'] is num) ? (json['totalCheckedIn'] as num).toInt() : null,
     );
   }
+
+  Map<String, dynamic> toJson() {
+    return {
+      'valid': valid,
+      'code': ticketId,
+      'name': name,
+      'passType': tier,
+      'checkedIn': checkedIn,
+      'checkinTime': checkinTime?.toIso8601String(),
+      'allowedZones': allowedZones,
+      'tamperCheckPassed': tamperCheckPassed,
+      'message': message,
+    };
+  }
+}
+
+class CheckinStats {
+  final int totalCheckedIn;
+  final List<AttendeeBadgeResult> recent;
+
+  CheckinStats({required this.totalCheckedIn, required this.recent});
 }
 
 class VoiceTransmission {
@@ -564,6 +673,263 @@ class VoiceTransmission {
               .map((e) => (e is num) ? e.toDouble() : (double.tryParse(e.toString()) ?? 0.5))
               .toList()
           : [0.3, 0.7, 0.4, 0.9, 0.6, 0.2, 0.8, 0.5, 0.3],
+    );
+  }
+}
+
+class FloorplanVenue {
+  final String id;
+  final String name;
+  final double x;
+  final double y;
+  final double width;
+  final double height;
+  final String colorHex;
+  final int roomCount;
+  final int totalCapacity;
+
+  FloorplanVenue({
+    required this.id,
+    required this.name,
+    required this.x,
+    required this.y,
+    required this.width,
+    required this.height,
+    this.colorHex = '#2563eb',
+    this.roomCount = 1,
+    this.totalCapacity = 250,
+  });
+
+  factory FloorplanVenue.fromJson(Map<String, dynamic> json) {
+    return FloorplanVenue(
+      id: json['id']?.toString() ?? 'venue-1',
+      name: json['name']?.toString() ?? 'Venue',
+      x: (json['x'] as num?)?.toDouble() ?? 24.0,
+      y: (json['y'] as num?)?.toDouble() ?? 40.0,
+      width: (json['width'] as num?)?.toDouble() ?? 460.0,
+      height: (json['height'] as num?)?.toDouble() ?? 550.0,
+      colorHex: json['color']?.toString() ?? '#2563eb',
+      roomCount: (json['roomCount'] as num?)?.toInt() ?? 1,
+      totalCapacity: (json['totalCapacity'] as num?)?.toInt() ?? 250,
+    );
+  }
+}
+
+class FloorplanDoor {
+  final double x;
+  final double y;
+  final String edge;
+
+  FloorplanDoor({required this.x, required this.y, this.edge = 'SOUTH'});
+
+  factory FloorplanDoor.fromJson(Map<String, dynamic> json) {
+    return FloorplanDoor(
+      x: (json['x'] as num?)?.toDouble() ?? 0.0,
+      y: (json['y'] as num?)?.toDouble() ?? 0.0,
+      edge: json['edge']?.toString() ?? 'SOUTH',
+    );
+  }
+}
+
+class FloorplanRoom {
+  final String id;
+  final String venueId;
+  final String venueName;
+  final String name;
+  final String zoneType;
+  final double x;
+  final double y;
+  final double width;
+  final double height;
+  final int capacity;
+  final int occupancy;
+  final int occupiedPercent;
+  final String status;
+  final List<FloorplanDoor> doors;
+
+  FloorplanRoom({
+    required this.id,
+    required this.venueId,
+    required this.venueName,
+    required this.name,
+    this.zoneType = 'HALL',
+    required this.x,
+    required this.y,
+    required this.width,
+    required this.height,
+    required this.capacity,
+    required this.occupancy,
+    required this.occupiedPercent,
+    required this.status,
+    this.doors = const [],
+  });
+
+  factory FloorplanRoom.fromJson(Map<String, dynamic> json) {
+    final doorsList = <FloorplanDoor>[];
+    if (json['doors'] is List) {
+      for (final d in json['doors'] as List) {
+        if (d is Map<String, dynamic>) doorsList.add(FloorplanDoor.fromJson(d));
+      }
+    }
+    return FloorplanRoom(
+      id: json['id']?.toString() ?? 'hall-1',
+      venueId: json['venueId']?.toString() ?? 'venue-1',
+      venueName: json['venueName']?.toString() ?? 'Main Venue',
+      name: json['name']?.toString() ?? 'Hall',
+      zoneType: json['zoneType']?.toString() ?? 'HALL',
+      x: (json['x'] as num?)?.toDouble() ?? 40.0,
+      y: (json['y'] as num?)?.toDouble() ?? 80.0,
+      width: (json['width'] as num?)?.toDouble() ?? 160.0,
+      height: (json['height'] as num?)?.toDouble() ?? 110.0,
+      capacity: (json['capacity'] as num?)?.toInt() ?? 120,
+      occupancy: (json['occupancy'] as num?)?.toInt() ?? 0,
+      occupiedPercent: (json['occupiedPercent'] as num?)?.toInt() ?? 0,
+      status: json['status']?.toString() ?? 'OPTIMAL',
+      doors: doorsList,
+    );
+  }
+}
+
+class FloorplanCorridor {
+  final String id;
+  final String fromId;
+  final String toId;
+  final bool isCrossVenue;
+  final int distanceMeters;
+  final int transitTimeSeconds;
+  final String corroborationStatus;
+  final String congestionLevel;
+  final List<List<double>> waypoints;
+
+  FloorplanCorridor({
+    required this.id,
+    required this.fromId,
+    required this.toId,
+    required this.isCrossVenue,
+    required this.distanceMeters,
+    required this.transitTimeSeconds,
+    required this.corroborationStatus,
+    required this.congestionLevel,
+    required this.waypoints,
+  });
+
+  factory FloorplanCorridor.fromJson(Map<String, dynamic> json) {
+    final pts = <List<double>>[];
+    if (json['waypoints'] is List) {
+      for (final p in json['waypoints'] as List) {
+        if (p is List && p.length >= 2) {
+          pts.add([(p[0] as num).toDouble(), (p[1] as num).toDouble()]);
+        }
+      }
+    }
+    return FloorplanCorridor(
+      id: json['id']?.toString() ?? 'route',
+      fromId: json['fromId']?.toString() ?? '',
+      toId: json['toId']?.toString() ?? '',
+      isCrossVenue: json['isCrossVenue'] == true,
+      distanceMeters: (json['distanceMeters'] as num?)?.toInt() ?? 25,
+      transitTimeSeconds: (json['transitTimeSeconds'] as num?)?.toInt() ?? 20,
+      corroborationStatus: json['corroborationStatus']?.toString() ?? 'MANUAL',
+      congestionLevel: json['congestionLevel']?.toString() ?? 'CLEAR',
+      waypoints: pts,
+    );
+  }
+}
+
+class FloorplanCamera {
+  final String id;
+  final String name;
+  final String hallId;
+  final double x;
+  final double y;
+  final double fovAngleDeg;
+  final String status;
+
+  FloorplanCamera({
+    required this.id,
+    required this.name,
+    required this.hallId,
+    required this.x,
+    required this.y,
+    required this.fovAngleDeg,
+    required this.status,
+  });
+
+  factory FloorplanCamera.fromJson(Map<String, dynamic> json) {
+    return FloorplanCamera(
+      id: json['id']?.toString() ?? 'cam',
+      name: json['name']?.toString() ?? 'Camera',
+      hallId: json['hallId']?.toString() ?? 'hall-1',
+      x: (json['x'] as num?)?.toDouble() ?? 0.0,
+      y: (json['y'] as num?)?.toDouble() ?? 0.0,
+      fovAngleDeg: (json['fovAngleDeg'] as num?)?.toDouble() ?? 270.0,
+      status: json['status']?.toString() ?? 'STANDBY',
+    );
+  }
+}
+
+class CanonicalFloorplan {
+  final double viewBoxWidth;
+  final double viewBoxHeight;
+  final String layoutHash;
+  final List<FloorplanVenue> venues;
+  final List<FloorplanRoom> rooms;
+  final List<FloorplanCorridor> corridors;
+  final List<FloorplanCamera> cameras;
+  final Set<String> activeRouteCorridorIds;
+
+  CanonicalFloorplan({
+    this.viewBoxWidth = 1000.0,
+    this.viewBoxHeight = 620.0,
+    required this.layoutHash,
+    required this.venues,
+    required this.rooms,
+    required this.corridors,
+    this.cameras = const [],
+    this.activeRouteCorridorIds = const {},
+  });
+
+  factory CanonicalFloorplan.fromJson(Map<String, dynamic> json) {
+    final vb = json['viewBox'] as Map<String, dynamic>?;
+    final venues = <FloorplanVenue>[];
+    if (json['venues'] is List) {
+      for (final v in json['venues'] as List) {
+        if (v is Map<String, dynamic>) venues.add(FloorplanVenue.fromJson(v));
+      }
+    }
+    final rooms = <FloorplanRoom>[];
+    if (json['rooms'] is List) {
+      for (final r in json['rooms'] as List) {
+        if (r is Map<String, dynamic>) rooms.add(FloorplanRoom.fromJson(r));
+      }
+    }
+    final corridors = <FloorplanCorridor>[];
+    if (json['corridors'] is List) {
+      for (final c in json['corridors'] as List) {
+        if (c is Map<String, dynamic>) corridors.add(FloorplanCorridor.fromJson(c));
+      }
+    }
+    final cameras = <FloorplanCamera>[];
+    if (json['cameras'] is List) {
+      for (final cam in json['cameras'] as List) {
+        if (cam is Map<String, dynamic>) cameras.add(FloorplanCamera.fromJson(cam));
+      }
+    }
+    final activeIds = <String>{};
+    if (json['activeRoute'] is Map && (json['activeRoute']['corridorIds'] is List)) {
+      for (final id in json['activeRoute']['corridorIds'] as List) {
+        activeIds.add(id.toString());
+      }
+    }
+    return CanonicalFloorplan(
+      viewBoxWidth: (vb?['width'] as num?)?.toDouble() ?? 1000.0,
+      viewBoxHeight: (vb?['height'] as num?)?.toDouble() ?? 620.0,
+      layoutHash: json['layoutHash']?.toString() ?? '0',
+      venues: venues,
+      rooms: rooms,
+      corridors: corridors,
+      cameras: cameras,
+      activeRouteCorridorIds: activeIds,
     );
   }
 }

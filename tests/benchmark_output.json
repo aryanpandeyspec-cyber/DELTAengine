@@ -1,5 +1,5 @@
 {
-  "timestamp": "2026-11-21T14:55:46.283Z",
+  "timestamp": "2026-12-11T19:34:17.339Z",
   "benchmarkConfig": {
     "totalTicks": 1000,
     "hallId": "hall-1",
@@ -11,21 +11,21 @@
   },
   "latencyMetrics": {
     "targetMs": 12,
-    "minMs": 0.21,
-    "meanMs": 0.424,
-    "p50Ms": 0.311,
-    "p90Ms": 0.611,
-    "p95Ms": 0.749,
-    "p99Ms": 1.383,
-    "maxMs": 15.425,
+    "minMs": 0.271,
+    "meanMs": 0.677,
+    "p50Ms": 0.5,
+    "p90Ms": 0.82,
+    "p95Ms": 1.033,
+    "p99Ms": 2.074,
+    "maxMs": 34.966,
     "targetMet": true
   },
   "accuracyMetrics": {
-    "meanAbsoluteErrorPax": 0.846,
-    "weightedAbsolutePercentageError": 0.68,
-    "operationalMAPE": 1.02,
-    "rootMeanSquareErrorPax": 1.474,
-    "peakCountDiscrepancyPax": 7,
+    "meanAbsoluteErrorPax": 0.86,
+    "weightedAbsolutePercentageError": 0.7,
+    "operationalMAPE": 0.95,
+    "rootMeanSquareErrorPax": 1.475,
+    "peakCountDiscrepancyPax": 6,
     "accuracyTargetMet": true
   },
   "safetyAndProvenance": {

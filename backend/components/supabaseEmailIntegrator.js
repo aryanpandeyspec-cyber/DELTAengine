@@ -97,9 +97,12 @@ async function sendRealEmailWithResend({ to, subject, html }) {
   const isOwnerEmail = to && to.toLowerCase().includes('aryan.pandey777hyd@gmail.com');
   const targetRecipient = isOwnerEmail ? to : 'aryan.pandey777hyd@gmail.com';
 
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 5000);
   try {
     const res = await fetch('https://api.resend.com/emails', {
       method: 'POST',
+      signal: controller.signal,
       headers: {
         'Authorization': `Bearer ${apiKey}`,
         'Content-Type': 'application/json'
@@ -121,8 +124,10 @@ async function sendRealEmailWithResend({ to, subject, html }) {
       return { success: false, error: data };
     }
   } catch (err) {
-    console.error('[Resend Mailer] Dispatch exception:', err.message);
+    console.error('[Resend Mailer] Dispatch exception:', err.name === 'AbortError' ? 'Request timed out (5s)' : err.message);
     return { success: false, error: err.message };
+  } finally {
+    clearTimeout(timeoutId);
   }
 }
 
@@ -158,9 +163,10 @@ async function autoDispatchSelfHealingEmail(eventDetails, db, broadcast) {
     html: htmlContent
   });
 
-  // Record dispatch in Supabase DB
+  // Record dispatch in Supabase DB (strictly gated by egress policy)
   try {
-    if (supabase) {
+    const supabaseEgress = isCloudEgressPermitted('Supabase');
+    if (supabase && supabaseEgress.permitted) {
       const { data, error } = await supabase
         .from('event_email_dispatches')
         .insert([
@@ -204,9 +210,11 @@ async function autoDispatchSelfHealingEmail(eventDetails, db, broadcast) {
     htmlContent
   };
 
-  if (!db.emailLogs) db.emailLogs = [];
-  db.emailLogs.unshift(emailRecord);
-  if (db.emailLogs.length > 50) db.emailLogs.pop();
+  if (db) {
+    if (!db.emailLogs) db.emailLogs = [];
+    db.emailLogs.unshift(emailRecord);
+    if (db.emailLogs.length > 50) db.emailLogs.pop();
+  }
 
   // Broadcast WebSocket notification to all active clients
   if (typeof broadcast === 'function') {
@@ -354,11 +362,46 @@ async function autoDispatchSpeakerEmail(details, db, broadcast) {
   return emailRecord;
 }
 
+async function sendPasswordResetEmail({ email, resetCode, expiresInMinutes = 15 }) {
+  const timestamp = new Date().toUTCString();
+  const html = `
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>DELTA ENGINE - Password Reset Code</title>
+</head>
+<body style="font-family:'Segoe UI',Arial,sans-serif;background:#f4f5f8;color:#111111;margin:0;padding:24px;">
+  <div style="max-width:560px;margin:0 auto;background:#ffffff;border:3px solid #000000;border-radius:16px;box-shadow:6px 6px 0px #000000;overflow:hidden;">
+    <div style="background:#111827;color:#ffffff;padding:18px 24px;font-weight:800;font-size:18px;border-bottom:3px solid #000000;">
+      DELTA ENGINE — Account Recovery
+    </div>
+    <div style="padding:24px;">
+      <p style="margin-top:0;">A password reset was requested for <strong>${String(email || '').replace(/[<>&]/g, '')}</strong>.</p>
+      <p>Enter this 6-digit single-use verification code on the login page:</p>
+      <div style="background:#fef3c7;border:3px solid #000000;border-radius:12px;padding:16px;text-align:center;font-size:28px;font-weight:900;letter-spacing:8px;font-family:monospace;margin:18px 0;">
+        ${String(resetCode || '').replace(/[^0-9]/g, '')}
+      </div>
+      <p style="font-size:13px;color:#475569;">This code expires in <strong>${expiresInMinutes} minutes</strong> and invalidates after 5 failed attempts. All previous active sessions will be revoked once you reset your password.</p>
+      <p style="font-size:12px;color:#64748b;margin-bottom:0;">Requested at: ${timestamp}. If you did not request this, you can safely ignore this email.</p>
+    </div>
+  </div>
+</body>
+</html>`;
+
+  return sendRealEmailWithResend({
+    to: email,
+    subject: `[DELTA ENGINE] Password Reset Code for ${email}`,
+    html
+  });
+}
+
 module.exports = {
   autoDispatchSelfHealingEmail,
   composeAntiSpamEmailHTML,
   autoDispatchSpeakerEmail,
   composeSpeakerAntiSpamEmailHTML,
-  sendRealEmailWithResend
+  sendRealEmailWithResend,
+  sendPasswordResetEmail
 };
 

@@ -21,10 +21,12 @@ const assert = require('assert');
 const http = require('http');
 const path = require('path');
 const fs = require('fs');
+const { spawn } = require('child_process');
 const sqliteStore = require('../backend/components/sqliteStore');
 const { getOperationalMode } = require('../backend/components/egressPolicy');
 
-const BASE_URL = 'http://127.0.0.1:3000';
+const TEST_PORT = 3094;
+const BASE_URL = `http://127.0.0.1:${TEST_PORT}`;
 const DEVICE_KEY = 'delta-sensor-device-key-2026';
 
 let totalTests = 0;
@@ -77,6 +79,33 @@ function sendHttp(method, endpoint, headers = {}, body = null) {
 }
 
 async function runFailureRecoveryHarness() {
+  const serverProc = spawn('node', ['backend/server.js'], {
+    env: {
+      ...process.env,
+      PORT: String(TEST_PORT),
+      HOST: '127.0.0.1',
+      DEMO_MODE: 'true',
+      DEVICE_API_TOKEN: DEVICE_KEY,
+      JWT_SECRET: process.env.JWT_SECRET || 'delta-failure-rig-test-secret-2026',
+      ADMIN_PASSWORD: process.env.ADMIN_PASSWORD || 'test-admin-secret-2026!',
+      OPERATOR_PASSWORD: process.env.OPERATOR_PASSWORD || 'test-operator-secret-2026!'
+    },
+    stdio: 'pipe'
+  });
+  let ready = false;
+  for (let i = 0; i < 30; i++) {
+    try {
+      const r = await sendHttp('GET', '/api/health');
+      if (r.status === 200) { ready = true; break; }
+    } catch (_) {}
+    await new Promise(r => setTimeout(r, 200));
+  }
+  if (!ready) {
+    try { serverProc.kill(); } catch (_) {}
+    throw new Error('Isolated failure recovery server failed to start');
+  }
+
+  try {
   console.log('==================================================================');
   console.log('   DELTA ENGINE — SOFTWARE FAILURE & RECOVERY RIGOROUS HARNESS    ');
   console.log('==================================================================');
@@ -279,6 +308,10 @@ async function runFailureRecoveryHarness() {
   console.log('==================================================================');
 
   return { totalTests, passedTests, failedTests, testDetails };
+  } finally {
+    try { serverProc.kill(); } catch (_) {}
+    try { sqliteStore.closeSqliteStore(); } catch (_) {}
+  }
 }
 
 if (require.main === module) {

@@ -114,6 +114,12 @@ Do not include markdown code block backticks (like \`\`\`json), just the raw JSO
  * Composes an authoritative PA announcement script using Gemini.
  */
 async function composeDynamicPAScript({ reason, topicTitle, venueName }) {
+  const egressCheck = isCloudEgressPermitted('Gemini');
+  const paCheck = isCloudEgressPermitted('PA_Voice');
+  if (!egressCheck.permitted || !paCheck.permitted) {
+    return `[Egress Policy / ${egressCheck.mode}] Attention attendees. Session "${topicTitle || 'Scheduled Talk'}" is now taking place in ${venueName || 'Lovelace Suite'}. Please refer to venue wayfinding displays.`;
+  }
+
   const apiKey = process.env.GEMINI_API_KEY || GEMINI_API_KEY;
   if (!apiKey) {
     return `Attention attendees. Session "${topicTitle || 'Scheduled Talk'}" is now taking place in ${venueName || 'Lovelace Suite'}. Please refer to venue wayfinding displays.`;

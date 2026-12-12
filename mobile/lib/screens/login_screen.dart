@@ -44,7 +44,7 @@ class _LoginScreenState extends State<LoginScreen> with SingleTickerProviderStat
     {
       'id': 'COORDINATOR',
       'label': 'COORDINATOR',
-      'title': 'Lead Ops',
+      'title': 'Lead Coordinator',
       'name': 'Suryansh Sharma',
       'email': 'coordinator@delta-engine.in',
       'icon': Icons.alt_route,
@@ -248,6 +248,7 @@ class _LoginScreenState extends State<LoginScreen> with SingleTickerProviderStat
                   spacing: 6,
                   runSpacing: 6,
                   children: [
+                    _buildHostPresetChip('Wi-Fi Host (10.10.213.8)', 'http://10.10.213.8:3000', hostController),
                     _buildHostPresetChip('Wi-Fi Host (192.168.1.5:3000)', 'http://192.168.1.5:3000', hostController),
                     _buildHostPresetChip('Localhost / Reverse ADB', 'http://127.0.0.1:3000', hostController),
                     _buildHostPresetChip('Wi-Fi (192.168.1.6)', 'http://192.168.1.6:3000', hostController),
@@ -474,13 +475,16 @@ class _LoginScreenState extends State<LoginScreen> with SingleTickerProviderStat
                             children: [
                               const PulsingDot(color: DeltaColors.neonCyan, size: 6.5),
                               const SizedBox(width: 8),
-                              Text(
-                                'MISSION CRITICAL • ENTERPRISE OS',
-                                style: GoogleFonts.spaceGrotesk(
-                                  color: const Color(0xFFCBD5E1),
-                                  fontWeight: FontWeight.w700,
-                                  fontSize: 10,
-                                  letterSpacing: 0.8,
+                              Flexible(
+                                child: Text(
+                                  'MISSION CRITICAL • ENTERPRISE OS',
+                                  overflow: TextOverflow.ellipsis,
+                                  style: GoogleFonts.spaceGrotesk(
+                                    color: const Color(0xFFCBD5E1),
+                                    fontWeight: FontWeight.w700,
+                                    fontSize: 10,
+                                    letterSpacing: 0.8,
+                                  ),
                                 ),
                               ),
                             ],
@@ -553,13 +557,16 @@ class _LoginScreenState extends State<LoginScreen> with SingleTickerProviderStat
                             ),
                           ),
                           const SizedBox(width: 6),
-                          Text(
-                            'COMMAND & AUTHORITY HIERARCHY',
-                            style: GoogleFonts.spaceGrotesk(
-                              fontSize: 10.5,
-                              fontWeight: FontWeight.w800,
-                              color: DeltaColors.textMuted,
-                              letterSpacing: 0.6,
+                          Expanded(
+                            child: Text(
+                              'COMMAND & AUTHORITY HIERARCHY',
+                              overflow: TextOverflow.ellipsis,
+                              style: GoogleFonts.spaceGrotesk(
+                                fontSize: 10.5,
+                                fontWeight: FontWeight.w800,
+                                color: DeltaColors.textMuted,
+                                letterSpacing: 0.6,
+                              ),
                             ),
                           ),
                         ],
@@ -596,24 +603,15 @@ class _LoginScreenState extends State<LoginScreen> with SingleTickerProviderStat
                               padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
                               decoration: BoxDecoration(
                                 color: isSelected
-                                    ? const Color(0xFF162238)
-                                    : const Color(0xFF0F1523),
-                                borderRadius: BorderRadius.circular(12),
+                                    ? DeltaColors.voltLime.withValues(alpha: 0.07)
+                                    : DeltaColors.card,
+                                borderRadius: BorderRadius.circular(8),
                                 border: Border.all(
                                   color: isSelected
-                                      ? color
-                                      : const Color(0xFF1E283D),
+                                      ? DeltaColors.voltLime
+                                      : DeltaColors.cardBorder,
                                   width: isSelected ? 1.4 : 1.0,
                                 ),
-                                boxShadow: isSelected
-                                    ? [
-                                        BoxShadow(
-                                          color: color.withValues(alpha: 0.22),
-                                          blurRadius: 12,
-                                          offset: const Offset(0, 2),
-                                        ),
-                                      ]
-                                    : null,
                               ),
                               child: Row(
                                 children: [
@@ -621,14 +619,14 @@ class _LoginScreenState extends State<LoginScreen> with SingleTickerProviderStat
                                     padding: const EdgeInsets.all(6),
                                     decoration: BoxDecoration(
                                       color: isSelected
-                                          ? color.withValues(alpha: 0.18)
-                                          : const Color(0xFF161F33),
-                                      borderRadius: BorderRadius.circular(8),
+                                          ? DeltaColors.voltLime.withValues(alpha: 0.14)
+                                          : DeltaColors.subcard,
+                                      borderRadius: BorderRadius.circular(6),
                                     ),
                                     child: Icon(
                                       role['icon'] as IconData,
-                                      size: 16,
-                                      color: isSelected ? color : DeltaColors.textMuted,
+                                      size: 15,
+                                      color: isSelected ? DeltaColors.voltLime : color,
                                     ),
                                   ),
                                   const SizedBox(width: 8),
@@ -639,7 +637,7 @@ class _LoginScreenState extends State<LoginScreen> with SingleTickerProviderStat
                                       children: [
                                         Text(
                                           role['title'] as String,
-                                          style: GoogleFonts.outfit(
+                                          style: GoogleFonts.inter(
                                             fontSize: 12,
                                             fontWeight: FontWeight.w700,
                                             color: isSelected ? Colors.white : const Color(0xFFE2E8F0),
@@ -654,7 +652,7 @@ class _LoginScreenState extends State<LoginScreen> with SingleTickerProviderStat
                                                 height: 5,
                                                 decoration: BoxDecoration(
                                                   shape: BoxShape.circle,
-                                                  color: color,
+                                                  color: DeltaColors.voltLime,
                                                 ),
                                               ),
                                               const SizedBox(width: 4),
@@ -662,10 +660,10 @@ class _LoginScreenState extends State<LoginScreen> with SingleTickerProviderStat
                                             Flexible(
                                               child: Text(
                                                 role['tag'] as String,
-                                                style: GoogleFonts.spaceGrotesk(
+                                                style: DeltaTypography.kvMono(
                                                   fontSize: 9,
-                                                  fontWeight: FontWeight.w800,
-                                                  color: isSelected ? color : DeltaColors.textDim,
+                                                  fontWeight: FontWeight.w700,
+                                                  color: isSelected ? DeltaColors.voltLime : DeltaColors.textDim,
                                                 ),
                                                 overflow: TextOverflow.ellipsis,
                                               ),
@@ -778,21 +776,27 @@ class _LoginScreenState extends State<LoginScreen> with SingleTickerProviderStat
                             Row(
                               mainAxisAlignment: MainAxisAlignment.spaceBetween,
                               children: [
-                                Row(
-                                  children: [
-                                    const Icon(Icons.shield_outlined, color: DeltaColors.skyAqua, size: 18),
-                                    const SizedBox(width: 8),
-                                    Text(
-                                      'OPERATOR AUTH',
-                                      style: GoogleFonts.outfit(
-                                        fontSize: 16,
-                                        fontWeight: FontWeight.w800,
-                                        color: Colors.white,
-                                        letterSpacing: 0.5,
+                                Expanded(
+                                  child: Row(
+                                    children: [
+                                      const Icon(Icons.shield_outlined, color: DeltaColors.skyAqua, size: 18),
+                                      const SizedBox(width: 8),
+                                      Flexible(
+                                        child: Text(
+                                          'OPERATOR AUTH',
+                                          overflow: TextOverflow.ellipsis,
+                                          style: GoogleFonts.outfit(
+                                            fontSize: 16,
+                                            fontWeight: FontWeight.w800,
+                                            color: Colors.white,
+                                            letterSpacing: 0.5,
+                                          ),
+                                        ),
                                       ),
-                                    ),
-                                  ],
+                                    ],
+                                  ),
                                 ),
+                                const SizedBox(width: 8),
                                 InkWell(
                                   borderRadius: BorderRadius.circular(8),
                                   onTap: _showHostConfigDialog,
@@ -1089,30 +1093,15 @@ class _LoginScreenState extends State<LoginScreen> with SingleTickerProviderStat
                             ),
                             const SizedBox(height: 18),
 
-                            // Linear-Style Electric Action Button
+                            // Kinetic Volt Primary Submit Button
                             GestureDetector(
                               onTap: _isLoading ? null : _handleLogin,
                               child: Container(
                                 width: double.infinity,
                                 height: 48,
                                 decoration: BoxDecoration(
-                                  gradient: const LinearGradient(
-                                    colors: [Color(0xFF0284C7), Color(0xFF0369A1)],
-                                    begin: Alignment.topCenter,
-                                    end: Alignment.bottomCenter,
-                                  ),
-                                  borderRadius: BorderRadius.circular(12),
-                                  border: Border.all(
-                                    color: const Color(0xFF38BDF8).withValues(alpha: 0.5),
-                                    width: 1.0,
-                                  ),
-                                  boxShadow: [
-                                    BoxShadow(
-                                      color: const Color(0xFF0284C7).withValues(alpha: 0.35),
-                                      blurRadius: 16,
-                                      offset: const Offset(0, 4),
-                                    ),
-                                  ],
+                                  color: DeltaColors.voltLime,
+                                  borderRadius: BorderRadius.circular(6),
                                 ),
                                 child: Row(
                                   mainAxisAlignment: MainAxisAlignment.center,
@@ -1123,20 +1112,20 @@ class _LoginScreenState extends State<LoginScreen> with SingleTickerProviderStat
                                         height: 16,
                                         child: CircularProgressIndicator(
                                           strokeWidth: 2.0,
-                                          valueColor: AlwaysStoppedAnimation<Color>(Colors.white),
+                                          valueColor: AlwaysStoppedAnimation<Color>(DeltaColors.voltDarkText),
                                         ),
                                       ),
                                       const SizedBox(width: 10),
                                     ] else ...[
-                                      const Icon(Icons.rocket_launch, color: Colors.white, size: 16),
+                                      const Icon(Icons.rocket_launch_outlined, color: DeltaColors.voltDarkText, size: 16),
                                       const SizedBox(width: 8),
                                     ],
                                     Text(
                                       'INITIALIZE COCKPIT',
-                                      style: GoogleFonts.spaceGrotesk(
+                                      style: DeltaTypography.kvMono(
                                         fontSize: 13,
-                                        fontWeight: FontWeight.w800,
-                                        color: Colors.white,
+                                        fontWeight: FontWeight.w700,
+                                        color: DeltaColors.voltDarkText,
                                         letterSpacing: 0.6,
                                       ),
                                     ),

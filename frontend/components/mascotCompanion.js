@@ -19,9 +19,21 @@
   let laserPointerEl = null;
   let zzzBubbleEl = null;
 
-  // Position & Physics state
-  let posX = window.innerWidth - 170;
-  let posY = window.innerHeight - 230;
+  // Position & Physics state (docked cleanly in bottom-right margin so UI controls stay unobstructed)
+  function getMascotSize() {
+    return window.innerWidth <= 768 ? 56 : 74;
+  }
+  function getDockedCoords() {
+    const size = getMascotSize();
+    const bottomOffset = window.innerWidth <= 768 ? 64 : 16;
+    return {
+      x: Math.max(12, window.innerWidth - size - 16),
+      y: Math.max(12, window.innerHeight - size - bottomOffset)
+    };
+  }
+  const initialDock = getDockedCoords();
+  let posX = initialDock.x;
+  let posY = initialDock.y;
   let targetX = posX;
   let targetY = posY;
   let isDragging = false;
@@ -144,7 +156,7 @@
     }
 
     return `
-      <svg class="aero-core-svg" width="126" height="126" viewBox="0 0 126 126" fill="none" xmlns="http://www.w3.org/2000/svg">
+      <svg class="aero-core-svg" width="100%" height="100%" viewBox="0 0 126 126" fill="none" xmlns="http://www.w3.org/2000/svg">
         <!-- Antigravity Thruster Flames (Animated Plasma) -->
         <g class="aero-thrusters">
           <ellipse cx="63" cy="112" rx="20" ry="7" fill="rgba(0, 240, 255, 0.45)" class="aero-plasma-outer" />
@@ -203,14 +215,25 @@
         position: fixed;
         top: 0;
         left: 0;
-        width: 126px;
-        height: 126px;
-        z-index: 2147483640; /* High priority visibility */
+        width: 74px;
+        height: 74px;
+        z-index: 950;
         cursor: grab;
         user-select: none;
         will-change: transform;
-        filter: drop-shadow(0 12px 25px rgba(0,0,0,0.3)) drop-shadow(4px 4px 0px #000000);
+        filter: drop-shadow(0 8px 16px rgba(0,0,0,0.22)) drop-shadow(3px 3px 0px #000000);
         pointer-events: auto;
+        opacity: 0.94;
+        transition: opacity 0.2s ease;
+      }
+      #delta-aero-mascot-root:hover {
+        opacity: 1;
+      }
+      @media (max-width: 768px) {
+        #delta-aero-mascot-root {
+          width: 56px;
+          height: 56px;
+        }
       }
       #delta-aero-mascot-root:active {
         cursor: grabbing;
@@ -255,19 +278,19 @@
       /* High-Contrast Comic Neubrutalist Speech Bubble */
       #delta-aero-bubble {
         position: fixed;
-        max-width: 310px;
-        min-width: 200px;
+        max-width: min(290px, calc(100vw - 24px));
+        min-width: 185px;
         background: #ffffff;
         color: #000000;
         border: 3px solid #000000;
         border-radius: 14px;
-        padding: 12px 16px;
+        padding: 10px 14px;
         font-family: 'Space Grotesk', -apple-system, sans-serif;
-        font-size: 13px;
+        font-size: 12.5px;
         font-weight: 700;
-        line-height: 1.45;
+        line-height: 1.4;
         box-shadow: 4px 4px 0px #000000;
-        z-index: 2147483645;
+        z-index: 960;
         pointer-events: auto;
         opacity: 0;
         transform: translateY(12px) scale(0.92);
@@ -479,12 +502,14 @@
       }
     });
 
-    // Viewport Resizing & Boundary Clamping
+    // Viewport Resizing & Docked Boundary Clamping
     window.addEventListener('resize', () => {
-      posX = Math.min(window.innerWidth - 140, Math.max(20, posX));
-      posY = Math.min(window.innerHeight - 150, Math.max(20, posY));
-      targetX = Math.min(window.innerWidth - 140, Math.max(20, targetX));
-      targetY = Math.min(window.innerHeight - 150, Math.max(20, targetY));
+      const dock = getDockedCoords();
+      const size = getMascotSize();
+      posX = isDragging ? Math.min(window.innerWidth - size - 10, Math.max(12, posX)) : dock.x;
+      posY = isDragging ? Math.min(window.innerHeight - size - 10, Math.max(12, posY)) : dock.y;
+      targetX = dock.x;
+      targetY = dock.y;
       updatePosition(posX, posY);
     });
 
@@ -520,26 +545,29 @@
 
   function updatePosition(x, y) {
     if (!mascotEl) return;
-    mascotEl.style.transform = `translate3d(${Math.round(x)}px, ${Math.round(y)}px, 0)`;
+    const size = getMascotSize();
+    const clampedX = Math.max(12, Math.min(window.innerWidth - size - 12, x));
+    const clampedY = Math.max(12, Math.min(window.innerHeight - size - 12, y));
+    mascotEl.style.transform = `translate3d(${Math.round(clampedX)}px, ${Math.round(clampedY)}px, 0)`;
 
-    // Position speech bubble above mascot (or flip below if near top of screen)
+    // Position speech bubble strictly within viewport bounds
     if (speechBubbleEl) {
-      const bW = speechBubbleEl.offsetWidth || 230;
-      const bH = speechBubbleEl.offsetHeight || 65;
-      speechBubbleEl.style.left = `${Math.max(15, Math.min(window.innerWidth - bW - 15, x - bW + 90))}px`;
-      if (y < bH + 25) {
-        speechBubbleEl.style.top = `${y + 130}px`;
+      const bW = Math.min(speechBubbleEl.offsetWidth || 250, window.innerWidth - 24);
+      const bH = speechBubbleEl.offsetHeight || 68;
+      speechBubbleEl.style.left = `${Math.max(12, Math.min(window.innerWidth - bW - 12, clampedX - bW + size - 8))}px`;
+      if (clampedY < bH + 24) {
+        speechBubbleEl.style.top = `${Math.min(window.innerHeight - bH - 12, clampedY + size + 12)}px`;
         speechBubbleEl.classList.add('bubble-below');
       } else {
-        speechBubbleEl.style.top = `${Math.max(15, y - bH - 18)}px`;
+        speechBubbleEl.style.top = `${Math.max(12, clampedY - bH - 14)}px`;
         speechBubbleEl.classList.remove('bubble-below');
       }
     }
 
-    // Position zzz bubble
+    // Position zzz bubble cleanly above mascot
     if (zzzBubbleEl) {
-      zzzBubbleEl.style.left = `${x + 65}px`;
-      zzzBubbleEl.style.top = `${y - 30}px`;
+      zzzBubbleEl.style.left = `${Math.min(window.innerWidth - 52, Math.max(12, clampedX + size - 24))}px`;
+      zzzBubbleEl.style.top = `${Math.max(10, clampedY - 22)}px`;
     }
   }
 
@@ -626,10 +654,11 @@
       const r = targetEl.getBoundingClientRect();
       const targetCenterX = r.left + r.width / 2;
       
-      // Position Aero near target element within viewport bounds
-      targetX = Math.min(window.innerWidth - 140, Math.max(20, targetCenterX - 63));
-      targetY = Math.min(window.innerHeight - 150, Math.max(30, r.top - 80));
-      if (targetY < 30) targetY = Math.min(window.innerHeight - 150, r.bottom + 15);
+      // Position Aero neatly near target element without blocking inputs/buttons
+      const size = getMascotSize();
+      targetX = Math.min(window.innerWidth - size - 16, Math.max(12, targetCenterX - size / 2));
+      targetY = Math.min(window.innerHeight - size - 16, Math.max(16, r.top - size - 10));
+      if (targetY < 20) targetY = Math.min(window.innerHeight - size - 16, r.bottom + 12);
 
       if (laserPointerEl) {
         laserPointerEl.style.left = `${Math.min(window.innerWidth - 50, Math.max(10, r.left + r.width / 2 - 18))}px`;
@@ -644,9 +673,10 @@
       setTimeout(() => {
         if (laserPointerEl) laserPointerEl.style.display = 'none';
         isBusyWithTrick = false;
-        // Return to home float station after duration
-        targetX = window.innerWidth - 170;
-        targetY = window.innerHeight - 230;
+        // Return cleanly to docked bottom-right corner margin
+        const dock = getDockedCoords();
+        targetX = dock.x;
+        targetY = dock.y;
       }, duration + 500);
     }, 200);
   }
@@ -712,17 +742,13 @@
 
       if (isSleeping) return;
 
-      // 40% chance: fly to an interesting component on page
-      // 30% chance: do an aerial barrel roll trick
-      // 30% chance: say a fun operational tip
+      // Stay cleanly docked at corner so idle animations never cover interactive cards/buttons
+      const dock = getDockedCoords();
+      targetX = dock.x;
+      targetY = dock.y;
+
       const roll = Math.random();
-      if (roll < 0.4) {
-        const dest = AUTONOMOUS_DESTINATIONS[Math.floor(Math.random() * AUTONOMOUS_DESTINATIONS.length)];
-        const el = document.querySelector(dest.selector);
-        if (el) {
-          flyAndPointAt(el, dest.text, dest.emotion, 4800);
-        }
-      } else if (roll < 0.7) {
+      if (roll < 0.45) {
         doPlayfulTrick();
       } else {
         sayRandomWittyTip();

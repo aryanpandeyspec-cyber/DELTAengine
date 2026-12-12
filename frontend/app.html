@@ -3,6 +3,12 @@
 
 <head>
   <meta charset="UTF-8">
+  <meta http-equiv="refresh" content="0;url=volunteer.html">
+  <script>
+    if (typeof window !== 'undefined' && window.location) {
+      window.location.replace('volunteer.html' + (window.location.search || ''));
+    }
+  </script>
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
   <title>DELTA ENGINE - Mobile Operations App</title>
 
@@ -15,6 +21,7 @@
   <link rel="manifest" href="manifest.json">
   <link rel="icon" type="image/jpeg" href="logo.jpeg">
   <link rel="apple-touch-icon" href="logo.jpeg">
+  <script src="components/unifiedFloorplanRenderer.js"></script>
 
   <!-- Google Fonts -->
   <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -2194,90 +2201,17 @@
                 </div>
               </section>
 
-              <!-- Point 5: Mini Interactive Venue Blueprint Floorplan -->
+              <!-- Point 5: Mini Interactive Venue Blueprint Floorplan (Identical Canonical Topology) -->
               <section class="venue-blueprint-section" id="venue-blueprint-section">
                 <div class="section-eyebrow">
-                  <span>🗺️ Interactive Venue Blueprint</span>
-                  <span style="color:#094074; font-weight:700;">● 5 Chambers Active</span>
+                  <span>🗺️ Identical Venue Blueprint &amp; Corridors</span>
+                  <span style="color:#094074; font-weight:700;">● Multi-Venue Synced</span>
                 </div>
 
-                <div class="blueprint-map-container">
-                  <svg viewBox="0 0 340 180" class="blueprint-svg" id="blueprint-svg">
-                    <defs>
-                      <pattern id="blueprint-grid" width="16" height="16" patternUnits="userSpaceOnUse">
-                        <path d="M 16 0 L 0 0 0 16" fill="none" stroke="rgba(9, 64, 116, 0.08)" stroke-width="0.8"/>
-                      </pattern>
-                    </defs>
-                    <rect width="340" height="180" fill="url(#blueprint-grid)" rx="8" />
-
-                    <!-- Central Corridor -->
-                    <rect x="20" y="75" width="300" height="30" fill="#f8fafc" stroke="#3C6997" stroke-width="1.2" stroke-dasharray="3,3" rx="4"/>
-                    <text x="170" y="93" font-family="'Space Grotesk', monospace" font-size="7" font-weight="700" fill="#3C6997" text-anchor="middle">CENTRAL CORRIDOR CONCOURSE</text>
-
-                    <!-- Gate A Entrance -->
-                    <g class="map-gate" id="map-gate-a">
-                      <rect x="5" y="77" width="15" height="26" fill="#e0f8ff" stroke="#094074" stroke-width="1.2" rx="2"/>
-                      <text x="12" y="93" font-family="'Space Grotesk', monospace" font-size="6" font-weight="800" fill="#094074" text-anchor="middle">GATE</text>
-                    </g>
-
-                    <!-- Room 1 (Turing Hall - 250) -->
-                    <g class="map-room" data-room="1" id="map-room-1">
-                      <rect x="20" y="10" width="85" height="55" fill="#fffdf0" stroke="#094074" stroke-width="1.5" rx="6"/>
-                      <circle cx="30" cy="22" r="3.5" fill="#FFDD4A"/>
-                      <text x="38" y="25" font-family="'Space Grotesk', monospace" font-size="8.5" font-weight="800" fill="#094074">ROOM 1</text>
-                      <text x="28" y="38" font-family="'Outfit', sans-serif" font-size="6.5" font-weight="600" fill="#3C6997">Turing (250)</text>
-                      <rect x="28" y="46" width="69" height="4" fill="#f1f5f9" stroke="#cbd5e1" stroke-width="0.5" rx="2"/>
-                      <rect x="28" y="46" width="56" height="4" fill="#FFDD4A" rx="2"/>
-                      <text x="28" y="58" font-family="'Space Grotesk', monospace" font-size="6" font-weight="700" fill="#7a5800">82% • Active</text>
-                    </g>
-
-                    <!-- Room 2 (Lovelace Suite - 120) -->
-                    <g class="map-room" data-room="2" id="map-room-2">
-                      <rect x="115" y="10" width="85" height="55" fill="#f0fbff" stroke="#094074" stroke-width="1.5" rx="6"/>
-                      <circle cx="125" cy="22" r="3.5" fill="#5ADBFF"/>
-                      <text x="133" y="25" font-family="'Space Grotesk', monospace" font-size="8.5" font-weight="800" fill="#094074">ROOM 2</text>
-                      <text x="123" y="38" font-family="'Outfit', sans-serif" font-size="6.5" font-weight="600" fill="#3C6997">Lovelace (120)</text>
-                      <rect x="123" y="46" width="69" height="4" fill="#f1f5f9" stroke="#cbd5e1" stroke-width="0.5" rx="2"/>
-                      <rect x="123" y="46" width="31" height="4" fill="#5ADBFF" rx="2"/>
-                      <text x="123" y="58" font-family="'Space Grotesk', monospace" font-size="6" font-weight="700" fill="#094074">45% • Nominal</text>
-                    </g>
-
-                    <!-- Room 3 (Hopper - 60) -->
-                    <g class="map-room" data-room="3" id="map-room-3">
-                      <rect x="210" y="10" width="110" height="55" fill="#f0fbff" stroke="#094074" stroke-width="1.5" rx="6"/>
-                      <circle cx="220" cy="22" r="3.5" fill="#5ADBFF"/>
-                      <text x="228" y="25" font-family="'Space Grotesk', monospace" font-size="8.5" font-weight="800" fill="#094074">ROOM 3</text>
-                      <text x="218" y="38" font-family="'Outfit', sans-serif" font-size="6.5" font-weight="600" fill="#3C6997">Hopper (60)</text>
-                      <rect x="218" y="46" width="94" height="4" fill="#f1f5f9" stroke="#cbd5e1" stroke-width="0.5" rx="2"/>
-                      <rect x="218" y="46" width="56" height="4" fill="#5ADBFF" rx="2"/>
-                      <text x="218" y="58" font-family="'Space Grotesk', monospace" font-size="6" font-weight="700" fill="#094074">60% • Nominal</text>
-                    </g>
-
-                    <!-- Room 4 (Keynote Arena - 500) -->
-                    <g class="map-room" data-room="4" id="map-room-4">
-                      <rect x="20" y="115" width="140" height="55" fill="#fff5eb" stroke="#FE9000" stroke-width="1.5" rx="6"/>
-                      <circle cx="30" cy="127" r="3.5" fill="#FE9000"/>
-                      <text x="38" y="130" font-family="'Space Grotesk', monospace" font-size="8.5" font-weight="800" fill="#094074">ROOM 4 (ARENA)</text>
-                      <text x="28" y="143" font-family="'Outfit', sans-serif" font-size="6.5" font-weight="600" fill="#3C6997">Keynote Arena (500)</text>
-                      <rect x="28" y="151" width="124" height="4" fill="#f1f5f9" stroke="#cbd5e1" stroke-width="0.5" rx="2"/>
-                      <rect x="28" y="151" width="112" height="4" fill="#FE9000" rx="2"/>
-                      <text x="28" y="163" font-family="'Space Grotesk', monospace" font-size="6" font-weight="800" fill="#b35900">91% • HIGH SURGE</text>
-                    </g>
-
-                    <!-- Room 5 (Innovation Lab - 1200) -->
-                    <g class="map-room" data-room="5" id="map-room-5">
-                      <rect x="170" y="115" width="150" height="55" fill="#f0fbff" stroke="#094074" stroke-width="1.5" rx="6"/>
-                      <circle cx="180" cy="127" r="3.5" fill="#5ADBFF"/>
-                      <text x="188" y="130" font-family="'Space Grotesk', monospace" font-size="8.5" font-weight="800" fill="#094074">ROOM 5 (LAB)</text>
-                      <text x="178" y="143" font-family="'Outfit', sans-serif" font-size="6.5" font-weight="600" fill="#3C6997">Innovation Lab (1,200)</text>
-                      <rect x="178" y="151" width="134" height="4" fill="#f1f5f9" stroke="#cbd5e1" stroke-width="0.5" rx="2"/>
-                      <rect x="178" y="151" width="46" height="4" fill="#5ADBFF" rx="2"/>
-                      <text x="178" y="163" font-family="'Space Grotesk', monospace" font-size="6" font-weight="700" fill="#094074">35% • Nominal</text>
-                    </g>
-                  </svg>
+                <div class="blueprint-map-container" id="app-unified-floorplan-mount" style="padding:0; border:none; background:transparent;">
                 </div>
                 <div style="font-size:0.65rem; color:#64748b; font-weight:600; text-align:center;">
-                  💡 Tap any chamber to open direct coordinator channel
+                  💡 Tap any chamber on the identical venue floorplan to open direct coordinator channel
                 </div>
               </section>
 
@@ -3503,30 +3437,23 @@
       }, 1000);
 
       // ========================================================================
-      // POINT 5: MINI INTERACTIVE VENUE BLUEPRINT FLOORPLAN LOGIC
+      // POINT 5: IDENTICAL UNIFIED VENUE BLUEPRINT FLOORPLAN LOGIC
       // ========================================================================
-      document.querySelectorAll('.map-room').forEach(roomGroup => {
-        roomGroup.addEventListener('click', () => {
-          playSound('click');
-          const roomNum = roomGroup.dataset.room;
-          let targetName = `Room ${roomNum} Lead`;
-          let targetPhone = '888777666';
-          let avatar = '🧑‍💻';
-
-          if (roomNum === '2') {
-            targetName = 'Shahid';
-            targetPhone = '999777666';
-            avatar = '🎧';
-          } else if (roomNum === '4') {
-            targetName = 'Swarm Agent Coordinator';
-            targetPhone = 'Swarm-Agent';
-            avatar = '🤖';
+      if (window.DeltaUnifiedFloorplan) {
+        window.DeltaUnifiedFloorplan.mount('#app-unified-floorplan-mount', {
+          theme: 'kiosk',
+          compact: true,
+          onSelectRoom: (r) => {
+            playSound('click');
+            const targetName = r.id === 'hall-2' ? 'Shahid' : (r.id === 'hall-4' ? 'Swarm Agent Coordinator' : `${r.name} Lead`);
+            const targetPhone = r.id === 'hall-2' ? '999777666' : (r.id === 'hall-4' ? 'Swarm-Agent' : '888777666');
+            const avatar = r.id === 'hall-2' ? '🎧' : (r.id === 'hall-4' ? '🤖' : '🧑‍💻');
+            showToast(`📍 Selected ${r.name} (${r.occupancy}/${r.capacity} Pax) on floorplan!`);
+            openChatWithContact(targetName, targetPhone, avatar);
           }
-
-          showToast(`📍 Selected Room ${roomNum} on blueprint!`);
-          openChatWithContact(targetName, targetPhone, avatar);
         });
-      });
+        window.DeltaUnifiedFloorplan.syncFromServer();
+      }
 
       // ========================================================================
       // OPTION 1: LOCAL HOTSPOT & TWO-AREA STORE-AND-FORWARD MESH ENGINE

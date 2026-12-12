@@ -82,7 +82,7 @@
       const data = await res.json();
       if (isLoggingOutProcess) return;
       const verifiedRoleUpper = String(data?.user?.role || '').toUpperCase();
-      if (res.ok && data && data.success && data.user && verifiedRoleUpper !== 'UNASSIGNED') {
+      if (res.ok && data && data.success && data.user && verifiedRoleUpper !== 'DENIED') {
         if (isLoggingOutProcess) return;
         currentUserRole = verifiedRoleUpper.toLowerCase();
         currentUserName = data.user.name || currentUserName;
@@ -100,7 +100,6 @@
         updateAuthUI();
 
         if (isAdminPage && currentUserRole !== 'admin') {
-          alert('Access Denied: Super Admin clearance is required.');
           window.location.replace('index.html?error=unauthorized');
         }
       } else {
@@ -433,7 +432,7 @@
     // Note: HttpOnly session cookie cannot and should not be manipulated by client-side JavaScript.
     // The server-side /api/auth/logout endpoint issues Set-Cookie: Max-Age=0.
 
-    currentUserRole = 'unassigned';
+    currentUserRole = 'guest';
     currentUserName = 'Guest';
 
     if (typeof createToast === 'function') {
@@ -482,7 +481,7 @@
         if (!res.ok) throw new Error('Revoked');
         return res.json();
       }).then(data => {
-        if (!data || !data.success || !data.user || String(data.user.role || '').toUpperCase() === 'UNASSIGNED') {
+        if (!data || !data.success || !data.user || String(data.user.role || '').toUpperCase() === 'DENIED') {
           throw new Error('Invalid');
         }
         if (document.body) document.body.style.visibility = prevVis || 'visible';
@@ -584,6 +583,9 @@
       if (currentUserRole === 'admin') {
         badge.className = 'user-role-badge admin';
         badge.textContent = '👑 Super Admin';
+      } else if (currentUserRole === 'volunteer' || currentUserRole === 'unassigned') {
+        badge.className = 'user-role-badge coordinator';
+        badge.textContent = currentUserRole === 'unassigned' ? '🪪 Field Access' : '🛡️ Field Marshal';
       } else {
         badge.className = 'user-role-badge coordinator';
         badge.textContent = '👤 Coordinator';
@@ -715,16 +717,6 @@
     }
   }
 
-  // Contacts & WhatsApp Notification State (Indian Personnel & +91 Format)
-  const defaultContacts = [
-    { id: 'cnt_01', name: 'Aryan Pandey', role: 'Lead Event Coordinator & Systems Commander', phone: '+91 91542 76178', email: 'aryan.pandey777hyd@gmail.com', hall: 'ALL VENUES (Central Command)', assignedHallId: 'ALL' },
-    { id: 'cnt_02', name: 'Suryansh', role: 'Crowd Safety & Entrance Door Specialist', phone: '+91 83030 09159', email: 'Suryansh@delta-engine.in', hall: 'Turing Hall & Entrance A', assignedHallId: 'hall-1' },
-    { id: 'cnt_03', name: 'Shahid', role: 'Stage & Hall Operations Coordinator', phone: '+91 63035 70916', email: 'shahid@delta-engine.in', hall: 'Lovelace Suite & Stage Front', assignedHallId: 'hall-2' },
-    { id: 'cnt_04', name: 'Dr. Aditi Sharma', role: 'Guest Keynote Speaker (AI Research Lead)', phone: '+91 91234 56789', email: 'aditi.sharma@ai-research.in', hall: 'Turing Hall', assignedHallId: 'hall-1' },
-    { id: 'cnt_05', name: 'Vikramaditya Verma', role: 'Guest Keynote Speaker (Graphics Lead)', phone: '+91 99887 76655', email: 'vikram.verma@graphics.in', hall: 'Lovelace Suite', assignedHallId: 'hall-2' },
-    { id: 'cnt_06', name: 'Priya Nair', role: 'Guest Speaker (DevOps Architect)', phone: '+91 98112 23344', email: 'priya.nair@devops.in', hall: 'Hopper Room', assignedHallId: 'hall-3' }
-  ];
-
   let currentHallFilter = 'ALL_PERSONNEL';
   let cachedVolunteers = [];
 
@@ -749,7 +741,7 @@
         cachedVolunteers = data.volunteers;
       }
     } catch (e) {
-      console.warn('[Volunteers] Using default contacts fallback:', e);
+      console.warn('[Volunteers] Offline or server unreachable:', e);
     }
     renderAdminContactsTable(currentHallFilter);
     renderFeaturedVolunteers();
@@ -786,34 +778,23 @@
   }
 
   function getCombinedPersonnelList() {
-    // Merge db.volunteers with defaultContacts ensuring no duplicate phones
     const combined = [];
     const seen = new Set();
 
     (cachedVolunteers || []).forEach(v => {
-      const cleanPhone = (v.phone || '').replace(/[^0-9]/g, '');
-      seen.add(cleanPhone);
+      const key = (v.phone || '').replace(/[^0-9]/g, '') || String(v.id || v.name || '').toLowerCase();
+      if (seen.has(key)) return;
+      seen.add(key);
       combined.push({
         id: v.id,
         name: v.name,
         role: v.role,
-        phone: v.phone,
-        email: v.email || `${v.name.toLowerCase().replace(/[^a-z]/g, '')}@delta-engine.in`,
-        hall: v.location || v.assignedHallId || 'Turing Hall',
-        assignedHallId: v.assignedHallId || 'hall-1',
+        phone: v.phone || '',
+        email: v.email || '',
+        hall: v.location || v.assignedHallId || 'Unassigned',
+        assignedHallId: v.assignedHallId || 'ALL',
         isVolunteer: true
       });
-    });
-
-    defaultContacts.forEach(c => {
-      const cleanPhone = (c.phone || '').replace(/[^0-9]/g, '');
-      if (!seen.has(cleanPhone)) {
-        seen.add(cleanPhone);
-        combined.push({
-          ...c,
-          assignedHallId: c.assignedHallId || normalizeHallString(c.hall)
-        });
-      }
     });
 
     return combined;

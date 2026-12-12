@@ -255,11 +255,19 @@ async function runBrowserE2eSuite() {
     // =====================================================================
     console.log('\n--- 3. Back-Button Navigation & bfcache Trapping ---');
 
-    // Perform clean logout in Tab 1
+    // Wait until admin.html auth helpers are initialized, then perform clean logout in Tab 1
+    for (let w = 0; w < 20; w++) {
+      const ready = await tab1.evaluate('typeof window.logoutUser === "function"');
+      if (ready) break;
+      await delay(150);
+    }
     await tab1.evaluate('window.logoutUser()');
-    await delay(1800);
-
-    const afterLogoutUrl = await tab1.evaluate('window.location.href');
+    let afterLogoutUrl = '';
+    for (let w = 0; w < 30; w++) {
+      afterLogoutUrl = await tab1.evaluate('window.location.href') || '';
+      if (afterLogoutUrl.includes('login.html')) break;
+      await delay(150);
+    }
     logTest('Logout replaces history location with login.html?logged_out=true', afterLogoutUrl?.includes('login.html'), afterLogoutUrl);
 
     const tokenAfterLogout = await tab1.evaluate('localStorage.getItem("delta_auth_token")');

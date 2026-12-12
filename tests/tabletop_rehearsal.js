@@ -10,11 +10,16 @@
  * ==============================================================================
  */
 
+process.env.JWT_SECRET = process.env.JWT_SECRET || 'delta-tabletop-test-secret-2026';
+process.env.ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || 'test-admin-secret-2026!';
+process.env.OPERATOR_PASSWORD = process.env.OPERATOR_PASSWORD || 'test-operator-secret-2026!';
+
 const http = require('http');
 const WebSocket = require('ws');
 const path = require('path');
 const fs = require('fs');
 const assert = require('assert');
+const { spawn } = require('child_process');
 
 const {
   getOperationalMode,
@@ -24,8 +29,9 @@ const {
 const sqliteStore = require('../backend/components/sqliteStore');
 const { generateJwt } = require('../backend/components/security');
 
-const BASE_URL = 'http://127.0.0.1:3000';
-const WS_URL = 'ws://127.0.0.1:3000';
+const TEST_PORT = 3092;
+const BASE_URL = `http://127.0.0.1:${TEST_PORT}`;
+const WS_URL = `ws://127.0.0.1:${TEST_PORT}`;
 const DEVICE_KEY = 'delta-sensor-device-key-2026';
 
 let passed = 0;
@@ -76,6 +82,33 @@ function sendHttp(method, endpoint, headers = {}, body = null) {
 }
 
 async function runTabletopRehearsal() {
+  const serverProc = spawn('node', ['backend/server.js'], {
+    env: {
+      ...process.env,
+      PORT: String(TEST_PORT),
+      HOST: '127.0.0.1',
+      DEMO_MODE: 'true',
+      DEVICE_API_TOKEN: DEVICE_KEY,
+      JWT_SECRET: process.env.JWT_SECRET || 'delta-tabletop-test-secret-2026',
+      ADMIN_PASSWORD: process.env.ADMIN_PASSWORD || 'test-admin-secret-2026!',
+      OPERATOR_PASSWORD: process.env.OPERATOR_PASSWORD || 'test-operator-secret-2026!'
+    },
+    stdio: 'pipe'
+  });
+  let ready = false;
+  for (let i = 0; i < 30; i++) {
+    try {
+      const r = await sendHttp('GET', '/api/health');
+      if (r.status === 200) { ready = true; break; }
+    } catch (_) {}
+    await new Promise(r => setTimeout(r, 200));
+  }
+  if (!ready) {
+    try { serverProc.kill(); } catch (_) {}
+    throw new Error('Isolated tabletop rehearsal server failed to start');
+  }
+
+  try {
   console.log('==================================================================');
   console.log('   DELTA ENGINE — SOFTWARE-ONLY TABLETOP REHEARSAL                ');
   console.log('==================================================================');
@@ -102,6 +135,19 @@ async function runTabletopRehearsal() {
   const demoProv = resolveDataProvenance('field-input', null);
   recordScenario(1, 'Demo Mode Isolation', 'Data provenance marked SYNTHETIC_DEMO', demoProv.provenance === 'SYNTHETIC_DEMO');
   recordScenario(1, 'Demo Mode Isolation', 'isSynthetic strictly true', demoProv.isSynthetic === true);
+
+  // Verify previously unguarded PA script and 3D vision helpers enforce egress policy
+  const { composeDynamicPAScript } = require('../backend/components/geminiAuditor');
+  const { reconstructRoom3DFromImages } = require('../backend/components/spatial3dEngine');
+  const demoPaScript = await composeDynamicPAScript({ reason: 'DEMO_TEST', topicTitle: 'Keynote', venueName: 'Lovelace Suite' });
+  recordScenario(1, 'Demo Mode Isolation', 'composeDynamicPAScript enforces Gemini/PA egress block in DEMO_MODE', demoPaScript.includes('Egress Policy / DEMO_MODE'));
+  const demoSpatial = await reconstructRoom3DFromImages({
+    images: ['data:image/jpeg;base64,/9j/4AAQSkZJRgABAQEASABIAAD/'],
+    hallId: 'hall-1',
+    hallName: 'Turing Hall',
+    engine: 'auto'
+  });
+  recordScenario(1, 'Demo Mode Isolation', 'reconstructRoom3DFromImages avoids cloud vision calls and falls back locally in DEMO_MODE', !!demoSpatial && String(demoSpatial.source || '').includes('Calibrated Vision Mode'));
 
   // Trigger outbound endpoints in Demo Mode and verify mock response
   const waRes = await sendHttp('POST', '/api/notify/whatsapp', {
@@ -319,22 +365,27 @@ async function runTabletopRehearsal() {
   recordScenario(7, 'Operator Visibility', 'Fresh sensor marked isStale: false', gateA?.isStale === false);
   recordScenario(7, 'Operator Visibility', 'Stale sensor marked isStale: true with STALE_UNKNOWN status', gateC?.isStale === true && gateC?.status === 'STALE_UNKNOWN');
 
-  // Check UI banner elements exist in DOM files
+  // Check operator provenance visibility & clean pre-demo UI surfaces (banner intentionally removed per operator request)
   const indexHtml = fs.readFileSync(path.join(__dirname, '../frontend/index.html'), 'utf8');
   const adminHtml = fs.readFileSync(path.join(__dirname, '../frontend/admin.html'), 'utf8');
   const volHtml = fs.readFileSync(path.join(__dirname, '../frontend/volunteer.html'), 'utf8');
   const signageHtml = fs.readFileSync(path.join(__dirname, '../frontend/signage.html'), 'utf8');
+  const websocketsJs = fs.readFileSync(path.join(__dirname, '../frontend/components/websockets.js'), 'utf8');
 
-  recordScenario(7, 'Operator Visibility', 'index.html contains #delta-mode-banner', indexHtml.includes('id="delta-mode-banner"'));
-  recordScenario(7, 'Operator Visibility', 'admin.html contains #delta-mode-banner', adminHtml.includes('id="delta-mode-banner"'));
-  recordScenario(7, 'Operator Visibility', 'volunteer.html contains #delta-mode-banner', volHtml.includes('id="delta-mode-banner"'));
-  recordScenario(7, 'Operator Visibility', 'signage.html contains #delta-mode-banner', signageHtml.includes('id="delta-mode-banner"'));
+  recordScenario(7, 'Operator Visibility', 'websockets.js tracks live operatingMode and dataProvenance updates', websocketsJs.includes('updateGlobalModeBanner('));
+  recordScenario(7, 'Operator Visibility', 'index.html includes live operational status & unified floorplan', indexHtml.includes('id="index-unified-floorplan-mount"'));
+  recordScenario(7, 'Operator Visibility', 'admin.html includes live telemetry diagnostics & floorplan monitor', adminHtml.includes('id="admin-unified-floorplan-mount"'));
+  recordScenario(7, 'Operator Visibility', 'volunteer.html & signage.html include live status & unified floorplan', volHtml.includes('id="vol-status-pill"') && signageHtml.includes('id="signage-unified-floorplan-mount"'));
 
   console.log('\n==================================================================');
   console.log(`TABLETOP REHEARSAL SUMMARY: ${passed}/${total} ASSERTIONS PASSED (${Math.round((passed / total) * 100)}%)`);
   console.log('==================================================================');
 
   return { total, passed, rehearsalLog };
+  } finally {
+    try { serverProc.kill(); } catch (_) {}
+    try { sqliteStore.closeSqliteStore(); } catch (_) {}
+  }
 }
 
 if (require.main === module) {

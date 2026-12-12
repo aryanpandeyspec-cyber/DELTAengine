@@ -1,10 +1,8 @@
 // DELTA ENGINE - Progressive Web App Service Worker
-const CACHE_NAME = 'delta-app-v2.1.0';
+const CACHE_NAME = 'delta-app-v2.3.2';
 const ASSETS_TO_CACHE = [
   '/',
   '/index.html',
-  '/app.html',
-  '/app',
   '/volunteer.html',
   '/volunteer',
   '/signage.html',

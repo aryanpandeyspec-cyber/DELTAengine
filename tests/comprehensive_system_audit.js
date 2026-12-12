@@ -486,13 +486,20 @@ async function runAudit() {
     logFail('CCTV_TELEMETRY', 'POST /api/sensors/camera', err.message);
   }
 
-  // GET /api/sensors/camera/latest
+  // GET /api/sensors/camera/latest (must block unauth with 401 and allow device/operator auth)
   try {
-    const res = await httpRequest({ hostname: 'localhost', port: 3000, path: '/api/sensors/camera/latest', method: 'GET' });
-    if (res.statusCode === 200 && res.json) {
-      logPass('CCTV_TELEMETRY', 'GET /api/sensors/camera/latest', `Latest sensor state retrieved`);
+    const unauthRes = await httpRequest({ hostname: 'localhost', port: 3000, path: '/api/sensors/camera/latest', method: 'GET' });
+    const res = await httpRequest({
+      hostname: 'localhost',
+      port: 3000,
+      path: '/api/sensors/camera/latest',
+      method: 'GET',
+      headers: { 'x-device-token': 'delta-sensor-device-key-2026' }
+    });
+    if (unauthRes.statusCode === 401 && res.statusCode === 200 && res.json) {
+      logPass('CCTV_TELEMETRY', 'GET /api/sensors/camera/latest', 'Unauth blocked (401); authenticated device telemetry retrieved (200)');
     } else {
-      logFail('CCTV_TELEMETRY', 'GET /api/sensors/camera/latest', `Status ${res.statusCode}`);
+      logFail('CCTV_TELEMETRY', 'GET /api/sensors/camera/latest', `Unauth=${unauthRes.statusCode}, Auth=${res.statusCode}`);
     }
   } catch (err) {
     logFail('CCTV_TELEMETRY', 'GET /api/sensors/camera/latest', err.message);

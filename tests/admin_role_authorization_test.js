@@ -6,9 +6,10 @@
  * 3. Client-editable Supabase user_metadata.role CANNOT grant roles (ADMIN, COORDINATOR, VOLUNTEER).
  * 4. Privilege escalation attempts and ignored role claims are audited in the forensic log.
  * 5. Authoritative roles (from SQLite store or exact ENV whitelist) are honored.
- * 6. `requireRole` middleware rejects UNASSIGNED accounts with HTTP 403 ACCESS_DENIED_UNASSIGNED_ROLE.
- * 7. Live HTTP integration test: Unassigned accounts cannot access operational APIs until an ADMIN
- *    grants them an authoritative role via /api/admin/roles/assign.
+ * 6. `requireRole` grants UNASSIGNED accounts Field/VOLUNTEER-level access while blocking
+ *    DENIED accounts and restricting COORDINATOR/ADMIN routes until promoted.
+ * 7. Live HTTP integration test: Unassigned accounts access Volunteer endpoints (200),
+ *    are denied Coordinator/Admin endpoints (403) until promoted via /api/admin/roles/assign.
  */
 
 const assert = require('assert');
@@ -189,9 +190,10 @@ async function runTests() {
   assert.strictEqual(notInEnv.role, 'UNASSIGNED');
   console.log('✅ PASS: Environment admin whitelist checked with exact match.');
 
-  // --- TEST 6: requireRole blocks UNASSIGNED users ---
-  console.log('\n--- Test 6: requireRole Middleware Blocks UNASSIGNED Users ---');
+  // --- TEST 6: requireRole grants UNASSIGNED Field/VOLUNTEER access while blocking Coordinator/Admin & DENIED ---
+  console.log('\n--- Test 6: requireRole Field Clearance & Escalation Guards ---');
   const middleware = requireRole(['COORDINATOR', 'ADMIN']);
+  const volunteerMiddleware = requireRole(['VOLUNTEER', 'COORDINATOR', 'ADMIN']);
   let blockedStatus = null;
   let blockedBody = null;
   const mockRes = {
@@ -206,9 +208,16 @@ async function runTests() {
   const next = () => { nextCalled = true; };
 
   middleware({ user: { role: 'UNASSIGNED', id: 'u1' } }, mockRes, next);
-  assert.strictEqual(blockedStatus, 403, 'UNASSIGNED user must receive HTTP 403');
+  assert.strictEqual(blockedStatus, 403, 'UNASSIGNED user must receive HTTP 403 on Coordinator/Admin routes');
+  assert.strictEqual(nextCalled, false, 'next() must NOT be called for UNASSIGNED on Coordinator/Admin routes');
+
+  let volPassed = false;
+  volunteerMiddleware({ user: { role: 'UNASSIGNED', id: 'u1' } }, mockRes, () => { volPassed = true; });
+  assert.strictEqual(volPassed, true, 'UNASSIGNED user must pass VOLUNTEER-permitted routes');
+
+  middleware({ user: { role: 'DENIED', id: 'u_denied' } }, mockRes, next);
+  assert.strictEqual(blockedStatus, 403, 'DENIED user must receive HTTP 403');
   assert.strictEqual(blockedBody.error, 'ACCESS_DENIED_UNASSIGNED_ROLE');
-  assert.strictEqual(nextCalled, false, 'next() must NOT be called for UNASSIGNED');
 
   middleware({ user: { role: '', id: 'u2' } }, mockRes, next);
   assert.strictEqual(blockedStatus, 403, 'Empty role user must receive HTTP 403');
@@ -218,7 +227,7 @@ async function runTests() {
   let adminPassed = false;
   middleware({ user: { role: 'ADMIN', id: 'adm' } }, mockRes, () => { adminPassed = true; });
   assert.strictEqual(adminPassed, true, 'ADMIN must pass requireRole');
-  console.log('✅ PASS: requireRole blocks UNASSIGNED users with HTTP 403 ACCESS_DENIED_UNASSIGNED_ROLE.');
+  console.log('✅ PASS: requireRole grants Field/Volunteer access to UNASSIGNED while protecting Coordinator/Admin and DENIED.');
 
   // --- TEST 7: Full HTTP Integration Test (Role Assignment Workflow) ---
   console.log('\n--- Test 7: HTTP Integration Test: Unassigned Denied & Admin Assignment ---');
@@ -255,7 +264,18 @@ async function runTests() {
       sessionId: 'sess_unmapped_01'
     });
 
-    // 3. Attempt to access protected operational endpoints with unassigned token -> HTTP 403
+    // 3. Verify UNASSIGNED gets 200 on Volunteer field routes, but HTTP 403 on Coordinator/Admin routes
+    const volFieldRes = await makeRequest({
+      hostname: '127.0.0.1',
+      port: TEST_PORT,
+      path: '/api/tasks',
+      method: 'GET',
+      headers: {
+        'Authorization': `Bearer ${unmappedToken}`
+      }
+    });
+    assert.strictEqual(volFieldRes.status, 200, 'Unassigned user must access Field/Volunteer GET /api/tasks with HTTP 200');
+
     const protectedRes = await makeRequest({
       hostname: '127.0.0.1',
       port: TEST_PORT,
@@ -265,9 +285,8 @@ async function runTests() {
         'Authorization': `Bearer ${unmappedToken}`
       }
     });
-    assert.strictEqual(protectedRes.status, 403, 'Unassigned user must receive HTTP 403 on protected endpoint');
-    assert.strictEqual(protectedRes.body.error, 'ACCESS_DENIED_UNASSIGNED_ROLE');
-    console.log('  Confirmed: Unassigned user rejected with HTTP 403 ACCESS_DENIED_UNASSIGNED_ROLE.');
+    assert.strictEqual(protectedRes.status, 403, 'Unassigned user must still receive HTTP 403 on Coordinator/Admin endpoints');
+    console.log('  Confirmed: Unassigned user has Field access (200) while Coordinator/Admin endpoints reject with 403.');
 
     // 4. Admin assigns COORDINATOR role to new_operator@delta-engine.in
     const assignRes = await makeRequest({

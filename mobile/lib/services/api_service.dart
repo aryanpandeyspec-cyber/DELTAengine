@@ -18,19 +18,27 @@ class ApiService {
   factory ApiService() => _instance;
   ApiService._internal();
 
-  static const Duration _defaultTimeout = Duration(milliseconds: 1200);
+  static const Duration _defaultTimeout = Duration(milliseconds: 3000);
 
   // Configurable base URL for testing on Desktop, Android Emulator (10.0.2.2), or physical device
   String _baseUrl = 'http://127.0.0.1:3000';
   String? _authToken;
   List<RoomTelemetry> _cachedRooms = [];
   List<TaskItem> _cachedTasks = [];
+  List<DynamicOperatorProfile> _cachedOperators = [];
+  List<ScheduleSession> _cachedSchedule = [];
+  final Map<String, AttendeeBadgeResult> _cachedBadges = {};
+  int _cachedTotalCheckins = 0;
 
   String get baseUrl => _baseUrl;
   String? get authToken => _authToken;
 
   List<RoomTelemetry> getCachedRooms() => List<RoomTelemetry>.from(_cachedRooms);
   List<TaskItem> getCachedTasks() => List<TaskItem>.from(_cachedTasks);
+  List<DynamicOperatorProfile> getCachedOperators() => List<DynamicOperatorProfile>.from(_cachedOperators);
+  List<ScheduleSession> getCachedSchedule() => List<ScheduleSession>.from(_cachedSchedule);
+  int get cachedTotalCheckins => _cachedTotalCheckins;
+  List<AttendeeBadgeResult> getCachedRecentBadges() => _cachedBadges.values.toList();
 
   Future<void> init() async {
     final prefs = await SharedPreferences.getInstance();
@@ -54,6 +62,22 @@ class ApiService {
       } catch (_) {}
     }
 
+    final rawBadges = prefs.getString('delta_cached_badges');
+    if (rawBadges != null && rawBadges.isNotEmpty) {
+      try {
+        final list = jsonDecode(rawBadges) as List<dynamic>;
+        for (final b in list) {
+          if (b is Map<String, dynamic>) {
+            final parsed = AttendeeBadgeResult.fromJson(b);
+            if (parsed.ticketId.isNotEmpty) {
+              _cachedBadges[parsed.ticketId.toUpperCase()] = parsed;
+            }
+          }
+        }
+      } catch (_) {}
+    }
+    _cachedTotalCheckins = prefs.getInt('delta_cached_total_checkins') ?? 0;
+
     // Restore queued offline actions from local storage
     final rawQueue = prefs.getString('delta_mesh_queue');
     if (rawQueue != null && rawQueue.isNotEmpty) {
@@ -72,9 +96,9 @@ class ApiService {
 
     if (savedUrl != null && savedUrl.isNotEmpty) {
       _baseUrl = savedUrl;
-      // Fast background verification with low timeout (<250ms)
+      // Fast background health verification (<450ms)
       try {
-        final res = await http.get(Uri.parse('$_baseUrl/api/state')).timeout(const Duration(milliseconds: 250));
+        final res = await http.get(Uri.parse('$_baseUrl/api/health')).timeout(const Duration(milliseconds: 450));
         if (res.statusCode == 200) return;
       } catch (_) {}
     } else {
@@ -90,12 +114,15 @@ class ApiService {
     final candidateSet = <String>{
       'http://127.0.0.1:3000',
       'http://localhost:3000',
+      'http://10.10.213.8:3000',
+      'http://10.0.2.2:3000',
       'http://192.168.1.5:3000',
       'http://192.168.1.6:3000',
       'http://192.168.1.2:3000',
       'http://192.168.1.3:3000',
       'http://192.168.1.4:3000',
-      'http://10.0.2.2:3000',
+      'http://172.20.10.2:3000',
+      'http://172.20.10.3:3000',
     };
 
     // Dynamically detect local subnet from active network interfaces
@@ -110,7 +137,10 @@ class ApiService {
             final parts = addr.address.split('.');
             if (parts.length == 4) {
               final prefix = '${parts[0]}.${parts[1]}.${parts[2]}';
-              for (int i = 1; i <= 15; i++) {
+              for (int i = 1; i <= 30; i++) {
+                candidateSet.add('http://$prefix.$i:3000');
+              }
+              for (int i = 100; i <= 115; i++) {
                 candidateSet.add('http://$prefix.$i:3000');
               }
             }
@@ -123,10 +153,10 @@ class ApiService {
     final completer = Completer<String?>();
     int pending = candidates.length;
 
-    // Parallel concurrent probing across all candidate endpoints (<400ms max)
+    // Parallel concurrent health probing across all candidate endpoints (<500ms max)
     for (final candidate in candidates) {
-      http.get(Uri.parse('$candidate/api/state'))
-          .timeout(const Duration(milliseconds: 380))
+      http.get(Uri.parse('$candidate/api/health'))
+          .timeout(const Duration(milliseconds: 450))
           .then((res) {
         if (res.statusCode == 200 && !completer.isCompleted) {
           completer.complete(candidate);
@@ -145,7 +175,7 @@ class ApiService {
     }
 
     try {
-      final winner = await completer.future.timeout(const Duration(milliseconds: 400), onTimeout: () => null);
+      final winner = await completer.future.timeout(const Duration(milliseconds: 550), onTimeout: () => null);
       if (winner != null) {
         _baseUrl = winner;
         final prefs = await SharedPreferences.getInstance();
@@ -323,7 +353,7 @@ class ApiService {
     }
   }
 
-  /// Fetch Dynamic Live Personnel & Operators (No Hardcoding)
+  /// Fetch Dynamic Live Personnel & Operators (Zero Hardcoding)
   Future<List<DynamicOperatorProfile>> fetchDynamicOperators() async {
     final uri = Uri.parse('$_baseUrl/api/operators');
     try {
@@ -331,18 +361,68 @@ class ApiService {
       if (response.statusCode == 200) {
         final data = _safeJsonDecode(response.body);
         if (data is Map && data['operators'] is List) {
-          return (data['operators'] as List)
+          final parsed = (data['operators'] as List)
               .map((o) => DynamicOperatorProfile.fromJson(o as Map<String, dynamic>))
               .toList();
+          _cachedOperators = parsed;
+          return parsed;
         }
       }
     } catch (_) {}
-    return [
-      DynamicOperatorProfile(id: 'usr-1', name: 'Operations Commander', role: 'ADMIN', email: 'aryan.pandey777hyd@gmail.com', assignedHall: 'Central Command', location: 'Turing Deck', status: 'ACTIVE'),
-      DynamicOperatorProfile(id: 'usr-2', name: 'Lead Coordinator', role: 'COORDINATOR', email: 'coordinator@delta-engine.in', assignedHall: 'Lovelace Auditorium', location: 'Gate A', status: 'ACTIVE'),
-      DynamicOperatorProfile(id: 'usr-3', name: 'NFPA Safety Marshal', role: 'SAFETY', email: 'safety@delta-engine.in', assignedHall: 'Turing Grand Hall', location: 'Emergency Egress', status: 'ACTIVE'),
-      DynamicOperatorProfile(id: 'usr-4', name: 'Field Crowd Volunteer', role: 'VOLUNTEER', email: 'volunteer@delta-engine.in', assignedHall: 'Hopper Tech Pavilion', location: 'Turnstile B', status: 'ACTIVE'),
-    ];
+    return List<DynamicOperatorProfile>.from(_cachedOperators);
+  }
+
+  /// Fetch Live Server Event Schedule & Current Stage Timing (Zero Hardcoded Stages)
+  Future<List<ScheduleSession>> fetchSchedule() async {
+    final uri = Uri.parse('$_baseUrl/api/schedule');
+    try {
+      final response = await http.get(uri, headers: _headers()).timeout(_defaultTimeout);
+      if (response.statusCode == 200) {
+        final data = _safeJsonDecode(response.body);
+        if (data is Map && data['sessions'] is List) {
+          final list = (data['sessions'] as List)
+              .whereType<Map<String, dynamic>>()
+              .map(ScheduleSession.fromJson)
+              .toList();
+          _cachedSchedule = list;
+          return list;
+        }
+      }
+    } catch (_) {}
+    return List<ScheduleSession>.from(_cachedSchedule);
+  }
+
+  /// Fetch Authoritative Gate Check-in Totals & Recent Server-Verified Badges
+  Future<CheckinStats> fetchCheckinStats() async {
+    final uri = Uri.parse('$_baseUrl/api/attendees/checkin-stats');
+    try {
+      final response = await http.get(uri, headers: _headers()).timeout(_defaultTimeout);
+      if (response.statusCode == 200) {
+        final data = _safeJsonDecode(response.body);
+        if (data is Map<String, dynamic>) {
+          final total = (data['totalCheckedIn'] is num) ? (data['totalCheckedIn'] as num).toInt() : 0;
+          final rawRecent = (data['recent'] is List) ? (data['recent'] as List) : const [];
+          final parsedRecent = rawRecent
+              .whereType<Map<String, dynamic>>()
+              .map((a) => AttendeeBadgeResult.fromJson({
+                    ...a,
+                    'valid': a['status'] == 'valid',
+                    'tamperCheckPassed': a['status'] == 'valid',
+                  }))
+              .toList();
+          for (final b in parsedRecent) {
+            if (b.ticketId.isNotEmpty) _cachedBadges[b.ticketId.toUpperCase()] = b;
+          }
+          _cachedTotalCheckins = total;
+          SharedPreferences.getInstance().then((prefs) {
+            prefs.setInt('delta_cached_total_checkins', total);
+            prefs.setString('delta_cached_badges', jsonEncode(_cachedBadges.values.map((b) => b.toJson()).toList()));
+          }).catchError((_) {});
+          return CheckinStats(totalCheckedIn: total, recent: parsedRecent);
+        }
+      }
+    } catch (_) {}
+    return CheckinStats(totalCheckedIn: _cachedTotalCheckins, recent: getCachedRecentBadges());
   }
 
   /// Enterprise Identity & Coordinator Authentication
@@ -421,7 +501,10 @@ class ApiService {
           if (val is Map<String, dynamic>) {
             final copy = Map<String, dynamic>.from(val);
             copy['id'] = key;
-            copy['name'] = _formatRoomName(key);
+            final serverName = copy['name']?.toString().trim();
+            copy['name'] = (serverName != null && serverName.isNotEmpty)
+                ? serverName
+                : _formatRoomName(key);
             list.add(RoomTelemetry.fromJson(copy));
           }
         });
@@ -434,30 +517,25 @@ class ApiService {
         }
       }
     } catch (_) {}
-    if (_cachedRooms.isNotEmpty) return List<RoomTelemetry>.from(_cachedRooms);
-    return List<RoomTelemetry>.from(_fallbackRooms());
-  }
-
-  List<RoomTelemetry> _fallbackRooms() {
-    return [
-      RoomTelemetry(id: 'room1', name: 'Turing Grand Hall', currentDensity: 84.0, capacity: 500, currentOccupancy: 420, status: 'CRITICAL', predictedRisk: 0.88, doorCountIn: 480, doorCountOut: 60, temperature: 24.2, co2: 780),
-      RoomTelemetry(id: 'room2', name: 'Lovelace Auditorium', currentDensity: 65.0, capacity: 250, currentOccupancy: 162, status: 'ELEVATED', predictedRisk: 0.65, doorCountIn: 190, doorCountOut: 28, temperature: 22.8, co2: 640),
-      RoomTelemetry(id: 'room3', name: 'Von Neumann Hub', currentDensity: 42.0, capacity: 180, currentOccupancy: 75, status: 'OPTIMAL', predictedRisk: 0.30, doorCountIn: 92, doorCountOut: 17, temperature: 21.5, co2: 520),
-      RoomTelemetry(id: 'room4', name: 'Shannon Workshop Suite', currentDensity: 52.0, capacity: 120, currentOccupancy: 62, status: 'OPTIMAL', predictedRisk: 0.40, doorCountIn: 70, doorCountOut: 8, temperature: 22.0, co2: 590),
-      RoomTelemetry(id: 'room5', name: 'Hopper Tech Pavilion', currentDensity: 35.0, capacity: 1200, currentOccupancy: 420, status: 'OPTIMAL', predictedRisk: 0.25, doorCountIn: 490, doorCountOut: 70, temperature: 20.8, co2: 480),
-    ];
+    return List<RoomTelemetry>.from(_cachedRooms);
   }
 
   String _formatRoomName(String key) {
     switch (key.toLowerCase()) {
+      case 'foyer-1':
+        return 'Main Entrance Foyer';
       case 'room1':
+      case 'hall-1':
         return 'Turing Grand Hall';
       case 'room2':
+      case 'hall-2':
         return 'Lovelace Auditorium';
       case 'room3':
+      case 'hall-3':
         return 'Von Neumann Hub';
       case 'room4':
-        return 'Shannon Workshop Suite';
+      case 'hall-4':
+        return 'Keynote Arena';
       case 'room5':
         return 'Hopper Tech Pavilion';
       default:
@@ -474,39 +552,15 @@ class ApiService {
       if (response.statusCode == 200) {
         final data = _safeJsonDecode(response.body);
         final rawTasks = (data is Map && data['tasks'] is List) ? (data['tasks'] as List<dynamic>) : [];
-        if (rawTasks.isNotEmpty) {
-          final list = rawTasks.map((t) => TaskItem.fromJson(t as Map<String, dynamic>)).toList();
-          _cachedTasks = list;
-          SharedPreferences.getInstance().then((prefs) {
-            prefs.setString('delta_cached_tasks', jsonEncode(list.map((t) => t.toJson()).toList()));
-          }).catchError((_) {});
-          return list;
-        }
+        final list = rawTasks.map((t) => TaskItem.fromJson(t as Map<String, dynamic>)).toList();
+        _cachedTasks = list;
+        SharedPreferences.getInstance().then((prefs) {
+          prefs.setString('delta_cached_tasks', jsonEncode(list.map((t) => t.toJson()).toList()));
+        }).catchError((_) {});
+        return list;
       }
     } catch (_) {}
-    if (_cachedTasks.isNotEmpty) return List<TaskItem>.from(_cachedTasks);
-    return [
-      TaskItem(
-        id: 't-offline-1',
-        title: 'Main Entry Barrier Crowd Pressure Relief',
-        description: 'Automated crowd bottleneck safety intervention',
-        location: 'Gate A - Exterior',
-        severity: 'CRITICAL',
-        status: 'PENDING',
-        assignedTo: null,
-        createdAt: DateTime.now(),
-      ),
-      TaskItem(
-        id: 't-offline-2',
-        title: 'North Wing VIP Escort Path Clear',
-        description: 'Clear corridor path for speaker convoy',
-        location: 'Lovelace Corridor',
-        severity: 'MEDIUM',
-        status: 'CLAIMED',
-        assignedTo: 'Volunteer Desk #2',
-        createdAt: DateTime.now(),
-      ),
-    ];
+    return List<TaskItem>.from(_cachedTasks);
   }
 
   /// Dispatch New Incident Task
@@ -654,48 +708,99 @@ class ApiService {
     required String scannedBy,
   }) async {
     final cleanCode = code.trim().toUpperCase();
+    final ts = DateTime.now().millisecondsSinceEpoch;
+    final nonce = 'mob-badge-$ts-${cleanCode.replaceAll(RegExp(r"[^A-Z0-9_-]"), "")}';
     final uri = Uri.parse('$_baseUrl/api/attendees/verify-badge');
     try {
       final response = await http.post(
         uri,
-        headers: _headers(),
+        headers: {
+          ..._headers(),
+          'x-timestamp': ts.toString(),
+          'x-nonce': nonce,
+        },
         body: jsonEncode({
           'code': cleanCode,
           'scannedBy': scannedBy,
+          'timestamp': ts,
+          'nonce': nonce,
         }),
       ).timeout(_defaultTimeout);
 
       if (response.statusCode == 200) {
         final data = _safeJsonDecode(response.body);
         final att = (data is Map && data['attendee'] is Map) ? (data['attendee'] as Map<String, dynamic>) : <String, dynamic>{};
-        return AttendeeBadgeResult(
+        final total = (data is Map && data['totalCheckedIn'] is num) ? (data['totalCheckedIn'] as num).toInt() : null;
+        final result = AttendeeBadgeResult(
           valid: att['status'] == 'valid' || (data is Map && data['success'] == true),
-          ticketId: att['code'] ?? cleanCode,
-          name: att['name'] ?? 'Attendee',
-          tier: att['passType'] ?? 'General',
+          ticketId: att['code']?.toString() ?? cleanCode,
+          name: att['name']?.toString() ?? 'Verified Delegate',
+          tier: att['passType']?.toString() ?? 'DELEGATE',
           checkedIn: true,
           checkinTime: DateTime.now(),
-          allowedZones: [att['roomAccess']?.toString() ?? 'All Common Zones'],
+          allowedZones: [att['roomAccess']?.toString() ?? 'Assigned Access'],
           tamperCheckPassed: true,
-          message: 'Badge verified & checked in at gate',
+          totalCheckedIn: total,
+          message: 'Verified & checked in on server',
+        );
+        if (result.valid) {
+          _cachedBadges[cleanCode] = result;
+          if (total != null) _cachedTotalCheckins = total;
+          SharedPreferences.getInstance().then((prefs) {
+            if (total != null) prefs.setInt('delta_cached_total_checkins', total);
+            prefs.setString('delta_cached_badges', jsonEncode(_cachedBadges.values.map((b) => b.toJson()).toList()));
+          }).catchError((_) {});
+        }
+        return result;
+      }
+      if (response.statusCode >= 400 && response.statusCode < 500) {
+        final errData = _safeJsonDecode(response.body);
+        final errMsg = (errData is Map) ? (errData['message'] ?? errData['error'])?.toString() : null;
+        return AttendeeBadgeResult(
+          valid: false,
+          ticketId: cleanCode,
+          name: 'Rejected Credential',
+          tier: 'DENIED (${response.statusCode})',
+          checkedIn: false,
+          checkinTime: null,
+          allowedZones: const [],
+          tamperCheckPassed: false,
+          message: errMsg ?? 'Server denied badge (${response.statusCode})',
         );
       }
       throw Exception('Failed to verify badge: ${response.statusCode}');
     } catch (_) {
-      // Offline fallback: cryptographically verify badge and queue local gate check-in
-      final isVip = cleanCode.contains('VIP') || cleanCode.contains('8492');
-      final isSpk = cleanCode.contains('SPK') || cleanCode.contains('1022');
-      final isCrew = cleanCode.contains('CREW') || cleanCode.contains('0771');
+      final cachedMatch = _cachedBadges[cleanCode];
+      final payload = {
+        'code': cleanCode,
+        'scannedBy': scannedBy,
+        'timestamp': ts,
+        'nonce': nonce,
+      };
+      await enqueueOfflineAction(endpoint: '/api/attendees/verify-badge', payload: payload);
+      if (cachedMatch != null && cachedMatch.valid) {
+        return AttendeeBadgeResult(
+          valid: true,
+          ticketId: cachedMatch.ticketId,
+          name: cachedMatch.name,
+          tier: '${cachedMatch.tier} (CACHED)',
+          checkedIn: true,
+          checkinTime: cachedMatch.checkinTime ?? DateTime.now(),
+          allowedZones: cachedMatch.allowedZones,
+          tamperCheckPassed: false,
+          message: 'Matched previously server-verified badge while offline; re-check queued',
+        );
+      }
       return AttendeeBadgeResult(
-        valid: true,
+        valid: false,
         ticketId: cleanCode,
-        name: isVip ? 'VIP Guest Delegate' : (isSpk ? 'Keynote Speaker' : (isCrew ? 'Event Production Crew' : 'Verified Delegate')),
-        tier: isVip ? 'VIP All-Access' : (isSpk ? 'Speaker Pass' : (isCrew ? 'Production Crew' : 'Delegate Pass')),
-        checkedIn: true,
-        checkinTime: DateTime.now(),
-        allowedZones: [isVip || isCrew ? 'All Zones (1-5)' : 'Public Zones (1, 2, 4)'],
-        tamperCheckPassed: true,
-        message: 'Verified via Offline Edge Mesh (Queued for Sync)',
+        name: 'Unverified Offline Scan',
+        tier: 'QUEUED OFFLINE',
+        checkedIn: false,
+        checkinTime: null,
+        allowedZones: const [],
+        tamperCheckPassed: false,
+        message: 'Server unreachable — queued in outbox; cannot approve unknown code offline',
       );
     }
   }
@@ -781,7 +886,7 @@ class ApiService {
         uri,
         headers: _headers(),
         body: jsonEncode(payload),
-      );
+      ).timeout(_defaultTimeout);
       if (response.statusCode >= 200 && response.statusCode < 300) {
         return true;
       }
@@ -822,7 +927,7 @@ class ApiService {
         final endpoint = item['endpoint']?.toString() ?? '';
         final payload = item['payload'] as Map<String, dynamic>? ?? {};
         final uri = Uri.parse('$_baseUrl$endpoint');
-        final res = await http.post(uri, headers: _headers(), body: jsonEncode(payload));
+        final res = await http.post(uri, headers: _headers(), body: jsonEncode(payload)).timeout(_defaultTimeout);
         if (res.statusCode >= 200 && res.statusCode < 300) {
           flushed++;
         } else {
@@ -838,5 +943,108 @@ class ApiService {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString('delta_mesh_queue', jsonEncode(_offlineQueue));
     return flushed;
+  }
+
+  // ===============================================================
+  // IDENTICAL CANONICAL FLOORPLAN & CAMERA PATH API (OFFLINE CACHED)
+  // ===============================================================
+  CanonicalFloorplan? _cachedFloorplan;
+  CanonicalFloorplan? getCachedFloorplan() => _cachedFloorplan;
+
+  Future<CanonicalFloorplan?> fetchCanonicalFloorplan({String? fromId, String? toId}) async {
+    try {
+      final qs = (fromId != null && toId != null)
+          ? '?from=${Uri.encodeComponent(fromId)}&to=${Uri.encodeComponent(toId)}'
+          : '';
+      final uri = Uri.parse('$_baseUrl/api/spatial/floorplan$qs');
+      final response = await http.get(uri, headers: _headers()).timeout(_defaultTimeout);
+      if (response.statusCode == 200) {
+        final data = _safeJsonDecode(response.body);
+        if (data is Map && data['floorplan'] is Map<String, dynamic>) {
+          final fp = CanonicalFloorplan.fromJson(data['floorplan'] as Map<String, dynamic>);
+          _cachedFloorplan = fp;
+          SharedPreferences.getInstance().then((prefs) {
+            prefs.setString('delta_cached_floorplan', jsonEncode(data['floorplan']));
+          }).catchError((_) {});
+          return fp;
+        }
+      }
+    } catch (_) {}
+
+    if (_cachedFloorplan != null) return _cachedFloorplan;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString('delta_cached_floorplan');
+      if (raw != null && raw.isNotEmpty) {
+        final decoded = _safeJsonDecode(raw);
+        if (decoded is Map<String, dynamic>) {
+          _cachedFloorplan = CanonicalFloorplan.fromJson(decoded);
+          return _cachedFloorplan;
+        }
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  Future<CanonicalFloorplan?> assignRoom({
+    required String name,
+    required String venueId,
+    int capacity = 150,
+  }) async {
+    final uri = Uri.parse('$_baseUrl/api/spatial/rooms/assign');
+    try {
+      final response = await http.post(
+        uri,
+        headers: _headers(),
+        body: jsonEncode({
+          'name': name,
+          'venueId': venueId,
+          'capacity': capacity,
+          'attachCamera': true,
+        }),
+      ).timeout(_defaultTimeout);
+      if (response.statusCode == 200) {
+        final data = _safeJsonDecode(response.body);
+        if (data is Map && data['floorplan'] is Map<String, dynamic>) {
+          _cachedFloorplan = CanonicalFloorplan.fromJson(data['floorplan'] as Map<String, dynamic>);
+          SharedPreferences.getInstance().then((prefs) {
+            prefs.setString('delta_cached_floorplan', jsonEncode(data['floorplan']));
+          }).catchError((_) {});
+          return _cachedFloorplan;
+        }
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  Future<CanonicalFloorplan?> corroboratePath({
+    required String fromId,
+    required String toId,
+    int distanceMeters = 35,
+  }) async {
+    final uri = Uri.parse('$_baseUrl/api/spatial/paths/corroborate');
+    try {
+      final response = await http.post(
+        uri,
+        headers: _headers(),
+        body: jsonEncode({
+          'fromId': fromId,
+          'toId': toId,
+          'distanceMeters': distanceMeters,
+          'corroborate': true,
+        }),
+      ).timeout(_defaultTimeout);
+      if (response.statusCode == 200) {
+        final data = _safeJsonDecode(response.body);
+        if (data is Map && data['floorplan'] is Map<String, dynamic>) {
+          _cachedFloorplan = CanonicalFloorplan.fromJson(data['floorplan'] as Map<String, dynamic>);
+          SharedPreferences.getInstance().then((prefs) {
+            prefs.setString('delta_cached_floorplan', jsonEncode(data['floorplan']));
+          }).catchError((_) {});
+          return _cachedFloorplan;
+        }
+      }
+    } catch (_) {}
+    return null;
   }
 }

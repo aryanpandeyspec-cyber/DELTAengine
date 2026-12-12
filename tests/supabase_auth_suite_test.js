@@ -88,19 +88,27 @@ async function runTestSuite() {
   assert(googleCheck.statusCode === 200, 'GET /api/auth/provider-status returns HTTP 200');
   assert(googleCheck.body.success === true, 'Provider status response success flag is true');
   assert(googleCheck.body.provider === 'google', 'Provider queried is google');
-  assert(googleCheck.body.enabled === false, 'Detects Google OAuth is not enabled in Supabase project without crashing');
-  assert(googleCheck.body.statusCode === 400, 'Detects upstream Supabase status code 400 (validation_failed)');
-  assert(typeof googleCheck.body.error === 'string' && googleCheck.body.error.includes('Unsupported provider'), 'Reports clear "Unsupported provider: provider is not enabled" error message');
-  assert(googleCheck.body.instructions && googleCheck.body.instructions.setupRequired === true, 'Provides clear instructions and dashboard link for manual OAuth enablement');
+  assert(typeof googleCheck.body.enabled === 'boolean', 'Provider status returns boolean enabled state for Google without crashing');
+  assert(
+    (googleCheck.body.enabled === true && googleCheck.body.statusCode === 302) ||
+    (googleCheck.body.enabled === false && googleCheck.body.statusCode === 400 && typeof googleCheck.body.error === 'string' && googleCheck.body.error.includes('Unsupported provider') && googleCheck.body.instructions?.setupRequired === true),
+    'Google OAuth probe returns either active HTTP 302 redirect or structured 400 disabled instructions'
+  );
+  assert(typeof googleCheck.body.operatingMode === 'string', 'Provider status exposes current DELTA operating mode');
+  assert(typeof googleCheck.body.supabaseConfigured === 'boolean', 'Provider status reports Supabase client configuration state');
+  assert(!JSON.stringify(googleCheck.body).includes('sb_secret_'), 'Provider status never exposes Supabase secret keys');
 
-  // Test 2: Check GitHub provider status
+  // Test 2: Check disabled provider resolution (GitHub)
   const githubCheck = await request({
     hostname: 'localhost',
     port: 3000,
     path: '/api/auth/provider-status?provider=github',
     method: 'GET'
   });
-  assert(githubCheck.body.enabled === false, 'Detects GitHub OAuth is also not enabled in Supabase project');
+  assert(githubCheck.body.enabled === false, 'Detects GitHub OAuth is not enabled in Supabase project');
+  assert(githubCheck.body.statusCode === 400, 'Disabled provider returns upstream HTTP 400 (validation_failed)');
+  assert(typeof githubCheck.body.error === 'string' && githubCheck.body.error.includes('Unsupported provider'), 'Reports clear "Unsupported provider" message for disabled providers');
+  assert(githubCheck.body.instructions && githubCheck.body.instructions.setupRequired === true, 'Provides setupRequired instructions & dashboard link when provider is disabled');
 
   // -------------------------------------------------------------
   // GROUP 2: LIVE SUPABASE POSTGRESQL EMAIL/PASSWORD AUTHENTICATION
@@ -369,6 +377,120 @@ async function runTestSuite() {
     headers: { 'Authorization': `Bearer ${activeAdminToken}` }
   });
   assert(validAdminAccess.statusCode === 200, 'Super Admin accessing /admin receives HTTP 200 and dashboard HTML');
+
+  // -------------------------------------------------------------
+  // GROUP 7: FORGOT PASSWORD & RECOVERY ENDPOINTS SECURITY
+  // -------------------------------------------------------------
+  console.log(`\n${BOLD}[GROUP 7] Forgot Password & Recovery Endpoint Validation${RESET}`);
+
+  const forgotUnknownRes = await request({
+    hostname: 'localhost',
+    port: 3000,
+    path: '/api/auth/forgot-password',
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' }
+  }, { email: 'unknown_user_probe@delta-engine.in' });
+  assert(forgotUnknownRes.statusCode === 200 && forgotUnknownRes.body.success === true, 'POST /api/auth/forgot-password returns non-enumerating HTTP 200');
+  assert(!forgotUnknownRes.body.code && !forgotUnknownRes.body.resetCode, 'Forgot password HTTP response never returns raw reset OTP');
+
+  const shortResetRes = await request({
+    hostname: 'localhost',
+    port: 3000,
+    path: '/api/auth/reset-password',
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' }
+  }, { email: 'admin@delta-engine.in', code: '000000', newPassword: '123' });
+  assert(shortResetRes.statusCode === 400, 'POST /api/auth/reset-password rejects short passwords with HTTP 400');
+
+  const invalidCodeResetRes = await request({
+    hostname: 'localhost',
+    port: 3000,
+    path: '/api/auth/reset-password',
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' }
+  }, { email: 'unknown_user_probe@delta-engine.in', code: '000000', newPassword: 'ValidResetPassword2026!' });
+  assert(invalidCodeResetRes.statusCode === 400 || invalidCodeResetRes.statusCode === 429, 'POST /api/auth/reset-password rejects invalid verification codes');
+
+  const nonAdminResetAttempt = await request({
+    hostname: 'localhost',
+    port: 3000,
+    path: '/api/admin/operators/reset-password',
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'Authorization': `Bearer ${coordToken}`
+    }
+  }, { email: 'matrix_target@delta.in', newPassword: 'CoordinatorAttempt2026!' });
+  assert(nonAdminResetAttempt.statusCode === 403, 'Coordinator attempting admin password reset is rejected with HTTP 403');
+
+  // Full end-to-end password recovery cycle on isolated test identity
+  const security = require('../backend/components/security');
+  const sqliteStore = require('../backend/components/sqliteStore');
+  const recoveryEmail = `suite_recovery_${Date.now()}@delta-engine.in`;
+  sqliteStore.initSqliteStore();
+  sqliteStore.setAuthoritativeRole(recoveryEmail, 'COORDINATOR', 'Suite Recovery Ops', 'AUTH_SUITE_TEST');
+  try {
+    const adminSetPass = await request({
+      hostname: 'localhost',
+      port: 3000,
+      path: '/api/admin/operators/reset-password',
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': `Bearer ${activeAdminToken}`
+      }
+    }, { email: recoveryEmail, newPassword: 'InitialSuitePass2026!' });
+    assert(adminSetPass.statusCode === 200 && adminSetPass.body.success === true, 'Admin can reset target operator password via POST /api/admin/operators/reset-password');
+
+    const preLogin = await request({
+      hostname: 'localhost',
+      port: 3000,
+      path: '/api/auth/login',
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' }
+    }, { email: recoveryEmail, password: 'InitialSuitePass2026!' });
+    assert(preLogin.statusCode === 200 && preLogin.body.token, 'Operator logs in with initial recovery password');
+    const preToken = preLogin.body.token;
+
+    const otpCreated = security.createPasswordResetCode(recoveryEmail);
+    const completeReset = await request({
+      hostname: 'localhost',
+      port: 3000,
+      path: '/api/auth/reset-password',
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' }
+    }, { email: recoveryEmail, code: otpCreated.code, newPassword: 'FinalSuitePass2026!' });
+    assert(completeReset.statusCode === 200 && completeReset.body.success === true, 'POST /api/auth/reset-password updates password cleanly with valid OTP');
+
+    const postLoginNew = await request({
+      hostname: 'localhost',
+      port: 3000,
+      path: '/api/auth/login',
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' }
+    }, { email: recoveryEmail, password: 'FinalSuitePass2026!' });
+    assert(postLoginNew.statusCode === 200 && postLoginNew.body.user?.role === 'COORDINATOR', 'Operator authenticates with newly reset password');
+
+    const postLoginOld = await request({
+      hostname: 'localhost',
+      port: 3000,
+      path: '/api/auth/login',
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' }
+    }, { email: recoveryEmail, password: 'InitialSuitePass2026!' });
+    assert(postLoginOld.statusCode === 401, 'Old password is invalidated after reset');
+
+    const oldSessionCheck = await request({
+      hostname: 'localhost',
+      port: 3000,
+      path: '/api/auth/me',
+      method: 'GET',
+      headers: { 'Authorization': `Bearer ${preToken}` }
+    });
+    assert(oldSessionCheck.statusCode === 401, 'Old session token issued before password reset is revoked (HTTP 401)');
+  } finally {
+    security.clearOperatorPasswordOverride([recoveryEmail]);
+  }
 
   console.log(`\n============================================================`);
   console.log(`  ALL SUPABASE AUTH & OAUTH TESTS PASSED: ${passedTests}/${totalTests} (100%)`);

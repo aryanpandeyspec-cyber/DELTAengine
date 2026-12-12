@@ -14,9 +14,13 @@ const http = require('http');
 const WebSocket = require('ws');
 const path = require('path');
 const fs = require('fs');
+const { spawn } = require('child_process');
 
-const BASE_URL = 'http://127.0.0.1:3000';
-const WS_URL = 'ws://127.0.0.1:3000';
+const TEST_PORT = 3096;
+const BASE_URL = `http://127.0.0.1:${TEST_PORT}`;
+const WS_URL = `ws://127.0.0.1:${TEST_PORT}`;
+process.env.ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || 'test-admin-secret-2026!';
+process.env.OPERATOR_PASSWORD = process.env.OPERATOR_PASSWORD || 'test-operator-secret-2026!';
 
 let passed = 0;
 let total = 0;
@@ -68,6 +72,32 @@ async function loginAs(usernameOrEmail, password) {
 }
 
 async function runHardeningVerification() {
+  const serverProc = spawn('node', ['backend/server.js'], {
+    env: {
+      ...process.env,
+      PORT: String(TEST_PORT),
+      HOST: '127.0.0.1',
+      DEMO_MODE: 'true',
+      JWT_SECRET: process.env.JWT_SECRET || 'delta-hardening-test-secret-2026',
+      ADMIN_PASSWORD: process.env.ADMIN_PASSWORD,
+      OPERATOR_PASSWORD: process.env.OPERATOR_PASSWORD
+    },
+    stdio: 'pipe'
+  });
+  let ready = false;
+  for (let i = 0; i < 30; i++) {
+    try {
+      const r = await request('GET', '/api/health');
+      if (r.status === 200) { ready = true; break; }
+    } catch (_) {}
+    await new Promise(r => setTimeout(r, 200));
+  }
+  if (!ready) {
+    try { serverProc.kill(); } catch (_) {}
+    throw new Error('Hardening verification isolated server failed to start');
+  }
+
+  try {
   console.log('\n============================================================');
   console.log('   DELTA ENGINE — COMPREHENSIVE HARDENING VERIFICATION');
   console.log('============================================================\n');
@@ -160,7 +190,7 @@ async function runHardeningVerification() {
     { method: 'POST', path: '/api/sim/mass-disruption', body: {}, allowedRoles: ['ADMIN', 'COORDINATOR'] },
     { method: 'GET', path: '/api/system/storage', allowedRoles: ['ADMIN'] },
     { method: 'GET', path: '/api/system/storage/records', allowedRoles: ['ADMIN'] },
-    { method: 'GET', path: '/api/operators', allowedRoles: ['ADMIN', 'COORDINATOR', 'SAFETY'] }
+    { method: 'GET', path: '/api/operators', allowedRoles: ['ADMIN', 'COORDINATOR', 'SAFETY', 'VOLUNTEER'] }
   ];
 
   for (const ep of sensitiveEndpoints) {
@@ -180,6 +210,13 @@ async function runHardeningVerification() {
       const isAuthorized = adminRes.status !== 401 && adminRes.status !== 403;
       logTest(`Admin accessing ${ep.method} ${ep.path} authorized`, isAuthorized, `Status: ${adminRes.status}`);
     }
+  }
+
+  if (volunteerToken) {
+    const volOpsRes = await request('GET', '/api/operators', { 'Authorization': `Bearer ${volunteerToken}` });
+    const opsList = Array.isArray(volOpsRes.body?.operators) ? volOpsRes.body.operators : [];
+    const noEmailLeak = opsList.every(op => !op.email);
+    logTest('Volunteer accessing GET /api/operators receives 200 with email PII redacted', volOpsRes.status === 200 && noEmailLeak, `Status: ${volOpsRes.status}, Count: ${opsList.length}`);
   }
 
   // =========================================================================
@@ -435,6 +472,9 @@ async function runHardeningVerification() {
   }
   console.log('============================================================\n');
 
+  } finally {
+    try { serverProc.kill(); } catch (_) {}
+  }
   process.exit(passed === total ? 0 : 1);
 }
 

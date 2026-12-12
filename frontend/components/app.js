@@ -64,7 +64,7 @@ let dragStartY = 0;
 
 // Initialize components on DOM Load
 window.addEventListener('DOMContentLoaded', () => {
-  removeLogoBackground();
+  if (typeof removeLogoBackground === 'function') removeLogoBackground();
 
   // Shackleton Global Loader Smooth Fade-Out
   setTimeout(() => {
@@ -75,34 +75,34 @@ window.addEventListener('DOMContentLoaded', () => {
     }
   }, 400);
 
-  initWebSockets();
-  initFormListeners();
-  initDragAndDrop();
-  initResetButton();
-  initLogConsoleControls();
-  initNodeInspectorClose();
-  initTourGuide();
-  initVisualCustomizer();
-  initSwarmAndMascotToggles();
-  initSvgMouseHandlers();
+  if (typeof initWebSockets === 'function') initWebSockets();
+  if (typeof initFormListeners === 'function') initFormListeners();
+  if (typeof initDragAndDrop === 'function') initDragAndDrop();
+  if (typeof initResetButton === 'function') initResetButton();
+  if (typeof initLogConsoleControls === 'function') initLogConsoleControls();
+  if (typeof initNodeInspectorClose === 'function') initNodeInspectorClose();
+  if (typeof initTourGuide === 'function') initTourGuide();
+  if (typeof initVisualCustomizer === 'function') initVisualCustomizer();
+  if (typeof initSwarmAndMascotToggles === 'function') initSwarmAndMascotToggles();
+  if (typeof initSvgMouseHandlers === 'function') initSvgMouseHandlers();
   
   // Phase 2 QoL bindings
-  initStressSlider();
-  initICalModal();
-  initSentimentSimulator();
-  initContentUploadPipeline(); // Trigger content uploader drag and drop
-  initDynamicClockAndDate(); // Live dynamic clock, calendar date & active slot indicator
-  initDatePicker(); // Bind schedule date picker change handler
-  initSoundEffects(); // Synthesized Web Audio feedback
-  initKeyboardShortcuts(); // Neubrutalist keyboard shortcuts & modal
-  initMatrixSearch(); // Real-time matrix talk search & filter
-  initSwarmCopy(); // Swarm negotiation transcript copy to clipboard
-  initScenarioLabDrawer(); // Unified Scenario & Stress Lab drawer controller
-  initAutopilotController(); // Tesla Autopilot autonomous mode controller
-  initFireMarshalCompliance(); // Regulatory NFPA-101 Fire Marshal compliance auditor
-  initScheduleImporter(); // Universal dynamic schedule & venue importer
-  initMorningBriefingQRHub(); // 1-Scan Ephemeral QR Onboarding & DELTA Box Offline Mesh
-  initWhatsAppBroadcastManager(); // 2-Way WhatsApp Coordinator Broadcast & Ground Bot
+  if (typeof initStressSlider === 'function') initStressSlider();
+  if (typeof initICalModal === 'function') initICalModal();
+  if (typeof initSentimentSimulator === 'function') initSentimentSimulator();
+  if (typeof initContentUploadPipeline === 'function') initContentUploadPipeline(); // Trigger content uploader drag and drop
+  if (typeof initDynamicClockAndDate === 'function') initDynamicClockAndDate(); // Live dynamic clock, calendar date & active slot indicator
+  if (typeof initDatePicker === 'function') initDatePicker(); // Bind schedule date picker change handler
+  if (typeof initSoundEffects === 'function') initSoundEffects(); // Synthesized Web Audio feedback
+  if (typeof initKeyboardShortcuts === 'function') initKeyboardShortcuts(); // Neubrutalist keyboard shortcuts & modal
+  if (typeof initMatrixSearch === 'function') initMatrixSearch(); // Real-time matrix talk search & filter
+  if (typeof initSwarmCopy === 'function') initSwarmCopy(); // Swarm negotiation transcript copy to clipboard
+  if (typeof initScenarioLabDrawer === 'function') initScenarioLabDrawer(); // Unified Scenario & Stress Lab drawer controller
+  if (typeof initAutopilotController === 'function') initAutopilotController(); // Tesla Autopilot autonomous mode controller
+  if (typeof initFireMarshalCompliance === 'function') initFireMarshalCompliance(); // Regulatory NFPA-101 Fire Marshal compliance auditor
+  if (typeof initScheduleImporter === 'function') initScheduleImporter(); // Universal dynamic schedule & venue importer
+  if (typeof initMorningBriefingQRHub === 'function') initMorningBriefingQRHub(); // 1-Scan Ephemeral QR Onboarding & DELTA Box Offline Mesh
+  if (typeof initWhatsAppBroadcastManager === 'function') initWhatsAppBroadcastManager(); // 2-Way WhatsApp Coordinator Broadcast & Ground Bot
 
   // Custom Node Graph animation loop (sleeps when settled)
   if (typeof wakePhysicsSimulation === 'function') {
@@ -114,9 +114,25 @@ window.addEventListener('DOMContentLoaded', () => {
 
 // --- TESLA AUTOPILOT AUTONOMOUS MODE CONTROLLER ---
 let autopilotModeActive = localStorage.getItem('delta_autopilot_mode') !== 'false'; // Defaults to TRUE!
+let activeCountdownSkipFn = null;
+let activeCountdownCleanupFn = null;
 
 window.isAutopilotEnabled = function() {
   return autopilotModeActive;
+};
+
+window.triggerCountdownSkipKey = function() {
+  if (typeof activeCountdownSkipFn === 'function') {
+    activeCountdownSkipFn();
+    return true;
+  }
+  return false;
+};
+
+window.hideReallocationCountdown = function() {
+  if (typeof activeCountdownCleanupFn === 'function') {
+    activeCountdownCleanupFn();
+  }
 };
 
 window.setAutopilotMode = function(enabled) {
@@ -161,19 +177,22 @@ function initAutopilotController() {
           'Content-Type': 'application/json'
         },
         body: JSON.stringify({ enabled: nextState })
-      }).then(res => {
+      }).then(async res => {
         if (res.status === 401 || res.status === 403) {
-          window.setAutopilotMode(!nextState);
+          window.setAutopilotMode(autopilotModeActive);
           if (typeof createToast === 'function') createToast('⛔ Access Denied: Administrator role required to change mitigation mode.', 'warning');
+          return;
+        }
+        const data = await res.json().catch(() => ({}));
+        const confirmedState = data.autopilotEnabled !== undefined ? !!data.autopilotEnabled : nextState;
+        window.setAutopilotMode(confirmedState);
+        if (confirmedState) {
+          if (typeof playSuccessSfx === 'function') playSuccessSfx();
+          if (typeof createToast === 'function') createToast('⚡ AUTOMATED MITIGATION ENABLED: Conflicts will resolve automatically.', 'success');
+        } else {
+          if (typeof createToast === 'function') createToast('🕹️ MANUAL REVIEW ENABLED: Confirmation required before reallocating rooms.', 'info');
         }
       }).catch(() => {});
-
-      if (nextState) {
-        if (typeof playSuccessSfx === 'function') playSuccessSfx();
-        if (typeof createToast === 'function') createToast('⚡ AUTOMATED MITIGATION ENABLED: Conflicts will resolve automatically.', 'success');
-      } else {
-        if (typeof createToast === 'function') createToast('🕹️ MANUAL REVIEW ENABLED: Confirmation required before reallocating rooms.', 'info');
-      }
     });
   });
 
@@ -313,6 +332,7 @@ function updateActiveSlotIndicator(now) {
 // --- CORE FORMS HANDLERS ---
 
 function populateForms() {
+  if (!graphState || typeof graphState !== 'object') return;
   const speakerSelect = document.getElementById('select-speaker');
   const topicSelect = document.getElementById('select-topic');
 
@@ -324,19 +344,21 @@ function populateForms() {
   speakerSelect.innerHTML = '';
   topicSelect.innerHTML = '';
 
-  for (const id in graphState.speakers) {
-    const s = graphState.speakers[id];
+  const speakers = graphState.speakers || {};
+  for (const id in speakers) {
+    const s = speakers[id];
     const opt = document.createElement('option');
     opt.value = id;
     opt.textContent = `${s.avatar} ${s.name} (${s.role})`;
     speakerSelect.appendChild(opt);
   }
 
-  for (const id in graphState.topics) {
-    const t = graphState.topics[id];
+  const topics = graphState.topics || {};
+  for (const id in topics) {
+    const t = topics[id];
     const opt = document.createElement('option');
     opt.value = id;
-    opt.textContent = t.title.substring(0, 45) + '...';
+    opt.textContent = (t.title || id).substring(0, 45) + '...';
     topicSelect.appendChild(opt);
   }
 
@@ -360,32 +382,36 @@ function initFormListeners() {
       fetch('/api/simulate/delay', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ speakerId, delayMinutes })
+        body: JSON.stringify({ speakerId, delayMinutes, autoShift: true })
       })
-      .then(res => res.json())
+      .then(async res => {
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+        return data;
+      })
       .then(data => {
-        if (data.swarmChat) {
-          renderSwarmChat(data.swarmChat);
-        }
-        if (!ws || ws.readyState !== WebSocket.OPEN) {
-          if (data.hasConflict) {
-            triggerReallocationCountdown(data.conflictReason, data.destinationTarget, () => {
-              previousSchedule = scheduleState ? JSON.parse(JSON.stringify(scheduleState)) : null;
-              scheduleState = data.schedule;
-              renderScheduleGrid();
-              if (typeof rebuildGraphData === 'function') rebuildGraphData();
-              if (typeof updateCounters === 'function') updateCounters();
-              createToast('✨ Self-Healing complete: Talk node redirected to applicable hall!', 'success');
-              if (typeof highlightHealedDestination === 'function') {
-                highlightHealedDestination(data.destinationTarget, data.schedule);
-              }
-            });
+        if (data.swarmChat) renderSwarmChat(data.swarmChat);
+        if (data.logs) data.logs.forEach(l => appendLog(l, l.includes('[CONFLICT]') ? 'conflict' : l.includes('[Action]') ? 'action' : 'system'));
+        if (data.hasConflict && data.schedule) {
+          previousSchedule = scheduleState ? JSON.parse(JSON.stringify(scheduleState)) : null;
+          graphState = data.graph || graphState;
+          scheduleState = data.schedule;
+          renderScheduleGrid();
+          if (typeof rebuildGraphData === 'function') rebuildGraphData();
+          if (typeof updateCounters === 'function') updateCounters();
+          if (typeof window.showAutopilotResolutionHUD === 'function') {
+            window.showAutopilotResolutionHUD(data.conflictReason, data.destinationTarget);
+          }
+          createToast('✨ Self-Healing complete: Talk node redirected automatically!', 'success');
+          if (typeof highlightHealedDestination === 'function') {
+            requestAnimationFrame(() => highlightHealedDestination(data.destinationTarget, data.schedule));
           }
         }
       })
       .catch(err => {
         console.error(err);
-        createToast('Failed to execute delay contingency.', 'warning');
+        appendLog(`[ERROR] Delay contingency failed: ${err.message}`, 'conflict');
+        createToast(`Failed to execute delay contingency: ${err.message}`, 'warning');
       });
     });
   }
@@ -402,32 +428,36 @@ function initFormListeners() {
       fetch('/api/simulate/capacity', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ topicId, interestCount })
+        body: JSON.stringify({ topicId, interestCount, autoShift: true })
       })
-      .then(res => res.json())
+      .then(async res => {
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+        return data;
+      })
       .then(data => {
-        if (data.swarmChat) {
-          renderSwarmChat(data.swarmChat);
-        }
-        if (!ws || ws.readyState !== WebSocket.OPEN) {
-          if (data.hasConflict) {
-            triggerReallocationCountdown(data.conflictReason, data.destinationTarget, () => {
-              previousSchedule = scheduleState ? JSON.parse(JSON.stringify(scheduleState)) : null;
-              scheduleState = data.schedule;
-              renderScheduleGrid();
-              if (typeof rebuildGraphData === 'function') rebuildGraphData();
-              if (typeof updateCounters === 'function') updateCounters();
-              createToast('✨ Self-Healing complete: Talk node redirected to applicable hall!', 'success');
-              if (typeof highlightHealedDestination === 'function') {
-                highlightHealedDestination(data.destinationTarget, data.schedule);
-              }
-            });
+        if (data.swarmChat) renderSwarmChat(data.swarmChat);
+        if (data.logs) data.logs.forEach(l => appendLog(l, l.includes('[CONFLICT]') ? 'conflict' : l.includes('[Action]') ? 'action' : 'system'));
+        if (data.hasConflict && data.schedule) {
+          previousSchedule = scheduleState ? JSON.parse(JSON.stringify(scheduleState)) : null;
+          graphState = data.graph || graphState;
+          scheduleState = data.schedule;
+          renderScheduleGrid();
+          if (typeof rebuildGraphData === 'function') rebuildGraphData();
+          if (typeof updateCounters === 'function') updateCounters();
+          if (typeof window.showAutopilotResolutionHUD === 'function') {
+            window.showAutopilotResolutionHUD(data.conflictReason, data.destinationTarget);
+          }
+          createToast('✨ Self-Healing complete: Talk node redirected automatically!', 'success');
+          if (typeof highlightHealedDestination === 'function') {
+            requestAnimationFrame(() => highlightHealedDestination(data.destinationTarget, data.schedule));
           }
         }
       })
       .catch(err => {
         console.error(err);
-        createToast('Failed to trigger capacity surge.', 'warning');
+        appendLog(`[ERROR] Capacity surge failed: ${err.message}`, 'conflict');
+        createToast(`Failed to trigger capacity surge: ${err.message}`, 'warning');
       });
     });
   }
@@ -513,52 +543,49 @@ function initResetButton() {
   if (btnMass) {
     btnMass.addEventListener('click', () => {
       createToast('🔥 Injecting catastrophic multi-speaker clash test case...', 'warning');
+      appendLog('[DEMO TEST] Initiating multi-hall catastrophic disruption scenario...', 'conflict');
       fetch('/api/sim/mass-disruption', { method: 'POST' })
-      .then(res => res.json())
+      .then(async res => {
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+        return data;
+      })
       .then(data => {
         if (data.success && data.steps && data.steps.length > 0) {
-          // Process steps sequentially one by one with countdown modals!
-          const executeStep = (index) => {
-            if (index >= data.steps.length) {
-              createToast('🎉 Catastrophic Disruption Fully Resolved & Self-Healed!', 'success');
-              return;
-            }
+          const allLogs = data.steps.flatMap(s => s.logs || []);
+          const allSwarm = data.steps.flatMap(s => s.swarmChat || []);
+          if (allSwarm.length) renderSwarmChat(allSwarm);
+          allLogs.forEach(log => {
+            let logType = 'system';
+            if (log.includes('[CONFLICT]') || log.includes('CLASH')) logType = 'conflict';
+            else if (log.includes('[Action]')) logType = 'action';
+            else if (log.includes('Audit clean')) logType = 'success';
+            appendLog(log, logType);
+          });
 
-            const step = data.steps[index];
-            // Render Swarm negotiation dialogue immediately for this step
-            if (step.swarmChat) {
-              renderSwarmChat(step.swarmChat);
-            }
-
-            triggerReallocationCountdown(step.conflictReason, step.destinationTarget, () => {
-              previousSchedule = JSON.parse(JSON.stringify(scheduleState));
-              scheduleState = step.healedSchedule;
-              graphState = step.graph;
-
-              if (step.logs) {
-                step.logs.forEach(log => {
-                  let logType = 'system';
-                  if (log.includes('[CONFLICT]')) logType = 'conflict';
-                  else if (log.includes('[Action]')) logType = 'action';
-                  else if (log.includes('Audit clean')) logType = 'success';
-                  appendLog(log, logType);
-                });
-              }
-
-              renderScheduleGrid();
-              if (typeof rebuildGraphData === 'function') rebuildGraphData();
-              if (typeof updateCounters === 'function') updateCounters();
-              if (typeof highlightHealedDestination === 'function') {
-                highlightHealedDestination(step.destinationTarget, step.healedSchedule);
-              }
-
-              // Proceed to next resolution step
-              setTimeout(() => executeStep(index + 1), 600);
-            });
-          };
-
-          executeStep(0);
+          const lastStep = data.steps[data.steps.length - 1];
+          previousSchedule = scheduleState ? JSON.parse(JSON.stringify(scheduleState)) : null;
+          scheduleState = data.finalSchedule || lastStep.healedSchedule;
+          graphState = data.finalGraph || lastStep.graph || graphState;
+          renderScheduleGrid();
+          if (typeof rebuildGraphData === 'function') rebuildGraphData();
+          if (typeof updateCounters === 'function') updateCounters();
+          if (typeof window.syncAdminDashboard === 'function') {
+            window.syncAdminDashboard({ schedule: scheduleState, graph: graphState });
+          }
+          if (typeof window.showAutopilotResolutionHUD === 'function') {
+            window.showAutopilotResolutionHUD(lastStep.conflictReason, lastStep.destinationTarget);
+          }
+          if (typeof highlightHealedDestination === 'function') {
+            requestAnimationFrame(() => highlightHealedDestination(lastStep.destinationTarget, scheduleState));
+          }
+          createToast('🎉 Multi-Hall Catastrophic Disruption Resolved & Auto-Shifted!', 'success');
         }
+      })
+      .catch(err => {
+        console.error(err);
+        appendLog(`[ERROR] Mass disruption failed: ${err.message}`, 'conflict');
+        createToast(`Mass disruption failed: ${err.message}`, 'warning');
       });
     });
   }
@@ -744,7 +771,6 @@ function showPushAlert(message) {
 
 let audioCtx = null;
 let sfxEnabled = localStorage.getItem('delta_sfx_enabled') !== 'false'; // default true
-let activeCountdownSkipFn = null;
 
 function getAudioContext() {
   if (!audioCtx) {
@@ -887,7 +913,7 @@ function initSwarmAndMascotToggles() {
   }
 }
 
-function triggerReallocationCountdown(conflictReason, destinationTarget, onComplete) {
+function triggerReallocationCountdown(conflictReason, destinationTarget, onComplete, options = {}) {
   const modal = document.getElementById('reallocation-countdown-modal');
   const card = modal ? modal.querySelector('.reallocation-modal-card') : null;
   const elReason = document.getElementById('reallocation-conflict-text');
@@ -903,9 +929,13 @@ function triggerReallocationCountdown(conflictReason, destinationTarget, onCompl
     return;
   }
 
-  // Prevent restarting countdown if already active
+  // Prevent restarting countdown unless forceReplace requested
   if (!modal.classList.contains('hidden')) {
-    return;
+    if (options.forceReplace && typeof activeCountdownCleanupFn === 'function') {
+      activeCountdownCleanupFn();
+    } else {
+      return;
+    }
   }
 
   elReason.textContent = conflictReason || '🚨 Self-Healing Audit: Operational constraint violation detected.';
@@ -956,6 +986,7 @@ function triggerReallocationCountdown(conflictReason, destinationTarget, onCompl
     hasCompleted = true;
     clearInterval(timer);
     activeCountdownSkipFn = null;
+    activeCountdownCleanupFn = null;
 
     recordSupervisorDecision(decision);
 
@@ -979,6 +1010,7 @@ function triggerReallocationCountdown(conflictReason, destinationTarget, onCompl
     hasCompleted = true;
     clearInterval(timer);
     activeCountdownSkipFn = null;
+    activeCountdownCleanupFn = null;
 
     recordSupervisorDecision('ABORTED_BY_DIRECTOR', `Action vetoed manually by Facility Director: ${conflictReason}`);
 
@@ -987,9 +1019,21 @@ function triggerReallocationCountdown(conflictReason, destinationTarget, onCompl
     modal.classList.remove('dramatic-alarm');
     if (card) card.classList.remove('dramatic-shake');
 
+    if (typeof options.onAbort === 'function') options.onAbort();
     if (typeof createToast === 'function') {
       createToast('⛔ Autonomous action vetoed by Facility Director. Action aborted & logged to legal audit trail.', 'warning');
     }
+  };
+
+  activeCountdownCleanupFn = () => {
+    hasCompleted = true;
+    clearInterval(timer);
+    activeCountdownSkipFn = null;
+    activeCountdownCleanupFn = null;
+    modal.classList.add('hidden');
+    document.body.classList.remove('self-healing-active');
+    modal.classList.remove('dramatic-alarm');
+    if (card) card.classList.remove('dramatic-shake');
   };
 
   const togglePause = () => {
@@ -1047,8 +1091,21 @@ window.triggerReallocationCountdown = triggerReallocationCountdown;
 function highlightHealedDestination(destinationTarget, newSchedule) {
   let targetTd = null;
 
-  // First attempt: match hall name & slot from destinationTarget text
-  if (graphState && destinationTarget) {
+  // First attempt: find cell whose session changed between previousSchedule and newSchedule
+  if (previousSchedule && newSchedule) {
+    for (const sId in newSchedule) {
+      for (const hId in newSchedule[sId]) {
+        if (newSchedule[sId][hId] && (!previousSchedule[sId] || previousSchedule[sId][hId] !== newSchedule[sId][hId])) {
+          targetTd = document.querySelector(`td[data-hall-id="${hId}"][data-slot-id="${sId}"]`);
+          break;
+        }
+      }
+      if (targetTd) break;
+    }
+  }
+
+  // Fallback attempt: match hall name & slot from destinationTarget text
+  if (!targetTd && graphState && destinationTarget) {
     for (const hId in graphState.halls) {
       const hall = graphState.halls[hId];
       if (destinationTarget.toLowerCase().includes(hall.name.toLowerCase())) {
@@ -1067,19 +1124,6 @@ function highlightHealedDestination(destinationTarget, newSchedule) {
         }
         break;
       }
-    }
-  }
-
-  // Second attempt: find cell whose session changed between previousSchedule and newSchedule
-  if (!targetTd && previousSchedule && newSchedule) {
-    for (const sId in newSchedule) {
-      for (const hId in newSchedule[sId]) {
-        if (newSchedule[sId][hId] && (!previousSchedule[sId] || previousSchedule[sId][hId] !== newSchedule[sId][hId])) {
-          targetTd = document.querySelector(`td[data-hall-id="${hId}"][data-slot-id="${sId}"]`);
-          break;
-        }
-      }
-      if (targetTd) break;
     }
   }
 

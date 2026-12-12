@@ -11,6 +11,8 @@ __pycache__/
 frontend/audio_announcements/*.mp3
 backend/data/*.json
 backend/data/*.sqlite*
+backend/data/coco_cache/
+backend/data/movenet_cache/
 data/
 scratch/
 

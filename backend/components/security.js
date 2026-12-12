@@ -236,7 +236,10 @@ function revokeToken(token, revokedBy = 'Self (Logout)', reason = 'User Logged O
 
   // Also cascade session revocation if bound to a sessionId
   if (sessionId) {
-    revokeActiveSession(sessionId, revokedBy, reason);
+    const sessRes = revokeActiveSession(sessionId, revokedBy, reason);
+    if (!sessRes || !sessRes.success) {
+      return { success: false, error: sessRes?.error || 'SQLITE_SESSION_WRITE_FAILED', signature, sessionId };
+    }
     const s = activeSessions.get(sessionId);
     if (s) {
       s.status = 'LOGGED_OUT';
@@ -651,11 +654,12 @@ const LOGIN_LOCKOUT_MS = 15 * 60 * 1000; // 15-minute lockout
 function recordLoginFailure(ip, username) {
   const key = `${ip || '127.0.0.1'}_${(username || 'anon').toLowerCase().trim()}`;
   const now = Date.now();
-  const entry = loginFailuresMap.get(key) || { count: 0, lockedUntil: 0 };
+  const entry = loginFailuresMap.get(key) || { count: 0, lockedUntil: 0, lastFailureAt: now };
   if (entry.lockedUntil > now) {
     return entry;
   }
   entry.count++;
+  entry.lastFailureAt = now;
   if (entry.count >= MAX_CONSECUTIVE_LOGIN_FAILURES) {
     entry.lockedUntil = now + LOGIN_LOCKOUT_MS;
   }
@@ -681,12 +685,72 @@ function clearLoginFailures(ip, username) {
   loginFailuresMap.delete(key);
 }
 
-// Periodic cleanup of expired revocations from SQLite WAL
-setInterval(() => {
+function pruneInMemorySecurityStores() {
+  const now = Date.now();
+  // Prune rate limit windows older than 2 minutes and enforce hard map ceiling
+  for (const [ip, data] of rateLimitMap.entries()) {
+    if (!data || now - data.startTime > 120000) {
+      rateLimitMap.delete(ip);
+    }
+  }
+  if (rateLimitMap.size > 10000) {
+    const trim = rateLimitMap.size - 5000;
+    let i = 0;
+    for (const ip of rateLimitMap.keys()) {
+      rateLimitMap.delete(ip);
+      if (++i >= trim) break;
+    }
+  }
+  // Prune expired login failure lockouts AND stale sub-threshold entries older than 1h
+  for (const [key, entry] of loginFailuresMap.entries()) {
+    const staleAttempt = entry && (!entry.lockedUntil) && entry.lastFailureAt && (now - entry.lastFailureAt > 3600000);
+    if (!entry || (entry.lockedUntil > 0 && entry.lockedUntil <= now) || staleAttempt) {
+      loginFailuresMap.delete(key);
+    }
+  }
+  if (loginFailuresMap.size > 10000) {
+    const trim = loginFailuresMap.size - 5000;
+    let i = 0;
+    for (const k of loginFailuresMap.keys()) {
+      loginFailuresMap.delete(k);
+      if (++i >= trim) break;
+    }
+  }
+  // Prune sessions expired > 24h ago so multi-day runs keep bounded memory
+  const SESSION_RETENTION_MS = 24 * 60 * 60 * 1000;
+  for (const [sId, sess] of activeSessions.entries()) {
+    const expMs = sess?.expiresAt ? new Date(sess.expiresAt).getTime() : 0;
+    if (expMs > 0 && now - expMs > SESSION_RETENTION_MS) {
+      activeSessions.delete(sId);
+    }
+  }
+  // Cap in-memory revocation caches (SQLite WAL remains authoritative)
+  if (revokedSessionIds.size > 10000) {
+    const trimCount = revokedSessionIds.size - 5000;
+    let i = 0;
+    for (const id of revokedSessionIds) {
+      revokedSessionIds.delete(id);
+      if (++i >= trimCount) break;
+    }
+  }
+  if (revokedTokenSignatures.size > 10000) {
+    const trimCount = revokedTokenSignatures.size - 5000;
+    let i = 0;
+    for (const sig of revokedTokenSignatures) {
+      revokedTokenSignatures.delete(sig);
+      if (++i >= trimCount) break;
+    }
+  }
+}
+
+// Periodic cleanup of expired revocations from SQLite WAL and bounded memory caches
+const revocationCleanupInterval = setInterval(() => {
   try {
     sqliteStore.purgeExpiredRevocations();
+    pruneInMemorySecurityStores();
   } catch (_) {}
 }, 30 * 60 * 1000);
+if (typeof revocationCleanupInterval.unref === 'function') revocationCleanupInterval.unref();
 
 // Pre-seeded authorized operator accounts for live enterprise access
 // Passwords MUST be provided via environment variables (ADMIN_PASSWORD / OPERATOR_PASSWORD).
@@ -700,28 +764,44 @@ const OPERATOR_CREDENTIALS = {
     id: 'usr_admin', name: 'Super Administrator', role: 'ADMIN', title: 'Super Admin & Systems Commander',
     get password() { return process.env.ADMIN_PASSWORD || null; }
   },
+  'admin@delta-engine.in': {
+    id: 'usr_admin', name: 'Super Administrator', role: 'ADMIN', title: 'Super Admin & Systems Commander',
+    email: 'admin@delta-engine.in',
+    get password() { return process.env.ADMIN_PASSWORD || null; }
+  },
   'aryan': {
     id: 'usr_aryan', name: 'Aryan Pandey', role: 'ADMIN', title: 'Super Admin & Systems Commander',
+    email: 'aryan.pandey777hyd@gmail.com',
     get password() { return process.env.ADMIN_PASSWORD || null; }
   },
   'aryan.pandey777hyd@gmail.com': {
     id: 'usr_aryan_email', name: 'Aryan Pandey', role: 'ADMIN', title: 'Super Admin & Systems Commander',
+    email: 'aryan.pandey777hyd@gmail.com',
     get password() { return process.env.ADMIN_PASSWORD || null; }
   },
   'aryan.pandey.spec@gmail.com': {
     id: 'usr_aryan_spec', name: 'Aryan Pandey', role: 'ADMIN', title: 'Super Admin & Systems Commander',
+    email: 'aryan.pandey.spec@gmail.com',
     get password() { return process.env.ADMIN_PASSWORD || null; }
   },
   'Suryansh': {
     id: 'usr_coord', name: 'Operations Coordinator', role: 'COORDINATOR', title: 'Lead Operations Coordinator',
+    email: 'coordinator@delta-engine.in',
     get password() { return process.env.OPERATOR_PASSWORD || null; }
   },
   'coordinator@delta-engine.in': {
     id: 'usr_coord', name: 'Operations Coordinator', role: 'COORDINATOR', title: 'Lead Operations Coordinator',
+    email: 'coordinator@delta-engine.in',
+    get password() { return process.env.OPERATOR_PASSWORD || null; }
+  },
+  'safety': {
+    id: 'usr_safety', name: 'Safety Officer', role: 'SAFETY_DIRECTOR', title: 'Life Safety Director',
+    email: 'safety@delta-engine.in',
     get password() { return process.env.OPERATOR_PASSWORD || null; }
   },
   'safety@delta-engine.in': {
     id: 'usr_safety', name: 'Safety Officer', role: 'SAFETY_DIRECTOR', title: 'Life Safety Director',
+    email: 'safety@delta-engine.in',
     get password() { return process.env.OPERATOR_PASSWORD || null; }
   },
   'Aryan': {
@@ -730,10 +810,27 @@ const OPERATOR_CREDENTIALS = {
   },
   'Shahid': {
     id: 'usr_ops', name: 'Operations Lead', role: 'COORDINATOR', title: 'Stage & Operations Coordinator',
+    email: 'ops@delta-engine.in',
+    get password() { return process.env.OPERATOR_PASSWORD || null; }
+  },
+  'ops@delta-engine.in': {
+    id: 'usr_ops', name: 'Operations Lead', role: 'COORDINATOR', title: 'Stage & Operations Coordinator',
+    email: 'ops@delta-engine.in',
+    get password() { return process.env.OPERATOR_PASSWORD || null; }
+  },
+  'shahid@delta-engine.in': {
+    id: 'usr_ops', name: 'Operations Lead', role: 'COORDINATOR', title: 'Stage & Operations Coordinator',
+    email: 'shahid@delta-engine.in',
     get password() { return process.env.OPERATOR_PASSWORD || null; }
   },
   'Volunteer': {
     id: 'usr_field', name: 'Field Marshal', role: 'VOLUNTEER', title: 'On-Ground Crowd Marshal',
+    email: 'volunteer@delta-engine.in',
+    get password() { return process.env.OPERATOR_PASSWORD || null; }
+  },
+  'volunteer@delta-engine.in': {
+    id: 'usr_field', name: 'Field Marshal', role: 'VOLUNTEER', title: 'On-Ground Crowd Marshal',
+    email: 'volunteer@delta-engine.in',
     get password() { return process.env.OPERATOR_PASSWORD || null; }
   }
 };
@@ -795,8 +892,17 @@ function authenticateToken(req, res, next) {
   });
 }
 
+function resolveEffectiveRole(role) {
+  const r = String(role || '').trim().toUpperCase();
+  if (!r || r === 'DENIED') return null;
+  if (r === 'UNASSIGNED') return 'VOLUNTEER';
+  return r;
+}
+
 /**
  * Express Middleware: Enforces granular role-based permissions.
+ * Authenticated UNASSIGNED accounts receive Field/VOLUNTEER-level access while
+ * Coordinator, Safety, and Super Admin endpoints remain strictly restricted.
  */
 function requireRole(allowedRoles = []) {
   const normalizedAllowed = (allowedRoles || []).map(r => String(r).toUpperCase());
@@ -805,19 +911,20 @@ function requireRole(allowedRoles = []) {
       return res.status(401).json({ success: false, error: 'Unauthorized' });
     }
 
-    const userRole = String(req.user.role || '').toUpperCase();
+    const userRole = String(req.user.role || '').trim().toUpperCase();
+    const effectiveRole = resolveEffectiveRole(userRole);
 
-    // Deny access if user has no assigned operational role
-    if (!userRole || userRole === 'UNASSIGNED' || userRole === 'DENIED') {
+    // Deny access if account has no valid identity role or is explicitly DENIED
+    if (!effectiveRole) {
       return res.status(403).json({
         success: false,
         error: 'ACCESS_DENIED_UNASSIGNED_ROLE',
-        message: 'Your account has been authenticated, but has not been assigned an operational role by a system administrator.'
+        message: 'Your account has been denied operational clearance by a system administrator.'
       });
     }
 
     // ADMIN has universal permission override
-    if (userRole === 'ADMIN' || userRole === 'SUPER_ADMIN' || normalizedAllowed.includes(userRole)) {
+    if (effectiveRole === 'ADMIN' || effectiveRole === 'SUPER_ADMIN' || normalizedAllowed.includes(effectiveRole) || normalizedAllowed.includes(userRole)) {
       return next();
     }
 
@@ -840,7 +947,13 @@ function cleanupSensorReplayCache() {
   }
   try { sqliteStore.purgeExpiredNonces(); } catch (_) {}
 }
-setInterval(cleanupSensorReplayCache, 30000);
+const replayCleanupInterval = setInterval(cleanupSensorReplayCache, 30000);
+if (typeof replayCleanupInterval.unref === 'function') replayCleanupInterval.unref();
+
+function stopSecurityCleanupTimers() {
+  clearInterval(revocationCleanupInterval);
+  clearInterval(replayCleanupInterval);
+}
 
 /**
  * Express Middleware: authenticateDeviceOrOperator
@@ -883,7 +996,7 @@ function authenticateDeviceOrOperator(req, res, next) {
         });
       }
       const verified = verifyJwt(token);
-      if (verified && !verified.isRevoked && ['ADMIN', 'COORDINATOR', 'SAFETY', 'VOLUNTEER', 'DEVICE'].includes(String(verified.role).toUpperCase())) {
+      if (verified && !verified.isRevoked && ['ADMIN', 'COORDINATOR', 'SAFETY', 'VOLUNTEER', 'UNASSIGNED', 'DEVICE'].includes(String(verified.role).toUpperCase())) {
         isAuthenticated = true;
         callerType = 'OPERATOR';
         req.user = verified;
@@ -897,6 +1010,12 @@ function authenticateDeviceOrOperator(req, res, next) {
       error: 'UNAUTHORIZED_SENSOR_INGRESS',
       message: 'Access denied: Valid sensor device key (x-device-token) or operator authorization token required.'
     });
+  }
+
+  // Idempotent read endpoints (e.g. GET /api/sensors/camera/latest) verify identity above;
+  // packet timestamp/nonce replay defense applies strictly to mutating sensor ingress packets.
+  if (req.method === 'GET' || req.method === 'HEAD') {
+    return next();
   }
 
   // 2. Replay & Timestamp Verification
@@ -983,12 +1102,14 @@ function authenticateDeviceOrOperator(req, res, next) {
 // =========================================================================
 
 const forensicAuditTrail = [];
+let auditSequenceCounter = 0;
 let lastBlockHash = '0000000000000000000000000000000000000000000000000000000000000000';
 
 function appendForensicAuditLog(actionType, actorName, role, targetEntity, details = {}) {
   const timestamp = new Date().toISOString();
-  const entryIndex = forensicAuditTrail.length;
-  
+  const entryIndex = auditSequenceCounter++;
+  const prevHash = entryIndex === 0 ? 'GENESIS_BLOCK' : lastBlockHash;
+
   const payloadString = JSON.stringify({
     index: entryIndex,
     timestamp,
@@ -997,7 +1118,7 @@ function appendForensicAuditLog(actionType, actorName, role, targetEntity, detai
     role,
     targetEntity,
     details,
-    previousHash: lastBlockHash
+    previousHash: prevHash
   });
 
   const blockHash = crypto.createHash('sha256').update(payloadString).digest('hex');
@@ -1011,7 +1132,7 @@ function appendForensicAuditLog(actionType, actorName, role, targetEntity, detai
     role,
     targetEntity,
     details,
-    previousHash: entryIndex === 0 ? 'GENESIS_BLOCK' : forensicAuditTrail[entryIndex - 1].hash,
+    previousHash: prevHash,
     hash: blockHash
   };
 
@@ -1079,13 +1200,85 @@ function resolveAuthoritativeRole(userObject, fallbackEmail = null) {
     console.warn(`[Security Alert] Client-supplied user_metadata.role ("${meta.role}") ignored for identity ${email || uid}. Requires authoritative server mapping.`);
   }
 
-  // 4. Identities without an authoritative mapping default strictly to UNASSIGNED state with zero operational clearance
+  // 4. Identities without an authoritative mapping keep UNASSIGNED label and receive Field/Volunteer access by default
   return {
     role: 'UNASSIGNED',
-    title: 'Unassigned Account (Pending Admin Clearance)',
+    title: 'Field Volunteer Access (Unassigned Role)',
     isAuthoritative: false,
     source: 'DEFAULT_UNASSIGNED'
   };
+}
+
+// Canonical identity alias clusters for explicit operator password overrides
+const CANONICAL_IDENTITY_GROUPS = [
+  ['admin@delta-engine.in', 'admin', 'admin_marcus', 'superadmin', 'usr_admin'],
+  ['aryan.pandey777hyd@gmail.com', 'aryan', 'aryan_pandey', 'usr_aryan', 'usr_aryan_email'],
+  ['aryan.pandey.spec@gmail.com', 'usr_aryan_spec'],
+  ['coordinator@delta-engine.in', 'suryansh', 'coordinator', 'usr_coord'],
+  ['ops@delta-engine.in', 'shahid@delta-engine.in', 'shahid', 'usr_ops'],
+  ['safety@delta-engine.in', 'safety', 'usr_safety'],
+  ['volunteer@delta-engine.in', 'volunteer', 'usr_field']
+];
+
+function getCanonicalIdentityAliases(rawInput) {
+  if (!rawInput || typeof rawInput !== 'string') return [];
+  const normalized = rawInput.trim().toLowerCase();
+  const group = CANONICAL_IDENTITY_GROUPS.find(g => g.includes(normalized));
+  return group ? [...group] : [normalized];
+}
+
+function getCanonicalEmailForIdentity(rawInput) {
+  if (!rawInput || typeof rawInput !== 'string') return '';
+  let normalized = rawInput.trim().toLowerCase();
+  if (normalized.endsWith('@gmai')) normalized += 'l.com';
+  else if (normalized.endsWith('@gmail')) normalized += '.com';
+  const group = CANONICAL_IDENTITY_GROUPS.find(g => g.includes(normalized));
+  if (group) {
+    const emailCandidate = group.find(item => item.includes('@'));
+    if (emailCandidate) return emailCandidate;
+  }
+  return normalized.includes('@') ? normalized : `${normalized}@delta-engine.in`;
+}
+
+function createPasswordResetCode(email) {
+  const cleanEmail = String(email || '').trim().toLowerCase();
+  if (!cleanEmail) return { success: false, error: 'Email is required' };
+  const code = String(crypto.randomInt(100000, 1000000));
+  const codeHash = crypto.createHash('sha256').update(code).digest('hex');
+  const writeRes = sqliteStore.createPasswordResetRecord(cleanEmail, codeHash, 15 * 60 * 1000);
+  if (!writeRes.success) return writeRes;
+  return {
+    success: true,
+    code,
+    expiresAt: writeRes.expiresAt,
+    expiresInMinutes: 15
+  };
+}
+
+function verifyPasswordResetCode(email, code) {
+  const cleanEmail = String(email || '').trim().toLowerCase();
+  const cleanCode = String(code || '').trim();
+  if (!cleanEmail || !cleanCode) return { valid: false, reason: 'MISSING_FIELDS' };
+  const codeHash = crypto.createHash('sha256').update(cleanCode).digest('hex');
+  return sqliteStore.verifyAndConsumePasswordResetRecord(cleanEmail, codeHash, 5);
+}
+
+function revokeAllSessionsForIdentity(emailOrId, revokedBy = 'Password Reset', reason = 'Password Reset Completed') {
+  const needle = String(emailOrId || '').trim().toLowerCase();
+  if (!needle) return { count: 0, sessionIds: [] };
+  const aliases = new Set(getCanonicalIdentityAliases(needle));
+  aliases.add(needle);
+
+  const revokedIds = [];
+  for (const [sId, s] of activeSessions.entries()) {
+    const sEmail = String(s.email || '').toLowerCase();
+    const sIdStr = String(s.id || '').toLowerCase();
+    if (s.status === 'ACTIVE' && (aliases.has(sEmail) || aliases.has(sIdStr))) {
+      revokeActiveSession(sId, revokedBy, reason);
+      revokedIds.push(sId);
+    }
+  }
+  return { count: revokedIds.length, sessionIds: revokedIds };
 }
 
 module.exports = {
@@ -1120,5 +1313,14 @@ module.exports = {
   recordLoginFailure,
   isLoginThrottled,
   clearLoginFailures,
-  resolveAuthoritativeRole
+  resolveAuthoritativeRole,
+  getCanonicalIdentityAliases,
+  getCanonicalEmailForIdentity,
+  createPasswordResetCode,
+  verifyPasswordResetCode,
+  setOperatorPasswordOverride: sqliteStore.setOperatorPasswordHash,
+  verifyOperatorPasswordOverride: sqliteStore.verifyOperatorPasswordOverride,
+  clearOperatorPasswordOverride: sqliteStore.clearOperatorPasswordOverride,
+  revokeAllSessionsForIdentity,
+  stopSecurityCleanupTimers
 };

@@ -42,24 +42,35 @@ const db = {
     ],
     // --- Generalized Spatial & Operations Graph Entities ---
     venues: {
-      'venue-1': { id: 'venue-1', name: 'DELTA International Convention Center', totalCapacity: 830, type: 'CONVENTION_CENTER' }
+      'venue-1': { id: 'venue-1', name: 'Main Convention Center', totalCapacity: 830, type: 'CONVENTION_CENTER', color: '#2563eb' },
+      'venue-2': { id: 'venue-2', name: 'North Pavilion & Arena Wing', totalCapacity: 500, type: 'PAVILION_WING', color: '#7c3aed' }
     },
     zones: {
-      'hall-1': { id: 'hall-1', name: 'Turing Hall', capacity: 250, safeDensity: 1.2, venueId: 'venue-1', connectedZones: ['hall-2', 'foyer-1'] },
-      'hall-2': { id: 'hall-2', name: 'Lovelace Suite', capacity: 120, safeDensity: 1.0, venueId: 'venue-1', connectedZones: ['hall-1', 'hall-3', 'foyer-1'] },
-      'hall-3': { id: 'hall-3', name: 'Hopper Room', capacity: 60, safeDensity: 0.9, venueId: 'venue-1', connectedZones: ['hall-2', 'foyer-1'] },
-      'foyer-1': { id: 'foyer-1', name: 'Main Lobby & Exhibition Foyer', capacity: 400, safeDensity: 1.8, venueId: 'venue-1', connectedZones: ['hall-1', 'hall-2', 'hall-3', 'gate-a'] }
+      'foyer-1': { id: 'foyer-1', name: 'Main Lobby & Exhibition Foyer', capacity: 400, safeDensity: 1.8, venueId: 'venue-1', zoneType: 'FOYER', floor: 1, connectedZones: ['hall-1', 'hall-2', 'hall-3', 'hall-4', 'gate-a'] },
+      'hall-1': { id: 'hall-1', name: 'Turing Hall', capacity: 250, safeDensity: 1.2, venueId: 'venue-1', zoneType: 'AUDITORIUM', floor: 1, connectedZones: ['hall-2', 'foyer-1'] },
+      'hall-2': { id: 'hall-2', name: 'Lovelace Suite', capacity: 120, safeDensity: 1.0, venueId: 'venue-1', zoneType: 'CONFERENCE', floor: 1, connectedZones: ['hall-1', 'hall-3', 'foyer-1'] },
+      'hall-3': { id: 'hall-3', name: 'Hopper Room', capacity: 60, safeDensity: 0.9, venueId: 'venue-1', zoneType: 'WORKSHOP', floor: 1, connectedZones: ['hall-2', 'foyer-1'] },
+      'hall-4': { id: 'hall-4', name: 'Keynote Arena', capacity: 500, safeDensity: 1.5, venueId: 'venue-2', zoneType: 'ARENA', floor: 1, connectedZones: ['foyer-1', 'hall-2'] }
     },
     entryExits: {
-      'gate-a': { id: 'gate-a', name: 'Entrance Door A', direction: 'BIDIRECTIONAL', flowRateMax: 60, targetZone: 'foyer-1' },
-      'exit-east': { id: 'exit-east', name: 'Emergency Egress East', direction: 'OUT', flowRateMax: 100, targetZone: 'foyer-1' }
+      'gate-a': { id: 'gate-a', name: 'Entrance Door A', direction: 'BIDIRECTIONAL', flowRateMax: 60, targetZone: 'foyer-1', edgeZone: 'WEST' },
+      'exit-east': { id: 'exit-east', name: 'Emergency Egress East', direction: 'OUT', flowRateMax: 100, targetZone: 'hall-4', edgeZone: 'EAST' }
     },
     routes: [
-      { id: 'route-1', from: 'foyer-1', to: 'hall-1', distanceMeters: 25, transitTimeSeconds: 30 },
-      { id: 'route-2', from: 'foyer-1', to: 'hall-2', distanceMeters: 40, transitTimeSeconds: 45 },
-      { id: 'route-3', from: 'hall-2', to: 'hall-3', distanceMeters: 15, transitTimeSeconds: 20 },
-      { id: 'route-4', from: 'hall-1', to: 'hall-2', distanceMeters: 30, transitTimeSeconds: 35 }
+      { id: 'route-1', from: 'foyer-1', to: 'hall-1', distanceMeters: 25, transitTimeSeconds: 22, clearWidthM: 3.2, bidirectional: true, corroborationStatus: 'CORROBORATED', corroborationScore: 0.94, observedTransitions: 12, avgObservedTransitSec: 21, supportingCameras: ['cam-foyer-1', 'cam-hall-1'] },
+      { id: 'route-2', from: 'foyer-1', to: 'hall-2', distanceMeters: 40, transitTimeSeconds: 32, clearWidthM: 2.8, bidirectional: true, corroborationStatus: 'CORROBORATED', corroborationScore: 0.91, observedTransitions: 9, avgObservedTransitSec: 31, supportingCameras: ['cam-foyer-1', 'cam-hall-2'] },
+      { id: 'route-3', from: 'hall-2', to: 'hall-3', distanceMeters: 15, transitTimeSeconds: 14, clearWidthM: 2.4, bidirectional: true, corroborationStatus: 'MANUAL', corroborationScore: 0.80, observedTransitions: 0, supportingCameras: [] },
+      { id: 'route-4', from: 'hall-1', to: 'hall-2', distanceMeters: 30, transitTimeSeconds: 24, clearWidthM: 2.6, bidirectional: true, corroborationStatus: 'CORROBORATED', corroborationScore: 0.89, observedTransitions: 7, avgObservedTransitSec: 24, supportingCameras: ['cam-hall-1', 'cam-hall-2'] },
+      { id: 'route-5', from: 'foyer-1', to: 'hall-4', distanceMeters: 65, transitTimeSeconds: 50, clearWidthM: 4.0, bidirectional: true, isCrossVenue: true, corroborationStatus: 'CAMERA_OBSERVED', corroborationScore: 0.82, observedTransitions: 4, avgObservedTransitSec: 48, supportingCameras: ['cam-foyer-1', 'cam-hall-4'] }
     ],
+    cameras: {
+      'cam-foyer-1': { id: 'cam-foyer-1', name: 'CAM-01 Foyer Hub', hallId: 'foyer-1', venueId: 'venue-1', edgeZone: 'EAST', fovAngleDeg: 180, status: 'STANDBY' },
+      'cam-hall-1': { id: 'cam-hall-1', name: 'CAM-02 Turing Gate', hallId: 'hall-1', venueId: 'venue-1', edgeZone: 'SOUTH', fovAngleDeg: 270, status: 'ONLINE' },
+      'cam-hall-2': { id: 'cam-hall-2', name: 'CAM-03 Lovelace Entry', hallId: 'hall-2', venueId: 'venue-1', edgeZone: 'WEST', fovAngleDeg: 180, status: 'ONLINE' },
+      'cam-hall-3': { id: 'cam-hall-3', name: 'CAM-04 Hopper Corridor', hallId: 'hall-3', venueId: 'venue-1', edgeZone: 'WEST', fovAngleDeg: 180, status: 'STANDBY' },
+      'cam-hall-4': { id: 'cam-hall-4', name: 'CAM-05 Keynote Skybridge', hallId: 'hall-4', venueId: 'venue-2', edgeZone: 'WEST', fovAngleDeg: 180, status: 'STANDBY' }
+    },
+    cameraCorroborations: {},
     resources: {
       'res-av-1': { id: 'res-av-1', name: '4K Ultra-Low-Latency Stream Rig', type: 'AV_EQUIPMENT', zoneId: 'hall-1' },
       'res-hvac-1': { id: 'res-hvac-1', name: 'IoT Climate HVAC Controller', type: 'FACILITY_CONTROL', zoneId: 'hall-1' },

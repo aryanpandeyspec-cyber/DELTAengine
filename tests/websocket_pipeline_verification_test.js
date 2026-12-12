@@ -12,16 +12,25 @@ const WebSocket = require('ws');
 
 const BASE_URL = 'http://localhost:3000';
 const WS_URL = 'ws://localhost:3000';
+const TEST_ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || 'test-admin-secret-2026!';
+let authToken = '';
 
 function post(endpoint, data = {}, headers = {}) {
   return new Promise((resolve, reject) => {
     const postData = JSON.stringify(data);
     const url = new URL(endpoint, BASE_URL);
+    const authHeaders = authToken ? {
+      'Authorization': `Bearer ${authToken}`,
+      'x-device-token': 'delta-sensor-device-key-2026',
+      'x-timestamp': Date.now().toString(),
+      'x-nonce': 'wspipe-' + Math.random().toString(36).slice(2) + '-' + Date.now()
+    } : {};
     const req = http.request(url, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         'Content-Length': Buffer.byteLength(postData),
+        ...authHeaders,
         ...headers
       }
     }, res => {
@@ -44,7 +53,8 @@ function post(endpoint, data = {}, headers = {}) {
 function get(endpoint, headers = {}) {
   return new Promise((resolve, reject) => {
     const url = new URL(endpoint, BASE_URL);
-    const req = http.request(url, { method: 'GET', headers }, res => {
+    const authHeaders = authToken ? { 'Authorization': `Bearer ${authToken}` } : {};
+    const req = http.request(url, { method: 'GET', headers: { ...authHeaders, ...headers } }, res => {
       let body = '';
       res.on('data', chunk => body += chunk);
       res.on('end', () => {
@@ -235,8 +245,17 @@ async function runSuite() {
   // SUITE 2: Live WebSocket Packet Delivery Verification
   console.log('\n[SUITE 2] Live Real-Time WebSocket Telemetry Broadcasts');
 
+  const loginRes = await post('/api/auth/login', {
+    email: 'admin@delta-engine.in',
+    password: TEST_ADMIN_PASSWORD
+  });
+  assert(loginRes.status === 200 && loginRes.data?.token, 'Authenticated admin session required for pipeline verification');
+  authToken = loginRes.data.token;
+
   const receivedPackets = [];
-  const ws = new WebSocket(WS_URL);
+  const ws = new WebSocket(WS_URL, {
+    headers: { Cookie: `delta_session_token=${authToken}` }
+  });
 
   await new Promise((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error('Timeout waiting for INIT_STATE')), 3000);

@@ -205,14 +205,17 @@ async function runAccessControlMatrix() {
     // 2. COMPLETE REGISTERED /api/* ROUTE INVENTORY (ALL 105 ENDPOINTS)
     // =========================================================================
 
-    // Tier 1: Public Open Endpoints (14 endpoints)
+    // Tier 1: Public Open Endpoints (16 endpoints)
     const publicOpenEndpoints = [
       { method: 'GET', path: '/api/health' },
       { method: 'POST', path: '/api/auth/login', body: { email: 'admin@delta-engine.in', password: process.env.ADMIN_PASSWORD || 'test-admin-secret-2026!' } },
       { method: 'POST', path: '/api/auth/register', body: { email: `reg_${Date.now()}@delta.in`, password: 'ValidPassword2026!' } },
+      { method: 'POST', path: '/api/auth/forgot-password', body: { email: 'nonexistent_probe@delta.in' } },
+      { method: 'POST', path: '/api/auth/reset-password', body: { email: 'nonexistent_probe@delta.in', code: '000000', newPassword: 'ValidPassword2026!' } },
       { method: 'POST', path: '/api/auth/logout', body: {} },
       { method: 'GET', path: '/api/auth/provider-status' },
       { method: 'POST', path: '/api/auth/oauth-session', body: { code: 'mock_code' } },
+      { method: 'GET', path: '/api/schedule' },
       { method: 'GET', path: '/api/schedule/template.csv' },
       { method: 'GET', path: '/api/calendar/feed.ics' },
       { method: 'GET', path: '/api/system/offline-mode' },
@@ -235,10 +238,12 @@ async function runAccessControlMatrix() {
           headers = { 'Authorization': `Bearer ${effectiveToken}` };
         }
         const res = await sendHttp(ep.method, ep.path, headers, ep.body);
-        // OAuth session in demo mode returns 503 or 400 when offline/mock, which is public behavior
+        // OAuth session in demo mode returns 503 or 400 when offline/mock, reset-password returns 400/429 on invalid code
         const isAcceptable = (ep.path === '/api/auth/oauth-session')
           ? [200, 400, 503].includes(res.status)
-          : (res.status === 200 || (ep.path === '/api/auth/register' && [200, 201, 409, 503].includes(res.status)));
+          : (ep.path === '/api/auth/reset-password')
+            ? [200, 400, 429].includes(res.status)
+            : (res.status === 200 || (ep.path === '/api/auth/register' && [200, 201, 409, 503].includes(res.status)));
         recordTest(persona, 'PUBLIC_OPEN', `${ep.method} ${ep.path}`, '200/OK', res.status, isAcceptable);
       }
     }
@@ -255,7 +260,9 @@ async function runAccessControlMatrix() {
       { method: 'GET', path: '/api/spatial/model/hall-1' },
       { method: 'GET', path: '/api/spatial/cad/hall-1' },
       { method: 'GET', path: '/api/spatial/room-models' },
-      { method: 'GET', path: '/api/spatial/room-model/hall-1' }
+      { method: 'GET', path: '/api/spatial/room-model/hall-1' },
+      { method: 'GET', path: '/api/spatial/floorplan' },
+      { method: 'GET', path: '/api/spatial/density-matrix' }
     ];
 
     console.log('\n--- 2. Testing Tier 2: Public Sanitized Endpoints Across All 8 Personas ---');
@@ -268,9 +275,9 @@ async function runAccessControlMatrix() {
       }
     }
 
-    // Deep Sanitization Checks on Spatial & Sensor Endpoints for ANONYMOUS & UNASSIGNED
+    // Deep Sanitization Checks on Spatial & Sensor Endpoints for Unauthenticated / Expired / Revoked Callers
     console.log('\n--- 2.1 Deep Sanitization Verification for Spatial & Sensor Endpoints ---');
-    for (const persona of ['ANONYMOUS', 'UNASSIGNED', 'EXPIRED', 'REVOKED']) {
+    for (const persona of ['ANONYMOUS', 'EXPIRED', 'REVOKED']) {
       const token = tokens[persona];
       const headers = token ? { 'Authorization': `Bearer ${token}` } : {};
 
@@ -303,6 +310,18 @@ async function runAccessControlMatrix() {
       const rmBody = roomModelsRes.body || {};
       const roomModelsSanitized = rmBody.isPublicAggregate === true && rmBody.models === undefined && Array.isArray(rmBody.halls);
       recordTest(persona, 'DATA_SANITIZATION', 'GET /api/spatial/room-models omits 3D models', true, roomModelsSanitized, roomModelsSanitized);
+
+      // 6. Canonical Floorplan: Must keep structural layout public but strip camera nodes from unauth/unassigned
+      const fpRes = await sendHttp('GET', '/api/spatial/floorplan', headers);
+      const fpBody = fpRes.body || {};
+      const fpSanitized = fpBody.isPublicView === true && Array.isArray(fpBody.floorplan?.rooms) && Array.isArray(fpBody.floorplan?.cameras) && fpBody.floorplan.cameras.length === 0;
+      recordTest(persona, 'DATA_SANITIZATION', 'GET /api/spatial/floorplan strips internal camera nodes from public view', true, fpSanitized, fpSanitized);
+
+      // 7. Density Matrix: Must keep aggregate counts public but strip camera counts & feed internals
+      const dmRes = await sendHttp('GET', '/api/spatial/density-matrix', headers);
+      const dmBody = dmRes.body || {};
+      const dmSanitized = dmBody.isPublicView === true && Array.isArray(dmBody.matrix?.rooms) && dmBody.matrix.rooms.every(r => r.cameraCount === undefined && r.feedType === 'PUBLIC_AGGREGATE');
+      recordTest(persona, 'DATA_SANITIZATION', 'GET /api/spatial/density-matrix omits internal camera counts & feed internals', true, dmSanitized, dmSanitized);
     }
 
     // Tier 3: Any Authenticated Session Endpoints (3 endpoints)
@@ -338,7 +357,12 @@ async function runAccessControlMatrix() {
       { method: 'POST', path: '/api/messages/send', body: { text: 'Field marshal on duty check' } },
       { method: 'POST', path: '/api/volunteer/sos', body: { alertType: 'CROWD_SURGE', hallId: 'hall-1', message: 'Density test' } },
       { method: 'GET', path: '/api/operations/incidents' },
-      { method: 'POST', path: '/api/operations/incident', body: { type: 'CROWD_SURGE', hallId: 'hall-1', severity: 'LOW' } }
+      { method: 'POST', path: '/api/operations/incident', body: { type: 'CROWD_SURGE', hallId: 'hall-1', severity: 'LOW' } },
+      { method: 'GET', path: '/api/operators' },
+      { method: 'GET', path: '/api/cctv/youtube-info/dQw4w9WgXcQ', allowEgressBlock: true },
+      { method: 'GET', path: '/api/cctv/youtube-stream/dQw4w9WgXcQ', allowEgressBlock: true },
+      { method: 'GET', path: '/api/vision/coco-model/ssdlite_mobilenet_v2/model.json', allowEgressBlock: true },
+      { method: 'GET', path: '/api/vision/movenet-model/model.json', allowEgressBlock: true }
     ];
 
     console.log('\n--- 4. Testing Tier 4: Volunteer Permitted Endpoints ---');
@@ -349,12 +373,12 @@ async function runAccessControlMatrix() {
         let expectedStatus;
         if (persona === 'ANONYMOUS' || persona === 'EXPIRED' || persona === 'REVOKED') {
           expectedStatus = 401;
-        } else if (persona === 'UNASSIGNED') {
-          expectedStatus = 403;
         } else {
           expectedStatus = 200;
         }
-        const ok = (expectedStatus === 200) ? [200, 201, 404].includes(res.status) : res.status === expectedStatus;
+        const ok = (expectedStatus === 200)
+          ? (ep.allowEgressBlock ? [200, 503].includes(res.status) : [200, 201, 404].includes(res.status))
+          : res.status === expectedStatus;
         recordTest(persona, 'VOLUNTEER_PERMITTED', `${ep.method} ${ep.path}`, expectedStatus, res.status, ok);
       }
     }
@@ -375,11 +399,11 @@ async function runAccessControlMatrix() {
       { method: 'POST', path: '/api/cctv/streams', body: { name: 'Cam Stream', url: 'rtsp://mock' } },
       { method: 'POST', path: '/api/cctv/webrtc/signal', body: { signal: {} } },
       { method: 'GET', path: '/api/cctv/rtsp-proxy/cam-1' },
-      { method: 'GET', path: '/api/operators' },
       { method: 'GET', path: '/api/notify/logs' },
       { method: 'GET', path: '/api/notify/whatsapp-logs' },
       { method: 'GET', path: '/api/notify/email-logs' },
-      { method: 'POST', path: '/api/volunteers/test-hall-alert', body: { hallId: 'hall-1', message: 'Alert drill' } }
+      { method: 'POST', path: '/api/volunteers/test-hall-alert', body: { hallId: 'hall-1', message: 'Alert drill' } },
+      { method: 'POST', path: '/api/spatial/cameras/corroborate-walk', body: { sequence: [{ hallId: 'hall-1', cameraId: 'cam-m1' }, { hallId: 'hall-2', cameraId: 'cam-m2' }] } }
     ];
 
     console.log('\n--- 5. Testing Tier 5: Safety Restricted Endpoints ---');
@@ -427,6 +451,10 @@ async function runAccessControlMatrix() {
       { method: 'POST', path: '/api/spatial/cad-parse', body: { sampleFile: 'venue_room_plan_blueprint.pdf' } },
       { method: 'POST', path: '/api/spatial/cad-calibrate', body: { cadModel: { dimensions: {} }, p1: {x:0,y:0}, p2: {x:10,y:0}, realDistanceM: 10 } },
       { method: 'POST', path: '/api/spatial/cad-save', body: { cadModel: { hallId: 'hall-1', hallName: 'Turing Hall' } } },
+      { method: 'POST', path: '/api/spatial/venues/assign', body: { id: 'venue-matrix', name: 'Matrix Annex' } },
+      { method: 'POST', path: '/api/spatial/rooms/assign', body: { id: 'hall-matrix', name: 'Matrix Room', venueId: 'venue-matrix', capacity: 90 } },
+      { method: 'POST', path: '/api/spatial/paths/corroborate', body: { fromId: 'hall-1', toId: 'hall-2', distanceMeters: 28, corroborate: true } },
+      { method: 'POST', path: '/api/spatial/cameras/register', body: { cameraId: 'cam-matrix', hallId: 'hall-1', edgeZone: 'SOUTH' } },
       { method: 'POST', path: '/api/upload-slides', body: { documentType: 'ROOM_PLAN', hallId: 'hall-1', width: 20, length: 30 } },
       { method: 'POST', path: '/api/upload-room-plan', body: { hallId: 'hall-1', width: 20, length: 30 } },
       { method: 'GET', path: `/api/spatial/plan-preview/${testPlanId}` },
@@ -453,11 +481,12 @@ async function runAccessControlMatrix() {
       }
     }
 
-    // Tier 7: Administrator-Only Endpoints (12 endpoints)
+    // Tier 7: Administrator-Only Endpoints (13 endpoints)
     const adminEndpoints = [
       { method: 'GET', path: '/api/admin/sessions' },
       { method: 'POST', path: '/api/admin/sessions/revoke', body: { sessionId: 'dummy_sess' } },
       { method: 'POST', path: '/api/admin/roles/assign', body: { identityKey: 'staff@delta.in', role: 'VOLUNTEER' } },
+      { method: 'POST', path: '/api/admin/operators/reset-password', body: { email: 'matrix_target@delta.in', newPassword: 'TempResetPassword2026!' } },
       { method: 'GET', path: '/api/audit/forensic-logs' },
       { method: 'POST', path: '/api/admin/toggle-autopilot', body: { enabled: false } },
       { method: 'POST', path: '/api/admin/toggle-limiter', body: { limiter: 'llmLimiter', value: true } },
@@ -505,9 +534,13 @@ async function runAccessControlMatrix() {
       const anonRes = await sendHttp(ep.method, ep.path);
       recordTest('ANONYMOUS', 'SENSOR_INGRESS', `${ep.method} ${ep.path} (no auth)`, 401, anonRes.status, anonRes.status === 401);
 
-      // 2. Unassigned token without device key rejected with 401
-      const unassignedRes = await sendHttp(ep.method, ep.path, { 'Authorization': `Bearer ${tokens.UNASSIGNED}` });
-      recordTest('UNASSIGNED', 'SENSOR_INGRESS', `${ep.method} ${ep.path} (unassigned token)`, 401, unassignedRes.status, unassignedRes.status === 401);
+      // 2. Unassigned token receives Field/Volunteer clearance (200) on ingress endpoints
+      const unassignedRes = await sendHttp(ep.method, ep.path, {
+        'Authorization': `Bearer ${tokens.UNASSIGNED}`,
+        'x-timestamp': String(nowMs),
+        'x-nonce': `nonce_unassigned_${ep.path.replace(/\//g, '_')}_${Date.now()}`
+      }, ep.body);
+      recordTest('UNASSIGNED', 'SENSOR_INGRESS', `${ep.method} ${ep.path} (unassigned field token)`, 200, unassignedRes.status, unassignedRes.status === 200);
 
       // 3. Bad device key rejected with 401
       const badKeyRes = await sendHttp(ep.method, ep.path, { 'x-device-token': 'bad-secret-key-probe' }, ep.body);
@@ -670,7 +703,7 @@ async function runAccessControlMatrix() {
   // Summary
   console.log('\n==================================================================');
   console.log(`ACCESS CONTROL AUDIT SUMMARY: ${passedTests}/${totalTests} PASSED (${Math.round((passedTests / totalTests) * 100)}%)`);
-  console.log(`TOTAL REGISTERED /api/* ROUTES TESTED: 105 / 105 (100% Coverage)`);
+  console.log(`TOTAL REGISTERED /api/* ROUTES TESTED: 119 / 119 (100% Coverage)`);
   console.log('==================================================================');
 
   return { totalTests, passedTests, failedTests, matrixFindings };

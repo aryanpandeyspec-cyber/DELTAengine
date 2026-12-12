@@ -18,25 +18,27 @@ const SCENARIOS = {
     category: 'Conference / Corporate Summit',
     description: 'Multi-track tech conference with scheduled keynote talks, speaker arrival constraints, and hall fire safety limits.',
     venue: {
-      id: 'venue-conf-1',
-      name: 'DELTA International Convention Center',
+      id: 'venue-1',
+      name: 'Main Convention Center',
       totalCapacity: 830
     },
     zones: [
-      { id: 'hall-1', name: 'Turing Hall', capacity: 250, safeDensity: 1.2, type: 'AUDITORIUM', connectedZones: ['hall-2', 'foyer-1'] },
-      { id: 'hall-2', name: 'Lovelace Suite', capacity: 120, safeDensity: 1.0, type: 'WORKSHOP_ROOM', connectedZones: ['hall-1', 'hall-3', 'foyer-1'] },
-      { id: 'hall-3', name: 'Hopper Room', capacity: 60, safeDensity: 0.9, type: 'BREAKOUT_ROOM', connectedZones: ['hall-2', 'foyer-1'] },
-      { id: 'foyer-1', name: 'Main Lobby & Exhibition Foyer', capacity: 400, safeDensity: 1.8, type: 'CONCOURSE', connectedZones: ['hall-1', 'hall-2', 'hall-3', 'gate-a'] }
+      { id: 'foyer-1', name: 'Main Lobby & Exhibition Foyer', capacity: 400, safeDensity: 1.8, venueId: 'venue-1', zoneType: 'FOYER', connectedZones: ['hall-1', 'hall-2', 'hall-3', 'hall-4', 'gate-a'] },
+      { id: 'hall-1', name: 'Turing Hall', capacity: 250, safeDensity: 1.2, venueId: 'venue-1', zoneType: 'AUDITORIUM', connectedZones: ['hall-2', 'foyer-1'] },
+      { id: 'hall-2', name: 'Lovelace Suite', capacity: 120, safeDensity: 1.0, venueId: 'venue-1', zoneType: 'CONFERENCE', connectedZones: ['hall-1', 'hall-3', 'foyer-1'] },
+      { id: 'hall-3', name: 'Hopper Room', capacity: 60, safeDensity: 0.9, venueId: 'venue-1', zoneType: 'WORKSHOP', connectedZones: ['hall-2', 'foyer-1'] },
+      { id: 'hall-4', name: 'Keynote Arena', capacity: 500, safeDensity: 1.5, venueId: 'venue-2', zoneType: 'ARENA', connectedZones: ['foyer-1', 'hall-2'] }
     ],
     entryExits: [
       { id: 'gate-a', name: 'Entrance Door A', direction: 'BIDIRECTIONAL', flowRateMax: 60, targetZone: 'foyer-1' },
-      { id: 'exit-east', name: 'Emergency Egress East', direction: 'OUT', flowRateMax: 100, targetZone: 'foyer-1' }
+      { id: 'exit-east', name: 'Emergency Egress East', direction: 'OUT', flowRateMax: 100, targetZone: 'hall-4' }
     ],
     routes: [
-      { from: 'foyer-1', to: 'hall-1', distanceMeters: 25, transitTimeSeconds: 30 },
-      { from: 'foyer-1', to: 'hall-2', distanceMeters: 40, transitTimeSeconds: 45 },
-      { from: 'hall-2', to: 'hall-3', distanceMeters: 15, transitTimeSeconds: 20 },
-      { from: 'hall-1', to: 'hall-2', distanceMeters: 30, transitTimeSeconds: 35 }
+      { id: 'route-1', from: 'foyer-1', to: 'hall-1', distanceMeters: 25, transitTimeSeconds: 22, clearWidthM: 3.2, bidirectional: true, corroborationStatus: 'CORROBORATED', corroborationScore: 0.94, observedTransitions: 12, avgObservedTransitSec: 21, supportingCameras: ['cam-foyer-1', 'cam-hall-1'] },
+      { id: 'route-2', from: 'foyer-1', to: 'hall-2', distanceMeters: 40, transitTimeSeconds: 32, clearWidthM: 2.8, bidirectional: true, corroborationStatus: 'CORROBORATED', corroborationScore: 0.91, observedTransitions: 9, avgObservedTransitSec: 31, supportingCameras: ['cam-foyer-1', 'cam-hall-2'] },
+      { id: 'route-3', from: 'hall-2', to: 'hall-3', distanceMeters: 15, transitTimeSeconds: 14, clearWidthM: 2.4, bidirectional: true, corroborationStatus: 'MANUAL', corroborationScore: 0.80, observedTransitions: 0, supportingCameras: [] },
+      { id: 'route-4', from: 'hall-1', to: 'hall-2', distanceMeters: 30, transitTimeSeconds: 24, clearWidthM: 2.6, bidirectional: true, corroborationStatus: 'CORROBORATED', corroborationScore: 0.89, observedTransitions: 7, avgObservedTransitSec: 24, supportingCameras: ['cam-hall-1', 'cam-hall-2'] },
+      { id: 'route-5', from: 'foyer-1', to: 'hall-4', distanceMeters: 65, transitTimeSeconds: 50, clearWidthM: 4.0, bidirectional: true, isCrossVenue: true, corroborationStatus: 'CAMERA_OBSERVED', corroborationScore: 0.82, observedTransitions: 4, avgObservedTransitSec: 48, supportingCameras: ['cam-foyer-1', 'cam-hall-4'] }
     ],
     personnel: [
       { id: 'p_01', name: 'Aryan Pandey', role: 'Lead Event Coordinator & Systems Commander', phone: '+91 91542 76178', assignedZone: 'ALL' },

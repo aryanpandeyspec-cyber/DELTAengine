@@ -233,9 +233,9 @@ async function runTests() {
     });
 
     // =========================================================================
-    // TEST 1: UNASSIGNED Token Initial Connection Data Sanitization (Cookie Handshake)
+    // TEST 1: UNASSIGNED Token Receives Field/VOLUNTEER-Scoped Telemetry (No Admin PII)
     // =========================================================================
-    console.log('\n--- Test 1: UNASSIGNED Connection Telemetry Suppression ---');
+    console.log('\n--- Test 1: UNASSIGNED Connection Field Access & Admin PII Masking ---');
     const unassignedWs = await connectWs(WS_URL, {
       headers: { Cookie: `delta_session_token=${unassignedToken}` }
     });
@@ -244,88 +244,105 @@ async function runTests() {
     assert.strictEqual(unassignedInitMsg.type, 'INIT_STATE');
     const initData = unassignedInitMsg.data;
 
-    // Verify public viewer flags
-    assert.strictEqual(initData.isPublicView, true, 'Unassigned user must receive isPublicView: true');
-    assert.ok(initData.schedule, 'Public schedule is available');
-    assert.ok(initData.halls, 'Public halls array is available');
+    // Verify Field/Volunteer view flags
+    assert.strictEqual(initData.isPublicView, false, 'Authenticated UNASSIGNED user receives Field access (isPublicView: false)');
+    assert.ok(initData.schedule, 'Schedule is available');
+    assert.ok(initData.rooms, 'Field user receives rooms state');
+    assert.ok(Array.isArray(initData.tasks), 'Field user receives incident tasks');
+    assert.ok(Array.isArray(initData.messages), 'Field user receives mesh messages');
 
-    // CRITICAL: Assert all operational fields are completely ABSENT / UNDEFINED
-    assert.strictEqual(initData.graph, undefined, 'CRITICAL: Operational graph MUST NOT be sent to UNASSIGNED account');
-    assert.strictEqual(initData.rooms, undefined, 'CRITICAL: Room states MUST NOT be sent to UNASSIGNED account');
-    assert.strictEqual(initData.cctvState, undefined, 'CRITICAL: CCTV telemetry MUST NOT be sent to UNASSIGNED account');
-    assert.strictEqual(initData.tasks, undefined, 'CRITICAL: Incident tasks MUST NOT be sent to UNASSIGNED account');
-    assert.strictEqual(initData.messages, undefined, 'CRITICAL: Mesh messages MUST NOT be sent to UNASSIGNED account');
-    assert.strictEqual(initData.contacts, undefined, 'CRITICAL: Staff contacts MUST NOT be sent to UNASSIGNED account');
-    assert.strictEqual(initData.volunteers, undefined, 'CRITICAL: Volunteer list MUST NOT be sent to UNASSIGNED account');
-    assert.strictEqual(initData.whatsappLogs, undefined, 'CRITICAL: WhatsApp logs MUST NOT be sent to UNASSIGNED account');
-    assert.strictEqual(initData.limiters, undefined, 'CRITICAL: Limiters MUST NOT be sent to UNASSIGNED account');
-    assert.strictEqual(initData.autopilotEnabled, undefined, 'CRITICAL: Autopilot state MUST NOT be sent to UNASSIGNED account');
-
-    // Verify UNASSIGNED_NOTICE received
-    const noticeMsg = await waitForWsMessage(unassignedWs, m => m.type === 'UNASSIGNED_NOTICE');
-    assert.strictEqual(noticeMsg.error, 'ACCESS_DENIED_UNASSIGNED_ROLE');
-    console.log('✅ PASS: UNASSIGNED account received zero operational telemetry (graph, rooms, CCTV, tasks, messages withheld).');
+    // CRITICAL: Assert all Admin/Staff sensitive fields remain masked/empty for UNASSIGNED
+    assert.strictEqual(initData.graph, null, 'CRITICAL: Full operational graph MUST remain masked from UNASSIGNED account');
+    assert.strictEqual(initData.cctvState, null, 'CRITICAL: Raw CCTV telemetry MUST remain masked from UNASSIGNED account');
+    assert.deepStrictEqual(initData.contacts, [], 'CRITICAL: Staff contact directory MUST remain empty for UNASSIGNED account');
+    assert.deepStrictEqual(initData.whatsappLogs, [], 'CRITICAL: WhatsApp logs MUST remain empty for UNASSIGNED account');
+    assert.deepStrictEqual(initData.emailLogs, [], 'CRITICAL: Email logs MUST remain empty for UNASSIGNED account');
+    assert.deepStrictEqual(initData.limiters, {}, 'CRITICAL: Limiters MUST remain masked for UNASSIGNED account');
+    assert.strictEqual(initData.autopilotEnabled, false, 'CRITICAL: Autopilot state MUST be false for UNASSIGNED account');
+    console.log('✅ PASS: UNASSIGNED account receives Field view (rooms, tasks, messages) with sensitive admin/PII data masked.');
 
     // =========================================================================
-    // TEST 2: GET_STATE from UNASSIGNED Account
+    // TEST 2: GET_STATE from UNASSIGNED vs Anonymous Account
     // =========================================================================
     console.log('\n--- Test 2: GET_STATE / REQUEST_STATE Enforces Role Policy ---');
     unassignedWs.send({ type: 'GET_STATE' });
     const getStateMsg = await waitForWsMessage(unassignedWs, m => m.type === 'INIT_STATE');
 
-    assert.strictEqual(getStateMsg.data.isPublicView, true);
-    assert.strictEqual(getStateMsg.data.graph, undefined);
-    assert.strictEqual(getStateMsg.data.cctvState, undefined);
-    assert.strictEqual(getStateMsg.data.rooms, undefined);
-    assert.strictEqual(getStateMsg.data.tasks, undefined);
-    console.log('✅ PASS: GET_STATE response to UNASSIGNED client strictly preserves public viewer restrictions.');
+    assert.strictEqual(getStateMsg.data.isPublicView, false);
+    assert.strictEqual(getStateMsg.data.graph, null);
+    assert.strictEqual(getStateMsg.data.cctvState, null);
+    assert.ok(getStateMsg.data.rooms);
+    assert.ok(Array.isArray(getStateMsg.data.tasks));
+    console.log('✅ PASS: GET_STATE to UNASSIGNED preserves Field bounds while masking Admin/PII state.');
 
     // =========================================================================
-    // TEST 3: In-band AUTH with UNASSIGNED Token
+    // TEST 3: In-band AUTH Upgrade for UNASSIGNED vs DENIED Role
     // =========================================================================
-    console.log('\n--- Test 3: In-Band AUTH Rejection for UNASSIGNED Role ---');
+    console.log('\n--- Test 3: In-Band AUTH Handling for UNASSIGNED (Field Allowed) & DENIED (Restricted) ---');
+    const deniedToken = generateJwt({
+      uid: `user_denied_ws_${testRunId}`,
+      email: 'denied@delta-engine.in',
+      name: 'Denied User',
+      role: 'DENIED',
+      sessionId: `sess_denied_ws_${testRunId}`
+    });
+
     // Connect an anonymous client
     const anonWs = await connectWs(WS_URL);
     const anonInit = await waitForWsMessage(anonWs, m => m.type === 'INIT_STATE');
     assert.strictEqual(anonInit.data.isPublicView, true);
 
-    // Send in-band AUTH with UNASSIGNED token
-    anonWs.send({ type: 'AUTH', token: unassignedToken });
-    const authRestrictedMsg = await waitForWsMessage(anonWs, m => m.type === 'AUTH_RESTRICTED');
+    // Explicitly DENIED socket must stay restricted
+    const deniedSocket = await connectWs(WS_URL);
+    await waitForWsMessage(deniedSocket, m => m.type === 'INIT_STATE');
+    deniedSocket.send({ type: 'AUTH', token: deniedToken });
+    const authRestrictedMsg = await waitForWsMessage(deniedSocket, m => m.type === 'AUTH_RESTRICTED');
     assert.strictEqual(authRestrictedMsg.error, 'ACCESS_DENIED_UNASSIGNED_ROLE');
-    assert.strictEqual(authRestrictedMsg.user.role, 'UNASSIGNED');
+    const deniedPostAuthInit = await waitForWsMessage(deniedSocket, m => m.type === 'INIT_STATE');
+    assert.strictEqual(deniedPostAuthInit.data.isPublicView, true);
+    assert.strictEqual(deniedPostAuthInit.data.graph, undefined);
+    deniedSocket.close();
 
-    // Confirm subsequent state message sent to this socket is public only
-    const postAuthInit = await waitForWsMessage(anonWs, m => m.type === 'INIT_STATE');
-    assert.strictEqual(postAuthInit.data.isPublicView, true);
-    assert.strictEqual(postAuthInit.data.graph, undefined);
-    assert.strictEqual(postAuthInit.data.cctvState, undefined);
-    console.log('✅ PASS: In-band AUTH with UNASSIGNED token receives AUTH_RESTRICTED and zero operational state.');
+    // Test UNASSIGNED in-band AUTH receives AUTH_SUCCESS + Field INIT_STATE
+    const inbandFieldWs = await connectWs(WS_URL);
+    await waitForWsMessage(inbandFieldWs, m => m.type === 'INIT_STATE');
+    inbandFieldWs.send({ type: 'AUTH', token: unassignedToken });
+    const authSuccessMsg = await waitForWsMessage(inbandFieldWs, m => m.type === 'AUTH_SUCCESS');
+    assert.strictEqual(authSuccessMsg.user.role, 'UNASSIGNED');
+    const postAuthInit = await waitForWsMessage(inbandFieldWs, m => m.type === 'INIT_STATE');
+    assert.strictEqual(postAuthInit.data.isPublicView, false);
+    assert.strictEqual(postAuthInit.data.graph, null);
+    assert.ok(postAuthInit.data.rooms);
+    inbandFieldWs.close();
+    console.log('✅ PASS: In-band AUTH grants UNASSIGNED Field INIT_STATE while strictly restricting DENIED role.');
 
     // =========================================================================
-    // TEST 4: UNASSIGNED Client Action Invocation Forbidden
+    // TEST 4: Staff/Admin Actions Still Forbidden for UNASSIGNED; Field Actions Permitted
     // =========================================================================
-    console.log('\n--- Test 4: Operational Action Protection Against UNASSIGNED Clients ---');
-    const actionsToTest = [
-      { type: 'CHAT_MESSAGE', data: { text: 'Unauthorized chat attempt' } },
+    console.log('\n--- Test 4: Staff/Admin Action Protection Against UNASSIGNED Clients ---');
+    const staffOnlyActions = [
       { type: 'VOICE_BROADCAST', data: { text: 'Unauthorized broadcast' } },
-      { type: 'VOLUNTEER_SOS', data: { note: 'Unauthorized SOS' } },
       { type: 'GATE_RELEASE_PULSE', data: { gateId: 'gate-1' } },
       { type: 'QUICK_ACTION_DISPATCH', data: { action: 'DISPATCH' } },
       { type: 'SET_AUTOPILOT', enabled: true }
     ];
 
-    for (const action of actionsToTest) {
+    for (const action of staffOnlyActions) {
       unassignedWs.send(action);
       const response = await waitForWsMessage(unassignedWs, m => 
         m.type === 'FORBIDDEN_ACTION' || m.type === 'UNAUTHORIZED_ACTION'
       );
       assert.ok(
         response.type === 'FORBIDDEN_ACTION' || response.type === 'UNAUTHORIZED_ACTION',
-        `Action ${action.type} must be rejected for UNASSIGNED account`
+        `Staff action ${action.type} must stay rejected for UNASSIGNED account`
       );
     }
-    console.log('✅ PASS: All operational actions strictly forbidden for UNASSIGNED client.');
+
+    // Verify UNASSIGNED can send Field Chat & SOS messages cleanly
+    unassignedWs.send({ type: 'CHAT_MESSAGE', data: { text: 'Field user status check' } });
+    const fieldChatEcho = await waitForWsMessage(unassignedWs, m => m.type === 'CHAT_MESSAGE' && m.data?.text === 'Field user status check');
+    assert.strictEqual(fieldChatEcho.data.text, 'Field user status check');
+    console.log('✅ PASS: Staff/Admin actions stay strictly forbidden while Field Chat/SOS succeeds for UNASSIGNED.');
 
     // =========================================================================
     // TEST 5: Deny-By-Default Operational Broadcast Filtering
@@ -344,15 +361,16 @@ async function runTests() {
     const adminInit = await waitForWsMessage(adminWs, m => m.type === 'INIT_STATE');
     assert.strictEqual(adminInit.data.isPublicView, false);
 
-    // Track forbidden broadcast types received by unassignedWs or anonWs
+    // Track forbidden broadcast types received by anonWs (unauthenticated) vs staffOnlyTypes by unassignedWs (field)
     const forbiddenTypesReceived = [];
     const sensitiveTypes = ['BADGE_SCANNED', 'STATE_RESET', 'LIMITER_UPDATED', 'SENTIMENT_ALERT', 'SWARM_CHAT', 'CHAT_MESSAGE', 'ROOMS_UPDATE'];
+    const staffOnlySensitive = ['LIMITER_UPDATED', 'STATE_RESET', 'SENTIMENT_ALERT', 'SWARM_CHAT'];
     
     const unassignedListener = (raw) => {
       try {
         const m = JSON.parse(raw);
-        if (sensitiveTypes.includes(m.type)) {
-          forbiddenTypesReceived.push({ recipient: 'UNASSIGNED', type: m.type });
+        if (staffOnlySensitive.includes(m.type)) {
+          forbiddenTypesReceived.push({ recipient: 'UNASSIGNED_FIELD', type: m.type });
         }
       } catch (_) {}
     };

@@ -2104,12 +2104,18 @@ td.drag-over {
 }
 
 /* Sentiment live feed item */
+.sentiment-ticker {
+  margin-top: 14px;
+  padding-top: 4px;
+}
+
 .ticker-box {
   border: 2px solid #000;
   border-radius: 8px;
   background-color: #faf9f6;
-  padding: 10px;
-  height: 48px;
+  padding: 8px 12px;
+  min-height: 44px;
+  height: auto;
   display: flex;
   align-items: center;
   overflow: hidden;
@@ -2118,14 +2124,15 @@ td.drag-over {
 
 .ticker-item {
   font-family: var(--font-main);
-  font-size: 0.85rem;
+  font-size: 0.84rem;
   font-weight: 700;
-  animation: scrollTicker 12s infinite linear;
   white-space: nowrap;
+  padding-left: 100%;
+  animation: scrollTicker 14s infinite linear;
 }
 
 @keyframes scrollTicker {
-  0% { transform: translateX(100%); }
+  0% { transform: translateX(0); }
   100% { transform: translateX(-100%); }
 }
 
@@ -3603,6 +3610,45 @@ input:checked + .slider:before {
   pointer-events: none !important;
   z-index: 10 !important;
   background: transparent !important;
+}
+
+.cctv-center-play-btn {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  width: 62px;
+  height: 62px;
+  border-radius: 50%;
+  background: rgba(15, 23, 42, 0.62);
+  color: #ffffff;
+  border: 2px solid rgba(255, 255, 255, 0.85);
+  box-shadow: 0 4px 18px rgba(0, 0, 0, 0.45);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 1.55rem;
+  line-height: 1;
+  cursor: pointer;
+  z-index: 15;
+  opacity: 0.35;
+  backdrop-filter: blur(4px);
+  transition: opacity 0.18s ease, transform 0.18s ease, background 0.18s ease;
+}
+
+.cctv-canvas-frame:hover .cctv-center-play-btn,
+.cctv-center-play-btn:focus-visible,
+.cctv-center-play-btn.is-paused {
+  opacity: 0.95;
+}
+
+.cctv-center-play-btn:hover {
+  background: rgba(239, 68, 68, 0.9);
+  transform: translate(-50%, -50%) scale(1.07);
+}
+
+.cctv-center-play-btn.hidden {
+  display: none !important;
 }
 
 .cctv-camera-action-bar {
@@ -5170,6 +5216,9 @@ input:checked + .slider:before {
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
+  flex: 1 1 auto;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .spatial-select-field {
@@ -5180,6 +5229,90 @@ input:checked + .slider:before {
   font-size: 0.8rem;
   background: #fff;
   font-family: var(--font-mono, monospace);
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Unified Multi-Venue Topology & Corroborator Responsive Controls */
+.fp-actions-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.fp-action-box {
+  background: #ffffff;
+  border: 2px solid #000000;
+  border-radius: 8px;
+  padding: 10px 12px;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+  box-shadow: 2px 2px 0px #000000;
+}
+
+.fp-corroborate-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 68px;
+  gap: 6px;
+  min-width: 0;
+}
+
+/* Balanced Multi-Venue Population Density Charts Grid */
+.density-charts-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+@media (min-width: 720px) {
+  .density-charts-grid .density-screen-card:last-child:nth-child(odd) {
+    grid-column: 1 / -1;
+  }
+}
+
+@media (max-width: 1100px) {
+  .app-layout {
+    width: 100% !important;
+    max-width: 100% !important;
+    padding: 0 8px !important;
+    overflow-x: hidden !important;
+  }
+  .app-workspace {
+    width: 100% !important;
+    max-width: 100% !important;
+    overflow-x: clip !important;
+  }
+  .dash-card, .card-header, .card-body {
+    max-width: 100% !important;
+    min-width: 0 !important;
+    box-sizing: border-box !important;
+  }
+}
+
+@media (max-width: 760px) {
+  .fp-actions-grid {
+    grid-template-columns: 1fr;
+  }
+  .fp-corroborate-row {
+    grid-template-columns: 1fr;
+  }
+  .density-charts-grid {
+    grid-template-columns: 1fr;
+  }
+  .spatial-select-group {
+    width: 100%;
+  }
+  .spatial-select-field {
+    width: 100%;
+  }
+  #spatial-cad-mount {
+    height: 440px !important;
+    min-height: 380px !important;
+  }
 }
 
 /* NEUBRUTALISM TRIPOINT INVERSUS HARDWARE CURSOR (ZERO TRAIL, ZERO OVERHEAD) */

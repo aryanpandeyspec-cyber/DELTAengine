@@ -14,6 +14,7 @@
     rel="stylesheet">
   <link rel="stylesheet" href="app.css">
   <script src="components/customCursor.js"></script>
+  <script src="components/unifiedFloorplanRenderer.js"></script>
 
   <style>
     /* Signage TV Dedicated Neubrutalist TV Display Styles */
@@ -610,16 +611,6 @@
 </head>
 
 <body class="signage-tv-body">
-  <!-- GLOBAL OPERATING MODE & DATA SOURCE PROVENANCE NEUBRUTALIST BANNER -->
-  <div id="delta-mode-banner" class="delta-mode-banner mode-demo" style="background:#fee2e2; border-bottom:3px solid #000; padding:6px 16px; font-family:'Space Grotesk',sans-serif; font-size:11px; font-weight:800; display:flex; justify-content:space-between; align-items:center; z-index:9999; flex-wrap:wrap; gap:6px;">
-    <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
-      <span class="delta-mode-badge" style="background:#ef4444; color:#fff; padding:2px 8px; border:1.5px solid #000; border-radius:4px;">MODE: DEMO_MODE</span>
-      <span class="delta-provenance-badge" style="background:#fef08a; color:#854d0e; padding:2px 8px; border:1.5px solid #000; border-radius:4px;">SOURCE: SYNTHETIC</span>
-      <span class="delta-egress-badge" style="background:#fff; color:#000; padding:2px 8px; border:1.5px solid #000; border-radius:4px;">CLOUD EGRESS: BLOCKED</span>
-    </div>
-    <div style="font-size:10px; color:#4b5563; font-weight:700;">PUBLIC AUDITORIUM DISPLAY • READ-ONLY VIEW</div>
-  </div>
-
   <!-- Neubrutalist Grid Background overlay matching main website -->
   <div class="grid-overlay"></div>
 
@@ -869,6 +860,15 @@
             <span>Perception Engine: <strong style="color:#000;">IoT Laser ToF + CCTV Eulerian AI</strong></span>
           </div>
         </div>
+
+        <!-- Identical Multi-Venue Floorplan & Wayfinding Display -->
+        <div style="margin-top:16px;">
+          <div style="font-size:0.82rem; font-weight:900; font-family:var(--font-mono, monospace); color:#0f172a; margin-bottom:6px; display:flex; justify-content:space-between; align-items:center;">
+            <span>🗺️ IDENTICAL CAMPUS FLOORPLAN &amp; CORROBORATED ROUTES</span>
+            <span style="font-size:0.72rem; color:#2563eb;">OFFLINE SYNCED</span>
+          </div>
+          <div id="signage-unified-floorplan-mount"></div>
+        </div>
       </section>
 
       <!-- RIGHT COLUMN: UPCOMING SESSIONS & WAYFINDING -->
@@ -1005,14 +1005,6 @@
     if (btnOpenLive) btnOpenLive.addEventListener('click', showLiveKiosk);
     if (btnHeroLaunch) btnHeroLaunch.addEventListener('click', showLiveKiosk);
     if (btnShowComingSoon) btnShowComingSoon.addEventListener('click', showComingSoon);
-
-    // Default to live TV kiosk mode on load (unless info/overview is explicitly requested)
-    const urlParams = new URLSearchParams(window.location.search);
-    if (urlParams.get('info') === '1' || urlParams.get('overview') === '1') {
-      showComingSoon();
-    } else {
-      showLiveKiosk();
-    }
 
     // --- REAL-TIME SIGNAGE PORTAL CONTROLLER ---
     let activeHallId = new URLSearchParams(window.location.search).get('hall') || 'hall-1';
@@ -1182,25 +1174,22 @@
       renderSignageCoordinators();
     }
 
-    // Dynamic Hall-Targeted Coordinator Directory
-    const defaultSignageVolunteers = [
-      { name: 'Suryansh', role: 'Entrance & Crowd Lead', assignedHallId: 'hall-1', status: 'ON DUTY', icon: '🚪' },
-      { name: 'Shahid', role: 'Stage & Operations Coordinator', assignedHallId: 'hall-2', status: 'ON DUTY', icon: '🎤' },
-      { name: 'Aryan Pandey', role: 'Lead Systems Commander', assignedHallId: 'ALL', status: 'COMMAND DESK', icon: '🖥️' }
-    ];
-
     function renderSignageCoordinators() {
       const container = document.getElementById('signage-assigned-coordinators');
       if (!container) return;
 
-      const list = (volunteersData && volunteersData.length > 0) ? volunteersData : defaultSignageVolunteers;
-      
+      const list = Array.isArray(volunteersData) ? volunteersData : [];
+
       const filtered = list.filter(v => {
         const h = (v.assignedHallId || v.hall || v.assignedZone || '').toLowerCase();
         return h === 'all' || h.includes('all') || h.includes('central') || h.includes(activeHallId.toLowerCase());
       });
 
       const displayList = filtered.length > 0 ? filtered : list;
+      if (displayList.length === 0) {
+        container.innerHTML = `<div style="font-size:0.78rem; color:#64748b; font-weight:700;">Command desk synced — no marshals currently assigned to ${escapeHtml(activeHallId)}.</div>`;
+        return;
+      }
 
       container.innerHTML = displayList.map(v => {
         const isCentral = (v.assignedHallId === 'ALL' || (v.hall && v.hall.includes('ALL')) || (v.role && v.role.includes('Commander')) || (v.role && v.role.includes('Systems')));
@@ -1440,18 +1429,6 @@
       signageWs.onmessage = (event) => {
         try {
           const payload = JSON.parse(event.data);
-          if (payload.type === 'INIT_STATE' || payload.type === 'OPERATING_MODE_CHANGE') {
-            const mode = payload.data?.operatingMode || payload.data?.mode;
-            const prov = payload.data?.dataProvenance || payload.data?.provenance;
-            const b = document.getElementById('delta-mode-banner');
-            if (b && mode) {
-              const mb = b.querySelector('.delta-mode-badge');
-              const pb = b.querySelector('.delta-provenance-badge');
-              if (mb) mb.textContent = `MODE: ${mode}`;
-              if (pb && prov) pb.textContent = `SOURCE: ${prov}`;
-              b.style.background = mode === 'DEMO_MODE' ? '#fee2e2' : (mode === 'SHADOW_MODE' ? '#fef9c3' : '#dcfce7');
-            }
-          }
           if (payload.type === 'INIT_STATE') {
             graphData = payload.data.graph;
             scheduleData = payload.data.schedule;
@@ -1460,6 +1437,13 @@
             volunteersData = payload.data.volunteers || [];
             renderSignage();
             renderSignageCoordinators();
+            if (payload.data.floorplan && window.DeltaUnifiedFloorplan) {
+              window.DeltaUnifiedFloorplan.applyFloorplanPayload(payload.data.floorplan);
+            }
+          } else if (payload.type === 'PUBLIC_FLOORPLAN_UPDATE' || payload.type === 'FLOORPLAN_TOPOLOGY_UPDATE') {
+            if (payload.data?.floorplan && window.DeltaUnifiedFloorplan) {
+              window.DeltaUnifiedFloorplan.applyFloorplanPayload(payload.data.floorplan);
+            }
           } else if (payload.type === 'SCHEDULE_HEALED' || payload.type === 'SCHEDULE_UPDATED' || payload.type === 'SCHEDULE_UPDATE' || payload.type === 'PUBLIC_SCHEDULE_UPDATE') {
             const prev = scheduleData;
             graphData = payload.data.graph || graphData;
@@ -1488,11 +1472,13 @@
               }
               renderRealCapacityGauge(payload.data.capacity);
             }
+            if (window.DeltaUnifiedFloorplan) window.DeltaUnifiedFloorplan.syncFromServer();
           } else if (payload.type === 'GATE_MESH_UPDATE') {
             if (payload.data.hallId === activeHallId) {
               currentOccupancy = payload.data.netOccupancy ?? currentOccupancy;
               renderRealCapacityGauge();
             }
+            if (window.DeltaUnifiedFloorplan) window.DeltaUnifiedFloorplan.syncFromServer();
           } else if (payload.type === 'DOOR_TRIGGER') {
             if (payload.data.hallId === activeHallId) {
               currentOccupancy = payload.data.occupancy ?? (currentOccupancy + 1);
@@ -1625,6 +1611,35 @@
     function clearEmergencySignageInversion() {
       const overlay = document.getElementById('signage-emergency-overlay');
       if (overlay) overlay.remove();
+    }
+
+    let signageFloorplanRenderer = null;
+    if (window.DeltaUnifiedFloorplan) {
+      signageFloorplanRenderer = window.DeltaUnifiedFloorplan.mount('#signage-unified-floorplan-mount', {
+        theme: 'kiosk',
+        compact: true,
+        showCameras: false,
+        highlightRoomId: activeHallId,
+        onSelectRoom: (r) => {
+          activeHallId = r.id;
+          const picker = document.getElementById('venue-picker');
+          if (picker) picker.value = r.id;
+          if (signageFloorplanRenderer) signageFloorplanRenderer.setHighlightRoom(r.id);
+          renderSignage();
+        }
+      });
+      window.DeltaUnifiedFloorplan.syncFromServer();
+    }
+    document.getElementById('venue-picker')?.addEventListener('change', (e) => {
+      if (signageFloorplanRenderer) signageFloorplanRenderer.setHighlightRoom(e.target.value);
+    });
+
+    // Default to live TV kiosk mode on load (after state, volunteer defaults, and floorplan are initialized)
+    const urlParams = new URLSearchParams(window.location.search);
+    if (urlParams.get('info') === '1' || urlParams.get('overview') === '1') {
+      showComingSoon();
+    } else {
+      showLiveKiosk();
     }
 
     // Browser Audio Autoplay Unlock Handler (Dismisses banner & primes audio context)

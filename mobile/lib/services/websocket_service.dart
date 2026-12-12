@@ -25,6 +25,7 @@ class WebSocketService {
   final StreamController<Map<String, dynamic>> _scheduleEventController = StreamController<Map<String, dynamic>>.broadcast();
   final StreamController<Map<String, dynamic>> _quickActionController = StreamController<Map<String, dynamic>>.broadcast();
   final StreamController<Map<String, dynamic>> _sessionRevokedController = StreamController<Map<String, dynamic>>.broadcast();
+  final StreamController<CanonicalFloorplan> _floorplanController = StreamController<CanonicalFloorplan>.broadcast();
 
   final Map<String, RoomTelemetry> _cachedRooms = {};
 
@@ -38,6 +39,7 @@ class WebSocketService {
   Stream<Map<String, dynamic>> get onScheduleEvent => _scheduleEventController.stream;
   Stream<Map<String, dynamic>> get onQuickActionEvent => _quickActionController.stream;
   Stream<Map<String, dynamic>> get onSessionRevoked => _sessionRevokedController.stream;
+  Stream<CanonicalFloorplan> get onFloorplanEvent => _floorplanController.stream;
   int _reconnectAttempts = 0;
   bool get isConnected => _isConnected;
 
@@ -127,6 +129,7 @@ class WebSocketService {
 
         case 'CCTV_OCCUPANCY_UPDATE':
         case 'ROOM_OCCUPANCY_UPDATE':
+        case 'DOOR_TRIGGER':
           if (data is Map<String, dynamic>) {
             final updatedRoom = RoomTelemetry.fromJson(data);
             _cachedRooms[updatedRoom.id] = updatedRoom;
@@ -181,6 +184,7 @@ class WebSocketService {
           break;
 
         case 'AUTH_OK':
+        case 'AUTH_SUCCESS':
           break;
 
         case 'AUTH_FAILED':
@@ -204,6 +208,13 @@ class WebSocketService {
         case 'SESSION_REVOKED':
           if (data is Map<String, dynamic>) {
             _sessionRevokedController.add(data);
+          }
+          break;
+
+        case 'FLOORPLAN_TOPOLOGY_UPDATE':
+        case 'PUBLIC_FLOORPLAN_UPDATE':
+          if (data is Map<String, dynamic> && data['floorplan'] is Map<String, dynamic>) {
+            _floorplanController.add(CanonicalFloorplan.fromJson(data['floorplan'] as Map<String, dynamic>));
           }
           break;
 
@@ -234,6 +245,9 @@ class WebSocketService {
               if (_cachedRooms.isNotEmpty) {
                 _roomEventController.add(_cachedRooms.values.toList());
               }
+            }
+            if (data['floorplan'] is Map<String, dynamic>) {
+              _floorplanController.add(CanonicalFloorplan.fromJson(data['floorplan'] as Map<String, dynamic>));
             }
           }
           break;
@@ -309,5 +323,6 @@ class WebSocketService {
     _scheduleEventController.close();
     _quickActionController.close();
     _sessionRevokedController.close();
+    _floorplanController.close();
   }
 }

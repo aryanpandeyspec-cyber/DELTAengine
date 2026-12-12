@@ -291,6 +291,14 @@ def run_rtsp_daemon(rtsp_source, api_url, hall_id, publish_rate, base_count, sho
 
     src = int(rtsp_source) if str(rtsp_source).isdigit() else rtsp_source
     subtractor = cv2.createBackgroundSubtractorMOG2(history=500, varThreshold=30, detectShadows=True)
+    yunet_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "models", "face_detection_yunet_2023mar.onnx")
+    yunet_det = None
+    if hasattr(cv2, 'FaceDetectorYN') and os.path.exists(yunet_path):
+        try:
+            yunet_det = cv2.FaceDetectorYN.create(yunet_path, "", (640, 480), 0.60, 0.30, 500)
+        except Exception:
+            yunet_det = None
+    http_session = requests.Session()
     
     frame_idx = 0
     last_post_time = 0
@@ -363,7 +371,16 @@ def run_rtsp_daemon(rtsp_source, api_url, hall_id, publish_rate, base_count, sho
                         detected_boxes.append((bx, by, bw, bh))
 
                 live_count = len(detected_boxes)
-                total_occupancy = max(live_count, live_count + (base_count if base_count > 0 and live_count == 0 else 0))
+                yunet_count = 0
+                if yunet_det is not None:
+                    try:
+                        yunet_det.setInputSize((sw, sh))
+                        ok, faces = yunet_det.detect(frame_small)
+                        if ok and faces is not None:
+                            yunet_count = len(faces)
+                    except Exception:
+                        yunet_count = 0
+                total_occupancy = max(live_count, yunet_count)
 
                 now = time.time()
                 if (now - last_post_time) >= publish_rate:
@@ -389,7 +406,7 @@ def run_rtsp_daemon(rtsp_source, api_url, hall_id, publish_rate, base_count, sho
                     }
 
                     try:
-                        res = requests.post(api_url, json=telemetry_payload, headers=build_device_headers("nvr"), timeout=2.5)
+                        res = http_session.post(api_url, json=telemetry_payload, headers=build_device_headers("nvr"), timeout=2.5)
                         status_icon = "🚨" if surge_risk > 80 else "🟢"
                         print(f"{status_icon} [NVR Frame {frame_idx:05d}] Hall: {hall_id} | Pax: {total_occupancy:03d} | Density: {density_m2} p/m² | DELTA Server 200 OK")
                     except Exception as e:

@@ -111,10 +111,20 @@ function initSentimentSimulator() {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ sentimentType: val, text: desc })
     })
-    .then(res => res.json())
+    .then(async res => {
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+      return data;
+    })
+    .then(data => {
+      if (data.notifications && data.notifications.length > 0 && (!ws || ws.readyState !== WebSocket.OPEN)) {
+        data.notifications.forEach(n => createToast(n.message, n.type));
+      }
+    })
     .catch(err => {
       console.error(err);
-      createToast('Failed to ingest attendee feedback.', 'warning');
+      appendLog(`[ERROR] Attendee feedback injection failed: ${err.message}`, 'conflict');
+      createToast(`Failed to ingest attendee feedback: ${err.message}`, 'warning');
     });
   };
 }

@@ -12,11 +12,18 @@ services:
     environment:
       - PORT=3000
       - NODE_ENV=production
+      - DELTA_MODE=${DELTA_MODE:-DEMO_MODE}
+      # Required in NODE_ENV=production: set strong non-default secrets via shell or .env
+      - JWT_SECRET=${JWT_SECRET:-}
+      - ADMIN_PASSWORD=${ADMIN_PASSWORD:-}
+      - OPERATOR_PASSWORD=${OPERATOR_PASSWORD:-}
+      - SENSOR_API_KEY=${SENSOR_API_KEY:-}
+      - ALLOWED_ORIGINS=${ALLOWED_ORIGINS:-}
     volumes:
       - ./frontend/audio_announcements:/app/frontend/audio_announcements
       - ./backend/data:/app/backend/data
     healthcheck:
-      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:3000/api/state"]
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:3000/api/health"]
       interval: 30s
       timeout: 5s
       retries: 3
