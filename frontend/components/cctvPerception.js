@@ -52,6 +52,34 @@
   let selectedCameraLabel = '';
   let userManuallySelectedCamera = false;
   let knownVideoDeviceIds = new Set();
+  let isUnlockingCameras = false;
+  const failedCameraUntil = new Map();
+  function isCameraCoolingDown(id) {
+    return Boolean(id && (failedCameraUntil.get(id) || 0) > Date.now());
+  }
+  async function getUserMediaWithTimeout(constraints, timeoutMs = 12000) {
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      throw new Error('getUserMedia unsupported');
+    }
+    let timer = null;
+    const req = navigator.mediaDevices.getUserMedia(constraints);
+    try {
+      const winner = await Promise.race([
+        req.then(stream => ({ stream })).catch(err => ({ err })),
+        new Promise(resolve => { timer = setTimeout(() => resolve({ timedOut: true }), timeoutMs); })
+      ]);
+      if (winner.timedOut) {
+        req.then(lateStream => { if (lateStream) lateStream.getTracks().forEach(t => t.stop()); }).catch(() => {});
+        const timeoutErr = new Error('Timeout starting video source');
+        timeoutErr.name = 'AbortError';
+        throw timeoutErr;
+      }
+      if (winner.err) throw winner.err;
+      return winner.stream;
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
   try {
     const saved = localStorage.getItem('delta_selected_camera_id') || '';
     userManuallySelectedCamera = localStorage.getItem('delta_selected_camera_manual') === '1';
@@ -488,11 +516,21 @@
     initDetectors();
     initPico();
     initVisionWorker();
-    if (!cocoModel && !isCocoLoading) initCocoSsd();
-    if (!poseDetector && !isPoseLoading) initPoseDetector();
+    const hasAuthSession = typeof document !== 'undefined' && document.cookie.includes('delta_csrf_token=');
+    if (hasAuthSession) {
+      if (!cocoModel && !isCocoLoading) initCocoSsd();
+      if (!poseDetector && !isPoseLoading) initPoseDetector();
+    }
     bindCctvElements();
     initVolunteerAlertBanner();
     requestPushPermission();
+  }
+
+  if (typeof window !== 'undefined') {
+    window.deltaReloadVisionModels = () => {
+      if (!cocoModel && !isCocoLoading) initCocoSsd();
+      if (!poseDetector && !isPoseLoading) initPoseDetector();
+    };
   }
 
   if (document.readyState === 'loading') {
@@ -1081,6 +1119,7 @@
       });
 
       const unlockAndRefresh = async () => {
+        if (isUnlockingCameras || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return;
         const physicalOptions = Array.from(sel.options).filter(
           o => o.value && o.value !== 'real-default' && o.value !== 'simulated' && o.value !== 'youtube-option'
         );
@@ -1090,16 +1129,20 @@
           o.dataset.cameraKind === 'unlabeled'
         );
         if (physicalOptions.length === 0 || hasUnlabeled) {
+          isUnlockingCameras = true;
+          let probe = null;
           try {
-            const probe = await navigator.mediaDevices.getUserMedia({ video: true });
-            if (!isCameraActive) {
-              probe.getTracks().forEach(t => t.stop());
-            } else if (!mediaStream) {
-              mediaStream = probe;
-            }
+            probe = await getUserMediaWithTimeout({ video: true }, 3500);
             await enumerateCameras();
           } catch (err) {
             console.warn('[CCTV] Camera permission request error on dropdown focus:', err);
+          } finally {
+            if (probe) {
+              // Always stop the label-unlock probe cleanly so it never locks the Windows camera handle
+              probe.getTracks().forEach(t => t.stop());
+              await new Promise(r => setTimeout(r, 150));
+            }
+            isUnlockingCameras = false;
           }
         }
       };
@@ -1204,37 +1247,41 @@
       });
     });
 
-    // USB Camera Plug / Unplug Hotplug Listener (auto-prioritizes newly plugged external camera)
+    // USB Camera Plug / Unplug Hotplug Listener (debounced so Windows driver bursts never collide)
     if (navigator.mediaDevices && navigator.mediaDevices.addEventListener) {
-      navigator.mediaDevices.addEventListener('devicechange', async () => {
-        console.log('[CCTV] Video hardware hotplug event detected, refreshing camera list...');
-        const prevIds = new Set(knownVideoDeviceIds);
-        const videoDevices = await enumerateCameras();
-        const newlyAddedExternal = (videoDevices || []).find(dev => {
-          if (!dev.deviceId || prevIds.has(dev.deviceId)) return false;
-          const info = classifyCameraDevice(dev.label || '');
-          return info.kind === 'external' || info.kind === 'bridge';
-        });
-        if (newlyAddedExternal && (!userManuallySelectedCamera || !isCameraActive || isSimulatedFeed)) {
-          const extLabel = (newlyAddedExternal.label || 'External USB Camera').trim();
-          selectedCameraDeviceId = newlyAddedExternal.deviceId;
-          selectedCameraLabel = extLabel;
-          try {
-            localStorage.setItem('delta_selected_camera_id', selectedCameraDeviceId);
-            localStorage.removeItem('delta_selected_camera_manual');
-          } catch (e) { }
-          document.querySelectorAll('.cctv-select:not(.cctv-venue-select)').forEach(s => {
-            if (Array.from(s.options).some(o => o.value === newlyAddedExternal.deviceId)) {
-              s.value = newlyAddedExternal.deviceId;
-            }
+      let deviceChangeTimer = null;
+      navigator.mediaDevices.addEventListener('devicechange', () => {
+        if (deviceChangeTimer) clearTimeout(deviceChangeTimer);
+        deviceChangeTimer = setTimeout(async () => {
+          console.log('[CCTV] Video hardware hotplug event detected, refreshing camera list...');
+          const prevIds = new Set(knownVideoDeviceIds);
+          const videoDevices = await enumerateCameras();
+          const newlyAddedExternal = (videoDevices || []).find(dev => {
+            if (!dev.deviceId || prevIds.has(dev.deviceId) || isCameraCoolingDown(dev.deviceId)) return false;
+            const info = classifyCameraDevice(dev.label || '');
+            return info.kind === 'external' || info.kind === 'bridge';
           });
-          if (typeof createToast === 'function') {
-            createToast(`🔌 External camera detected: ${extLabel}`, 'success');
+          if (newlyAddedExternal && (!userManuallySelectedCamera || !isCameraActive || isSimulatedFeed)) {
+            const extLabel = (newlyAddedExternal.label || 'External USB Camera').trim();
+            selectedCameraDeviceId = newlyAddedExternal.deviceId;
+            selectedCameraLabel = extLabel;
+            try {
+              localStorage.setItem('delta_selected_camera_id', selectedCameraDeviceId);
+              localStorage.removeItem('delta_selected_camera_manual');
+            } catch (e) { }
+            document.querySelectorAll('.cctv-select:not(.cctv-venue-select)').forEach(s => {
+              if (Array.from(s.options).some(o => o.value === newlyAddedExternal.deviceId)) {
+                s.value = newlyAddedExternal.deviceId;
+              }
+            });
+            if (typeof createToast === 'function') {
+              createToast(`🔌 External camera detected: ${extLabel}`, 'success');
+            }
+            if (isCameraActive && !isVideoSourceActive) {
+              await connectRealCamera(newlyAddedExternal.deviceId);
+            }
           }
-          if (isCameraActive && !isVideoSourceActive) {
-            await connectRealCamera(newlyAddedExternal.deviceId);
-          }
-        }
+        }, 400);
       });
     }
 
@@ -1322,17 +1369,10 @@
     // Bind One-Click WhatsApp Dispatch and Guest Speaker Communication Controls
     bindDispatchAndSpeakerControls();
 
-    // Initial camera discovery with proactive permission query
+    // Initial camera discovery without blocking MediaFoundation at page boot
     if (navigator.permissions && navigator.permissions.query) {
       navigator.permissions.query({ name: 'camera' }).then(res => {
-        if (res.state === 'granted') {
-          navigator.mediaDevices.getUserMedia({ video: true }).then(s => {
-            s.getTracks().forEach(t => t.stop());
-            enumerateCameras();
-          }).catch(() => enumerateCameras());
-        } else {
-          enumerateCameras();
-        }
+        enumerateCameras();
         res.addEventListener('change', () => enumerateCameras());
       }).catch(() => enumerateCameras());
     } else {
@@ -1583,6 +1623,14 @@ Email: ${fromEmail}`;
       return { kind: 'unlabeled', priority: 0, icon: '📹', badge: '(Physical Camera)' };
     }
     if (
+      lower.includes('obs') ||
+      lower.includes('virtual') ||
+      lower.includes('snap') ||
+      lower.includes('manycam')
+    ) {
+      return { kind: 'virtual', priority: 0, icon: '🎥', badge: '(Virtual Camera)' };
+    }
+    if (
       lower.includes('720p hd camera') ||
       lower.includes('integrated') ||
       lower.includes('internal') ||
@@ -1593,15 +1641,12 @@ Email: ${fromEmail}`;
       lower.includes('hp truevision') ||
       lower.includes('ir camera')
     ) {
-      return { kind: 'integrated', priority: 1, icon: '💻', badge: '(Integrated Webcam)' };
-    }
-    if (lower.includes('obs') || lower.includes('virtual') || lower.includes('snap') || lower.includes('manycam')) {
-      return { kind: 'virtual', priority: 2, icon: '🎥', badge: '(Virtual Camera)' };
+      return { kind: 'integrated', priority: 5, icon: '💻', badge: '(PC Camera / Integrated)' };
     }
     if (lower.includes('droidcam') || lower.includes('iriun') || lower.includes('camo') || lower.includes('epoccam') || lower.includes('ndi')) {
       return { kind: 'bridge', priority: 3, icon: '📱', badge: '(External Phone/Bridge)' };
     }
-    return { kind: 'external', priority: 4, icon: '📹', badge: '(External Camera)' };
+    return { kind: 'external', priority: 4, icon: '📹', badge: '(External USB Camera)' };
   }
 
   async function enumerateCameras() {
@@ -1620,17 +1665,17 @@ Email: ${fromEmail}`;
         const meta = classifyCameraDevice(rawLabel);
         return { dev, idx, rawLabel, ...meta };
       }).sort((a, b) => (b.priority - a.priority) || (a.idx - b.idx));
-      const bestExternal = rankedDevices.find(d => d.kind === 'external' || d.kind === 'bridge') || null;
-      const bestOverall = rankedDevices[0] || null;
+      const bestIntegrated = rankedDevices.find(d => d.kind === 'integrated' && !isCameraCoolingDown(d.dev.deviceId)) || null;
+      const bestOverall = rankedDevices.find(d => d.kind !== 'virtual' && !isCameraCoolingDown(d.dev.deviceId)) || rankedDevices[0] || null;
 
       selects.forEach(select => {
         const prevVal = select.value || selectedCameraDeviceId;
         select.innerHTML = '';
 
-        // 1. Live Hardware Default Option (auto-prefers external USB camera)
+        // 1. Live Hardware Default Option (prefers fast responsive PC camera)
         const optDefault = document.createElement('option');
         optDefault.value = 'real-default';
-        optDefault.textContent = '📹 Live Hardware Camera (Auto-Prefer External)';
+        optDefault.textContent = '📹 Live Hardware Camera (Auto-Detect PC Camera)';
         select.appendChild(optDefault);
 
         // 2. Physical enumerated cameras
@@ -1661,21 +1706,17 @@ Email: ${fromEmail}`;
         select.appendChild(optYt);
 
         const isOptionPresent = (val) => val && Array.from(select.options).some(o => o.value === val);
-        const prevOpt = Array.from(select.options).find(o => o.value === prevVal);
-        const prevIsIntegrated = prevOpt && prevOpt.dataset.cameraKind === 'integrated';
 
-        // Restore explicit manual choice; otherwise upgrade automatically to external camera if available
+        // Restore explicit manual choice; otherwise prefer responsive PC integrated webcam first
         if (isSimulatedFeed) {
           select.value = 'simulated';
         } else if (userManuallySelectedCamera && isOptionPresent(prevVal) && prevVal !== 'real-default') {
           select.value = prevVal;
-        } else if (bestExternal && (!isOptionPresent(prevVal) || prevVal === 'real-default' || prevIsIntegrated)) {
-          select.value = bestExternal.dev.deviceId;
-          selectedCameraDeviceId = bestExternal.dev.deviceId;
-          selectedCameraLabel = bestExternal.rawLabel || 'External Camera';
-        } else if (isOptionPresent(prevVal)) {
-          select.value = prevVal;
-        } else if (bestOverall) {
+        } else if (bestIntegrated) {
+          select.value = bestIntegrated.dev.deviceId;
+          selectedCameraDeviceId = bestIntegrated.dev.deviceId;
+          selectedCameraLabel = bestIntegrated.rawLabel || 'PC Camera';
+        } else if (bestOverall && bestOverall.rawLabel) {
           select.value = bestOverall.dev.deviceId;
           selectedCameraDeviceId = bestOverall.dev.deviceId;
           selectedCameraLabel = bestOverall.rawLabel || '';
@@ -1733,7 +1774,7 @@ Email: ${fromEmail}`;
     const activeOptText = document.querySelector('.cctv-select:not(.cctv-venue-select) option:checked')?.textContent || 'Camera';
     selectedCameraLabel = activeOptText;
     if (typeof createToast === 'function') createToast(`🔄 Connecting camera: ${activeOptText}...`, 'info');
-    stopWebcam();
+    stopWebcam(true);
     await connectRealCamera(deviceId === 'real-default' ? '' : deviceId);
   }
 
@@ -1745,13 +1786,32 @@ Email: ${fromEmail}`;
       if (btnToggleView) btnToggleView.textContent = '🔼 Minimize View';
     }
 
+    if (document.cookie.includes('delta_csrf_token=')) {
+      if (!cocoModel && !isCocoLoading) initCocoSsd();
+      if (!poseDetector && !isPoseLoading) initPoseDetector();
+    }
+
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-      if (typeof createToast === 'function') createToast('Webcam not supported in this browser. Running Virtual Simulation.', 'warning');
+      if (typeof createToast === 'function') createToast('Webcam not supported in this browser (use localhost or HTTPS). Running Virtual Simulation.', 'warning');
       isSimulatedFeed = true;
       isCameraActive = true;
       updateCameraStateUI(true, true);
       if (!animFrameId) animFrameId = requestAnimationFrame(processVideoFrame);
       return;
+    }
+
+    // Clear any prior YouTube / MP4 playback before binding live camera MediaStream
+    if (isYouTubeStreamActive || isVideoSourceActive || youtubeEmbedOnly) {
+      stopYouTubeStream(true);
+    }
+    if (videoEl) {
+      videoEl.onloadedmetadata = null;
+      videoEl.onerror = null;
+      videoEl.pause();
+      if (videoEl.getAttribute('src')) {
+        videoEl.removeAttribute('src');
+        try { videoEl.load(); } catch (_) { }
+      }
     }
 
     if (!targetDeviceId && knownVideoDeviceIds.size === 0) {
@@ -1768,78 +1828,95 @@ Email: ${fromEmail}`;
       try { localStorage.setItem('delta_selected_camera_id', deviceId); } catch (e) { }
     }
 
-    // Stop any existing tracks so USB hardware handle releases before re-opening
+    // Stop any existing tracks and allow Windows DirectShow/MSMF driver handle to release before re-opening
     if (mediaStream) {
       mediaStream.getTracks().forEach(track => {
         track.onended = null;
         track.stop();
       });
       mediaStream = null;
+      await new Promise(r => setTimeout(r, 220));
     }
 
     let stream = null;
+    let lastCamErr = null;
+    let sawNativeTimeout = false;
     const baseVideo = {
       width: { ideal: 640 },
       height: { ideal: 480 }
     };
 
-    try {
-      if (deviceId) {
-        try {
-          stream = await navigator.mediaDevices.getUserMedia({
-            video: { ...baseVideo, deviceId: { exact: deviceId } }
-          });
-        } catch (exactErr) {
-          // Many external HD/4K USB & bridge cameras reject fixed 640x480; retry exact deviceId with flexible resolution
-          try {
-            stream = await navigator.mediaDevices.getUserMedia({
-              video: { deviceId: { exact: deviceId } }
-            });
-          } catch (flexErr) {
-            if (flexErr && (flexErr.name === 'NotReadableError' || flexErr.name === 'AbortError')) {
-              await new Promise(r => setTimeout(r, 350));
-            }
-            try {
-              stream = await navigator.mediaDevices.getUserMedia({
-                video: { deviceId: { ideal: deviceId } }
-              });
-            } catch (idealErr) {
-              stream = await navigator.mediaDevices.getUserMedia({ video: baseVideo });
-            }
-          }
-        }
-      } else {
-        stream = await navigator.mediaDevices.getUserMedia({ video: baseVideo });
-      }
-    } catch (primaryErr) {
-      console.warn('[CCTV] Standard camera constraints failed, attempting basic fallback:', primaryErr);
+    const tryGetMedia = async (constraints, attemptDeviceId = '') => {
       try {
-        stream = await navigator.mediaDevices.getUserMedia({ video: true });
-      } catch (fallbackErr) {
-        console.warn('[CCTV] Real camera permission denied or unavailable:', fallbackErr);
+        // Allow 12s on cold WebGL/webcam startup so working cameras are never aborted early; 22s after an OS C++ timeout
+        const waitLimitMs = sawNativeTimeout ? 22000 : 12000;
+        return await getUserMediaWithTimeout(constraints, waitLimitMs);
+      } catch (err) {
+        lastCamErr = err;
+        if (err && err.name === 'AbortError' && !sawNativeTimeout) {
+          sawNativeTimeout = true;
+          if (attemptDeviceId) failedCameraUntil.set(attemptDeviceId, Date.now() + 180000);
+        } else if (attemptDeviceId && err && err.name === 'NotReadableError') {
+          failedCameraUntil.set(attemptDeviceId, Date.now() + 180000);
+        }
+        return null;
       }
+    };
+
+    const tryExactDeviceCleanly = async (targetId) => {
+      let s = await tryGetMedia({ video: { ...baseVideo, deviceId: { exact: targetId } } }, targetId);
+      // Only retry without resolution constraint if the camera rejected 640x480; never stack retries on AbortError/NotReadableError
+      if (!s && lastCamErr && lastCamErr.name === 'OverconstrainedError') {
+        s = await tryGetMedia({ video: { deviceId: { exact: targetId } } }, targetId);
+      }
+      return s;
+    };
+
+    if (deviceId) {
+      stream = await tryExactDeviceCleanly(deviceId);
+    }
+
+    // Try healthy physical cameras ordered by responsiveness (integrated/external before virtual)
+    if (!stream && navigator.mediaDevices.enumerateDevices) {
+      try {
+        const allDevs = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'videoinput' && d.deviceId && d.deviceId !== deviceId);
+        const prioritized = allDevs.map((dev, idx) => {
+          const meta = classifyCameraDevice(dev.label || '');
+          const score = isCameraCoolingDown(dev.deviceId) ? -10 : meta.priority;
+          return { dev, score, kind: meta.kind, idx };
+        }).sort((a, b) => (b.score - a.score) || (a.idx - b.idx));
+
+        for (const cand of prioritized) {
+          if (cand.kind === 'virtual' && prioritized.some(p => p.kind !== 'virtual')) continue;
+          if (isCameraCoolingDown(cand.dev.deviceId) && prioritized.some(p => !isCameraCoolingDown(p.dev.deviceId) && p.kind !== 'virtual')) continue;
+          stream = await tryExactDeviceCleanly(cand.dev.deviceId);
+          if (stream) break;
+          await new Promise(r => setTimeout(r, 120));
+        }
+      } catch (_) { }
+    }
+
+    if (!stream && (!lastCamErr || lastCamErr.name !== 'AbortError')) {
+      stream = await tryGetMedia({ video: baseVideo });
+    }
+    if (!stream && (!lastCamErr || lastCamErr.name !== 'AbortError')) {
+      stream = await tryGetMedia({ video: true });
     }
 
     if (stream) {
       const videoTrack = stream.getVideoTracks()[0];
       const trackSettings = (videoTrack && typeof videoTrack.getSettings === 'function') ? videoTrack.getSettings() : {};
       const actualDeviceId = trackSettings.deviceId || deviceId || '';
+      if (actualDeviceId) failedCameraUntil.delete(actualDeviceId);
 
-      // Re-enumerate once permission is granted so hardware device labels (built-in vs external USB) are visible
-      const discovered = await enumerateCameras();
-      if (!_extSwapAttempted && !targetDeviceId && !userManuallySelectedCamera && discovered.length > 1) {
-        const extCandidate = discovered.find(d => {
-          const m = classifyCameraDevice(d.label || '');
-          return (m.kind === 'external' || m.kind === 'bridge') && d.deviceId && d.deviceId !== actualDeviceId;
-        });
-        if (extCandidate) {
-          stream.getTracks().forEach(t => t.stop());
-          return await connectRealCamera(extCandidate.deviceId, true);
-        }
-      }
+      // Re-enumerate once permission is granted so hardware device labels become visible in the selector
+      await enumerateCameras();
 
       mediaStream = stream;
       isSimulatedFeed = false;
+      isYouTubeStreamActive = false;
+      youtubeEmbedOnly = false;
+      isVideoSourceActive = false;
       if (actualDeviceId) {
         selectedCameraDeviceId = actualDeviceId;
         try { localStorage.setItem('delta_selected_camera_id', actualDeviceId); } catch (e) { }
@@ -1893,8 +1970,17 @@ Email: ${fromEmail}`;
       if (!animFrameId) {
         animFrameId = requestAnimationFrame(processVideoFrame);
       }
+      const errName = lastCamErr?.name || '';
+      const errDetail = errName === 'NotAllowedError'
+        ? 'Browser camera permission was denied — allow camera access in the address bar and click [Connect Real Camera].'
+        : (errName === 'NotReadableError' || errName === 'AbortError'
+          ? 'PC camera is currently in use by another app or Python vision process. Close the other camera app and click [Connect Real Camera].'
+          : (errName === 'NotFoundError'
+            ? 'No physical webcam device was found by the browser.'
+            : 'Camera permission not granted or device in use. Running Virtual Simulation. Click [Connect Real Camera] to retry.'));
+      console.warn('[CCTV] Camera connection failed:', errName, lastCamErr?.message || '');
       if (typeof createToast === 'function') {
-        createToast('📷 Camera permission not granted or device in use. Running Virtual Simulation. Click [📷 Connect Real Camera] to retry.', 'warning');
+        createToast(`📷 ${errDetail}`, 'warning');
       }
     }
   }
@@ -2656,7 +2742,8 @@ Email: ${fromEmail}`;
     }
   }
 
-  function stopYouTubeStream() {
+  function stopYouTubeStream(silent = false) {
+    const wasVideoActive = isYouTubeStreamActive || isVideoSourceActive || youtubeEmbedOnly;
     isYouTubeStreamActive = false;
     youtubeEmbedOnly = false;
     youtubeErrorReason = '';
@@ -2676,18 +2763,21 @@ Email: ${fromEmail}`;
       videoEl.onloadedmetadata = null;
       videoEl.onerror = null;
       videoEl.pause();
-      videoEl.src = '';
+      if (videoEl.getAttribute('src')) {
+        videoEl.removeAttribute('src');
+        try { videoEl.load(); } catch (_) { }
+      }
     }
 
-    if (typeof createToast === 'function') {
+    if (!silent && wasVideoActive && typeof createToast === 'function') {
       createToast('⏹️ Video stream stopped.', 'info');
     }
   }
 
-  function stopWebcam() {
+  function stopWebcam(silent = false) {
     isCameraActive = false;
     isSimulatedFeed = false;
-    stopYouTubeStream();
+    stopYouTubeStream(true);
     releaseScreenWakeLock();
     if (animFrameId) {
 
@@ -2695,7 +2785,10 @@ Email: ${fromEmail}`;
       animFrameId = null;
     }
     if (mediaStream) {
-      mediaStream.getTracks().forEach(track => track.stop());
+      mediaStream.getTracks().forEach(track => {
+        track.onended = null;
+        track.stop();
+      });
       mediaStream = null;
     }
     if (videoEl) videoEl.srcObject = null;
@@ -3765,12 +3858,14 @@ Email: ${fromEmail}`;
       }
     }
 
-    // 2. 3x2 overlapping zoom grid for packed / distant seated auditorium rows
-    if (sw >= 420) {
+    // 2. 3x2 overlapping zoom grid for packed / distant auditorium crowd streams (yields between passes to keep UI 60fps)
+    const shouldTileScan = isVideoSourceActive || (sw >= 800 && fullPreds.length >= 4);
+    if (shouldTileScan && sw >= 420) {
       const cols = [[0, 0.42], [0.29, 0.42], [0.58, 0.42]];
       const rows = [[0.14, 0.52], [0.42, 0.58]];
       for (const [ry0, rh] of rows) {
         for (const [rx0, rw] of cols) {
+          await new Promise(r => setTimeout(r, 4));
           const tx = Math.round(sw * rx0);
           const ty = Math.round(sh * ry0);
           const tw = Math.round(sw * rw);
@@ -4052,8 +4147,8 @@ Email: ${fromEmail}`;
       if (shouldRunCv) {
         lastCvProcessTime = now;
 
-        // 1. Asynchronous Multi-Scale Person Detection (3x2 Zoom Tiles + Full Frame + Anti-Group NMS)
-        if (cocoModel && !isCocoInferring && (now - lastCocoInferTime > 360)) {
+        // 1. Asynchronous Multi-Scale Person Detection
+        if (cocoModel && !isCocoInferring && !isPoseInferring && (now - lastCocoInferTime > 450)) {
           isCocoInferring = true;
           const snapW = w;
           const snapH = h;
@@ -4064,8 +4159,8 @@ Email: ${fromEmail}`;
           }).catch(() => { isCocoInferring = false; });
         }
 
-        // 1b. Asynchronous 17-Keypoint MoveNet Skeletal Pose & Posture Analytics (~260ms cadence)
-        if (poseDetector && !isPoseInferring && (now - lastPoseInferTime > 260)) {
+        // 1b. Asynchronous 17-Keypoint MoveNet Skeletal Pose & Posture Analytics (staggered with COCO to keep UI smooth)
+        if (poseDetector && !isPoseInferring && !isCocoInferring && (now - lastPoseInferTime > 420)) {
           isPoseInferring = true;
           const snapW = w;
           const snapH = h;

@@ -512,6 +512,13 @@ function verifyJwt(token) {
         return { ...payload, isRevoked: true, reason: 'SESSION_REVOKED_PERSISTENT' };
       }
     }
+    try {
+      const authRecord = sqliteStore.getAuthoritativeRole(payload.id, payload.email);
+      if (authRecord && String(authRecord.role || '').toUpperCase() === 'ADMIN' && String(payload.role || '').toUpperCase() !== 'ADMIN') {
+        payload.role = 'ADMIN';
+        payload.title = authRecord.title || payload.title;
+      }
+    } catch (_) {}
     return payload;
   } catch (e) {
     return null;
@@ -782,6 +789,16 @@ const OPERATOR_CREDENTIALS = {
   'aryan.pandey.spec@gmail.com': {
     id: 'usr_aryan_spec', name: 'Aryan Pandey', role: 'ADMIN', title: 'Super Admin & Systems Commander',
     email: 'aryan.pandey.spec@gmail.com',
+    get password() { return process.env.ADMIN_PASSWORD || null; }
+  },
+  'shahiduddin.shaik.spec@gmail.com': {
+    id: 'usr_shahid_admin', name: 'Shahid Uddin', role: 'ADMIN', title: 'Super Admin & Systems Commander',
+    email: 'shahiduddin.shaik.spec@gmail.com',
+    get password() { return process.env.ADMIN_PASSWORD || null; }
+  },
+  'shaik.giasuddin78@gmail.com': {
+    id: 'usr_shahid_gias', name: 'Shahid Uddin', role: 'ADMIN', title: 'Super Admin & Systems Commander',
+    email: 'shaik.giasuddin78@gmail.com',
     get password() { return process.env.ADMIN_PASSWORD || null; }
   },
   'Suryansh': {
@@ -1214,6 +1231,10 @@ const CANONICAL_IDENTITY_GROUPS = [
   ['admin@delta-engine.in', 'admin', 'admin_marcus', 'superadmin', 'usr_admin'],
   ['aryan.pandey777hyd@gmail.com', 'aryan', 'aryan_pandey', 'usr_aryan', 'usr_aryan_email'],
   ['aryan.pandey.spec@gmail.com', 'usr_aryan_spec'],
+  ['shahiduddin.shaik.spec@gmail.com', '4ab4579a-e7fd-4e87-954e-6d4ae75ca8b3', 'shahiduddinshaikspec-arch', 'usr_shahid_admin'],
+  ['shaik.giasuddin78@gmail.com', 'usr_shahid_gias'],
+  ['001crimsonreaper100@gmail.com', '0bd73515-ea00-4994-93f4-c2c057588b0f'],
+  ['phantomdx495@gmail.com', 'd3c498c1-102c-41ef-ba36-54bf9b8f27e7'],
   ['coordinator@delta-engine.in', 'suryansh', 'coordinator', 'usr_coord'],
   ['ops@delta-engine.in', 'shahid@delta-engine.in', 'shahid', 'usr_ops'],
   ['safety@delta-engine.in', 'safety', 'usr_safety'],

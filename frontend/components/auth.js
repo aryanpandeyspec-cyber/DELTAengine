@@ -102,9 +102,15 @@
         if (isAdminPage && currentUserRole !== 'admin') {
           window.location.replace('index.html?error=unauthorized');
         }
+        if (typeof window.deltaReloadVisionModels === 'function') {
+          window.deltaReloadVisionModels();
+        }
       } else {
         ['delta_auth_token', 'delta_user_role', 'delta_user_name', 'delta_session_id', 'delta_user_session', 'delta_user_email']
           .forEach(k => { try { localStorage.removeItem(k); } catch (_) {} });
+        currentUserRole = 'guest';
+        currentUserName = 'Sign In Required';
+        updateAuthUI();
         if (isAdminPage) {
           window.location.replace('login.html?redirect=admin.html&expired=true');
         } else if (isVolunteerPage) {
@@ -186,6 +192,7 @@
           }));
           updateAuthUI();
           if (typeof window.initWebSockets === 'function') window.initWebSockets();
+          if (typeof window.deltaReloadVisionModels === 'function') window.deltaReloadVisionModels();
         }
       } catch (e) {
         console.warn('[Auth] OAuth token exchange error:', e.message);
@@ -559,6 +566,7 @@
       updateAuthUI();
       showView(currentUserRole);
       if (typeof window.initWebSockets === 'function') window.initWebSockets();
+      if (typeof window.deltaReloadVisionModels === 'function') window.deltaReloadVisionModels();
       return true;
     } catch (e) {
       console.warn('[Auth] Error during login:', e.message);
@@ -583,6 +591,9 @@
       if (currentUserRole === 'admin') {
         badge.className = 'user-role-badge admin';
         badge.textContent = '👑 Super Admin';
+      } else if (currentUserRole === 'guest') {
+        badge.className = 'user-role-badge coordinator';
+        badge.textContent = '🔒 Sign In';
       } else if (currentUserRole === 'volunteer' || currentUserRole === 'unassigned') {
         badge.className = 'user-role-badge coordinator';
         badge.textContent = currentUserRole === 'unassigned' ? '🪪 Field Access' : '🛡️ Field Marshal';

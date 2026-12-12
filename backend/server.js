@@ -252,6 +252,8 @@ app.use(express.static(path.join(__dirname, '../frontend'), {
   maxAge: 0
 }));
 
+app.get('/favicon.ico', (req, res) => res.status(204).end());
+
 app.get('/login', (req, res) => {
   res.sendFile(path.join(__dirname, '../frontend/login.html'));
 });

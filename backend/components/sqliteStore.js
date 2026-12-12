@@ -203,6 +203,12 @@ function initSqliteStore() {
       { key: 'admin', role: 'ADMIN', title: 'Super Admin & Systems Commander', source: 'SYSTEM_SEED' },
       { key: 'admin_marcus', role: 'ADMIN', title: 'Super Administrator', source: 'SYSTEM_SEED' },
       { key: 'aryan', role: 'ADMIN', title: 'Lead Architect & Systems Commander', source: 'SYSTEM_SEED' },
+      { key: 'shahiduddin.shaik.spec@gmail.com', role: 'ADMIN', title: 'Super Admin & Systems Commander', source: 'SYSTEM_SEED' },
+      { key: '4ab4579a-e7fd-4e87-954e-6d4ae75ca8b3', role: 'ADMIN', title: 'Super Admin & Systems Commander', source: 'SYSTEM_SEED' },
+      { key: 'shahiduddinshaikspec-arch', role: 'ADMIN', title: 'Super Admin & Systems Commander', source: 'SYSTEM_SEED' },
+      { key: 'shaik.giasuddin78@gmail.com', role: 'ADMIN', title: 'Super Admin & Systems Commander', source: 'SYSTEM_SEED' },
+      { key: '001crimsonreaper100@gmail.com', role: 'ADMIN', title: 'Super Admin & Systems Commander', source: 'SYSTEM_SEED' },
+      { key: 'phantomdx495@gmail.com', role: 'ADMIN', title: 'Super Admin & Systems Commander', source: 'SYSTEM_SEED' },
       { key: 'suryansh', role: 'COORDINATOR', title: 'Lead Operations Coordinator', source: 'SYSTEM_SEED' },
       { key: 'coordinator@delta-engine.in', role: 'COORDINATOR', title: 'Lead Operations Coordinator', source: 'SYSTEM_SEED' },
       { key: 'usr_coord', role: 'COORDINATOR', title: 'Lead Operations Coordinator', source: 'SYSTEM_SEED' },
@@ -689,6 +695,8 @@ function getAuthoritativeRole(identityKey, email = null) {
       'admin@delta-engine.in',
       'aryan.pandey777hyd@gmail.com',
       'aryan.pandey.spec@gmail.com',
+      'shahiduddin.shaik.spec@gmail.com',
+      '4ab4579a-e7fd-4e87-954e-6d4ae75ca8b3',
       'admin',
       'aryan'
     ]);
