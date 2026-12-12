@@ -59,8 +59,8 @@ async function resolveYouTubeStreamInfo(ytId) {
     const ytdlpArgs = [
       '--no-playlist',
       '--no-warnings',
-      '--socket-timeout', '10',
-      '-f', '18/best[ext=mp4][vcodec^=avc1][height<=480]/bestvideo[ext=mp4][vcodec^=avc1][height<=480]/best[ext=mp4][vcodec^=avc1][height<=720]/bestvideo[ext=mp4][vcodec^=avc1][height<=720]/best[ext=mp4][height<=720]/best[height<=720]',
+      '--socket-timeout', '12',
+      '-f', '18/best[ext=mp4][vcodec^=avc1][height<=480]/bestvideo[ext=mp4][vcodec^=avc1][height<=480]/best[ext=mp4][vcodec^=avc1][height<=720]/bestvideo[ext=mp4][vcodec^=avc1][height<=720]/best[ext=mp4][height<=720]/best[height<=720]/best[width<=720]/best',
       '-j',
       watchUrl
     ];
@@ -72,19 +72,36 @@ async function resolveYouTubeStreamInfo(ytId) {
     let rawJson = null;
     let lastError = null;
     for (const [cmd, args] of runners) {
-      try {
-        const { stdout } = await execFilePromise(cmd, args, 22000);
-        if (stdout && stdout.trim()) {
-          rawJson = stdout.trim().split(/\r?\n/)[0];
-          break;
-        }
-      } catch (err) {
-        lastError = err;
-        // Stop immediately on video availability errors rather than retrying runners
-        if (/Video unavailable|Private video|Sign in to confirm|recording is not available|This video is not available/i.test(err.message)) {
-          break;
+      const attemptArgs = [
+        args,
+        // Retry with alternate client when transient extraction/format issues occur without overriding binary selection
+        [...args.slice(0, -1), '--extractor-args', 'youtube:player_client=android,web', args[args.length - 1]]
+      ];
+      let stopAll = false;
+      for (let attempt = 0; attempt < attemptArgs.length; attempt++) {
+        try {
+          const { stdout } = await execFilePromise(cmd, attemptArgs[attempt], 25000);
+          if (stdout && stdout.trim()) {
+            rawJson = stdout.trim().split(/\r?\n/)[0];
+            stopAll = true;
+            break;
+          }
+        } catch (err) {
+          const isMissingBinary = err.code === 'ENOENT' || /ENOENT/i.test(err.message || '');
+          if (!isMissingBinary || !lastError) {
+            lastError = err;
+          }
+          // Skip alternate args on missing binary or definitive video unavailability
+          if (isMissingBinary) {
+            break;
+          }
+          if (/Video unavailable|Private video|Sign in to confirm|recording is not available|This video is not available/i.test(err.message)) {
+            stopAll = true;
+            break;
+          }
         }
       }
+      if (rawJson || stopAll) break;
     }
 
     if (!rawJson) {

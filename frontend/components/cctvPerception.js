@@ -1920,7 +1920,7 @@ Email: ${fromEmail}`;
   }
 
   function syncPauseButtonUI() {
-    const canPause = Boolean(isVideoSourceActive && videoEl && videoEl.src);
+    const canPause = Boolean(isVideoSourceActive && !youtubeEmbedOnly && videoEl && videoEl.src);
     const isPaused = Boolean(canPause && videoEl.paused);
     document.querySelectorAll('.btn-cctv-pause-video, #btn-cctv-pause-video, #btn-modal-cctv-pause-video').forEach(btn => {
       btn.disabled = !canPause;
@@ -2216,64 +2216,130 @@ Email: ${fromEmail}`;
         s.style.color = '#38bdf8';
       });
 
+      const reqToken = `${ytId}:${Date.now()}:${Math.random().toString(36).slice(2, 7)}`;
+      let egressBlocked = false;
+
+      const enableYouTubeEmbedFallback = (reasonMessage) => {
+        if (!isYouTubeStreamActive) return;
+        if (videoEl && videoEl.dataset.ytReqToken !== reqToken) return;
+        console.warn('[CCTV] Switching to YouTube interactive embed fallback for:', ytId, reasonMessage || '');
+        youtubeEmbedOnly = true;
+        youtubeErrorReason = reasonMessage || 'Direct video proxy unavailable — using interactive YouTube player (Pixel CV paused).';
+        cachedDetectedBoxes = [];
+        currentNetOccupancy = 0;
+        updateDensityMetrics(false);
+
+        if (videoEl) {
+          videoEl.onerror = null;
+          videoEl.onloadedmetadata = null;
+          videoEl.pause();
+          videoEl.removeAttribute('src');
+        }
+
+        const startParam = startSeconds > 0 ? `&start=${Math.floor(startSeconds)}` : '';
+        const embedSrc = `https://www.youtube.com/embed/${ytId}?autoplay=1&mute=1&playsinline=1&rel=0${startParam}`;
+        document.querySelectorAll('#cctv-youtube-player, #modal-cctv-youtube-player').forEach(iframe => {
+          iframe.src = embedSrc;
+        });
+        document.querySelectorAll('#cctv-youtube-frame-wrap, #modal-cctv-youtube-frame-wrap').forEach(wrap => {
+          wrap.style.display = 'block';
+        });
+        document.querySelectorAll('#cctv-hud-canvas, #modal-cctv-hud-canvas').forEach(c => {
+          c.classList.add('cctv-canvas-overlay');
+        });
+        syncPauseButtonUI();
+        updateCameraStateUI(true, false);
+
+        if (typeof createToast === 'function') {
+          createToast('📺 Switched to interactive YouTube embed player (pixel CV paused for this URL).', 'info');
+        }
+      };
+
       if (videoEl) {
         videoEl.pause();
-        videoEl.onloadedmetadata = () => {
-          if (startSeconds > 0 && isFinite(videoEl.duration) && startSeconds < videoEl.duration) {
-            try { videoEl.currentTime = startSeconds; } catch (_) { }
-          }
-          videoEl.play().catch(e => console.warn('[CCTV] YouTube play notice:', e));
-        };
-        videoEl.onerror = () => {
-          console.warn('[CCTV] Direct YouTube proxy stream unavailable for:', ytId);
-          youtubeEmbedOnly = true;
-          youtubeErrorReason = 'Direct frame extraction failed for this YouTube video (video may be private, age-restricted, or unavailable).';
-          cachedDetectedBoxes = [];
-          currentNetOccupancy = 0;
-          updateDensityMetrics(false);
-
-          const statusEls = document.querySelectorAll('#cctv-stream-status, #modal-cctv-stream-status, .cctv-status-badge');
-          statusEls.forEach(s => {
-            s.innerHTML = `⚠️ <strong>YOUTUBE EMBED ONLY</strong> (${ytId} — pixel CV unavailable)`;
-            s.style.color = '#f59e0b';
-          });
-          if (typeof createToast === 'function') {
-            createToast('⚠️ Could not extract raw video frames from this YouTube URL. Showing 0 detected rather than fake boxes.', 'warning');
-          }
-        };
-
-        videoEl.crossOrigin = 'anonymous';
-        videoEl.loop = true;
-        videoEl.muted = true;
-        videoEl.playsInline = true;
-        videoEl.src = `/api/cctv/youtube-stream/${ytId}`;
-        videoEl.play().then(() => {
-          statusTexts.forEach(s => {
-            s.innerHTML = `📺 <strong>YOUTUBE OPTICAL VISION ACTIVE</strong> (${ytId})`;
-            s.style.color = '#22c55e';
-          });
-        }).catch(err => {
-          console.warn('[CCTV] Initial YouTube stream play awaiting metadata/buffer:', err?.message || err);
-        });
+        videoEl.dataset.ytReqToken = reqToken;
+        videoEl.onloadedmetadata = null;
+        videoEl.onerror = null;
       }
 
-      // Fetch metadata non-blockingly so live stream loop behavior & title stay accurate
-      fetch(`/api/cctv/youtube-info/${ytId}`)
-        .then(r => r.json().then(d => ({ ok: r.ok, d })))
-        .then(({ ok, d }) => {
+      // Resolve stream metadata FIRST so backend spawns one yt-dlp call, enforces egress/auth policy, and warms cache
+      fetch(`/api/cctv/youtube-info/${ytId}`, { credentials: 'same-origin' })
+        .then(r => r.json().catch(() => ({})).then(d => ({ ok: r.ok, status: r.status, d })))
+        .then(({ ok, status, d }) => {
           if (!isYouTubeStreamActive) return;
-          if (ok && d && d.success) {
+          if (videoEl && videoEl.dataset.ytReqToken !== reqToken) return;
+
+          if (!ok) {
+            if (d && d.blockedByEgressPolicy) {
+              egressBlocked = true;
+              youtubeEmbedOnly = false;
+              youtubeErrorReason = d.error || 'YouTube egress is blocked in DEMO_MODE.';
+              updateCameraStateUI(true, false);
+              if (typeof createToast === 'function') {
+                createToast('🛡️ YouTube egress is blocked in DEMO_MODE. Switch to SHADOW_MODE or use Sample Video (cam_fixx.mp4).', 'warning');
+              }
+              return;
+            }
+            if (status === 401 || status === 403) {
+              youtubeEmbedOnly = false;
+              youtubeErrorReason = (d && d.error) || 'Sign in required to access YouTube stream proxy.';
+              updateCameraStateUI(true, false);
+              if (typeof createToast === 'function') {
+                createToast(`🔒 ${youtubeErrorReason}`, 'warning');
+              }
+              return;
+            }
+            const errMsg = (d && d.error) || 'Unable to extract direct YouTube stream';
+            if (/Video unavailable|Private video|This video is not available|Invalid YouTube video ID/i.test(errMsg)) {
+              youtubeEmbedOnly = false;
+              youtubeErrorReason = errMsg;
+              updateCameraStateUI(true, false);
+              if (typeof createToast === 'function') {
+                createToast(`⚠️ ${errMsg}`, 'warning');
+              }
+              return;
+            }
+            enableYouTubeEmbedFallback(errMsg);
+            return;
+          }
+
+          if (d && d.success) {
             youtubeVideoTitle = d.title || '';
-            if (videoEl && d.isLive) videoEl.loop = false;
-            statusTexts.forEach(s => {
-              s.innerHTML = `📺 <strong>YOUTUBE VISION AI</strong> (${ytId}${youtubeVideoTitle ? ' • ' + youtubeVideoTitle.slice(0, 36) : ''})`;
-              s.style.color = '#22c55e';
+            if (!videoEl) {
+              enableYouTubeEmbedFallback('Video surface unavailable — using embed player.');
+              return;
+            }
+            videoEl.onloadedmetadata = () => {
+              if (videoEl.dataset.ytReqToken !== reqToken) return;
+              if (startSeconds > 0 && isFinite(videoEl.duration) && startSeconds < videoEl.duration) {
+                try { videoEl.currentTime = startSeconds; } catch (_) { }
+              }
+              videoEl.play().catch(e => console.warn('[CCTV] YouTube play notice:', e));
+            };
+            videoEl.onerror = () => {
+              if (!isYouTubeStreamActive || egressBlocked) return;
+              if (videoEl.dataset.ytReqToken !== reqToken) return;
+              enableYouTubeEmbedFallback('Direct proxy playback unsupported by browser codec.');
+            };
+            videoEl.crossOrigin = 'anonymous';
+            videoEl.loop = !d.isLive;
+            videoEl.muted = true;
+            videoEl.playsInline = true;
+            videoEl.src = d.streamUrl || `/api/cctv/youtube-stream/${ytId}`;
+            videoEl.play().then(() => {
+              if (!isYouTubeStreamActive || videoEl.dataset.ytReqToken !== reqToken) return;
+              youtubeErrorReason = '';
+              syncPauseButtonUI();
+              updateCameraStateUI(true, false);
+            }).catch(err => {
+              console.warn('[CCTV] Initial YouTube stream play awaiting metadata/buffer:', err?.message || err);
             });
-          } else if (!ok && d && d.error && !youtubeErrorReason) {
-            youtubeErrorReason = d.error;
           }
         })
-        .catch(() => { });
+        .catch(() => {
+          if (!isYouTubeStreamActive || egressBlocked) return;
+          enableYouTubeEmbedFallback('Network error reaching YouTube stream proxy.');
+        });
 
       isCameraActive = true;
       updateCameraStateUI(true, false);
@@ -2509,11 +2575,16 @@ Email: ${fromEmail}`;
           statusText.innerHTML = '🟡 <strong>VIRTUAL SIMULATION FEED</strong> (Click to Connect Real Webcam)';
           statusText.style.color = '#f59e0b';
         } else if (isYouTubeStreamActive) {
-          const pausedSuffix = (videoEl && videoEl.paused) ? ' — ⏸️ PAUSED' : '';
-          statusText.innerHTML = youtubeErrorReason
-            ? '⚠️ <strong>YOUTUBE STREAM UNAVAILABLE</strong> (Pixel CV Paused)'
-            : `📺 <strong>YOUTUBE VISION AI</strong>${youtubeVideoTitle ? ' (' + youtubeVideoTitle.slice(0, 34) + ')' : ' (Active)'}${pausedSuffix}`;
-          statusText.style.color = youtubeErrorReason ? '#f59e0b' : ((videoEl && videoEl.paused) ? '#eab308' : '#22c55e');
+          const pausedSuffix = (!youtubeEmbedOnly && videoEl && videoEl.paused) ? ' — ⏸️ PAUSED' : '';
+          if (youtubeEmbedOnly) {
+            statusText.innerHTML = `📺 <strong>YOUTUBE EMBED PLAYER</strong>${youtubeVideoTitle ? ' (' + youtubeVideoTitle.slice(0, 30) + ')' : ''} — Pixel CV Paused`;
+            statusText.style.color = '#38bdf8';
+          } else {
+            statusText.innerHTML = youtubeErrorReason
+              ? '⚠️ <strong>YOUTUBE STREAM UNAVAILABLE</strong> (Pixel CV Paused)'
+              : `📺 <strong>YOUTUBE VISION AI</strong>${youtubeVideoTitle ? ' (' + youtubeVideoTitle.slice(0, 34) + ')' : ' (Active)'}${pausedSuffix}`;
+            statusText.style.color = youtubeErrorReason ? '#f59e0b' : ((videoEl && videoEl.paused) ? '#eab308' : '#22c55e');
+          }
         } else if (isVideoSourceActive) {
           const pausedSuffix = (videoEl && videoEl.paused) ? ' (⏸️ PAUSED)' : ' (COCO-SSD + Pico AI)';
           statusText.innerHTML = `🟢 <strong>LIVE VIDEO FEED ACTIVE</strong>${pausedSuffix}`;
@@ -3983,10 +4054,14 @@ Email: ${fromEmail}`;
         lastCvProcessTime = now;
         updateDensityMetrics(false);
       }
-      const loadMsg = youtubeErrorReason
-        ? '⚠️ YouTube Stream Unavailable for Direct Vision Analysis'
-        : (isYouTubeStreamActive ? '📺 Buffering YouTube Stream for Optical Vision AI...' : '🎬 Loading Video Stream & Syncing Vision AI...');
-      drawVideoLoadingScreen(ctx, w, h, loadMsg);
+      if (youtubeEmbedOnly) {
+        ctx.clearRect(0, 0, w, h);
+      } else {
+        const loadMsg = youtubeErrorReason
+          ? '⚠️ YouTube Stream Unavailable for Direct Vision Analysis'
+          : (isYouTubeStreamActive ? '📺 Buffering YouTube Stream for Optical Vision AI...' : '🎬 Loading Video Stream & Syncing Vision AI...');
+        drawVideoLoadingScreen(ctx, w, h, loadMsg);
+      }
     } else {
       // High-Fidelity Simulated CCTV Feed Mode (renders realistic animated venue with real-time detection)
       isCameraBlocked = false;
@@ -4050,7 +4125,10 @@ Email: ${fromEmail}`;
       const modalCanvas = document.getElementById('modal-cctv-hud-canvas') || document.getElementById('modal-cctv-canvas');
       if (modalCanvas && modalCanvas !== canvasEl) {
         const cOther = modalCanvas.getContext('2d');
-        if (cOther) cOther.drawImage(canvasEl, 0, 0, modalCanvas.width, modalCanvas.height);
+        if (cOther) {
+          cOther.clearRect(0, 0, modalCanvas.width, modalCanvas.height);
+          cOther.drawImage(canvasEl, 0, 0, modalCanvas.width, modalCanvas.height);
+        }
       }
     }
 
