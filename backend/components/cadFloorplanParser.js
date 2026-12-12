@@ -1550,7 +1550,8 @@ function buildCadModelFromSpatialModel(spatialModel, meta = {}) {
       fileName: photoFilenames[0] || null,
       photoFilenames,
       photoCount: spatialModel.imagesAnalyzedCount || 0,
-      fileType: 'VISION_AI'
+      fileType: 'VISION_AI',
+      ephemeralBase64: null
     },
     confidence: {
       score: spatialModel.confidenceScore || 0.90,

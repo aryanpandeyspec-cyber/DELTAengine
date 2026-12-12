@@ -1991,30 +1991,40 @@ Email: ${fromEmail}`;
     }));
 
     if (cocoModel) {
+      const boxesOverlap = (a, b, iouMin = 0.22) => {
+        const ix = Math.max(0, Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x));
+        const iy = Math.max(0, Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y));
+        const inter = ix * iy;
+        if (inter <= 0) return false;
+        const union = a.w * a.h + b.w * b.h - inter;
+        const minArea = Math.max(1, Math.min(a.w * a.h, b.w * b.h));
+        return (inter / Math.max(1, union)) >= iouMin || (inter / minArea) >= 0.45;
+      };
+
       // Once WebGL COCO-SSD is loaded, trust its deep person detector for empty-seat immunity
-      // and only merge very high-confidence non-overlapping frontal faces (score >= 24).
+      // and only merge very high-confidence non-overlapping frontal faces (score >= 28).
       const extraFaces = validPico.filter(fb => {
-        if ((fb.score || 0) < 24) return false;
+        if ((fb.score || 0) < 28) return false;
         const cx = fb.x + fb.w / 2;
         const cy = fb.y + fb.h / 2;
         return !validCoco.some(pb =>
-          cx >= pb.x - 10 && cx <= pb.x + pb.w + 10 &&
-          cy >= pb.y - 10 && cy <= pb.y + pb.h + 10
+          (cx >= pb.x - 12 && cx <= pb.x + pb.w + 12 && cy >= pb.y - 12 && cy <= pb.y + pb.h + 12) ||
+          boxesOverlap(fb, pb, 0.20)
         );
       });
       // Rescue high-confidence occluded upper-body attendees detected by MoveNet skeletons
       const extraPoses = [];
       if (Array.isArray(cachedPoses) && cachedPoses.length > 0) {
         cachedPoses.forEach(pose => {
-          if ((pose.score || 0) < 0.30 || !pose.box || (pose.confidentCount || 0) < 5) return;
+          if ((pose.score || 0) < 0.35 || !pose.box || (pose.confidentCount || 0) < 6) return;
           const b = pose.box;
           const cx = b.x + b.w / 2;
           const cy = b.y + b.h / 2;
           const covered = validCoco.some(pb =>
-            cx >= pb.x - 14 && cx <= pb.x + pb.w + 14 &&
-            cy >= pb.y - 14 && cy <= pb.y + pb.h + 14
+            (cx >= pb.x - 16 && cx <= pb.x + pb.w + 16 && cy >= pb.y - 16 && cy <= pb.y + pb.h + 16) ||
+            boxesOverlap(b, pb, 0.20)
           );
-          if (!covered && b.w >= 16 && b.h >= 20) {
+          if (!covered && b.w >= 18 && b.h >= 22) {
             extraPoses.push({
               x: b.x,
               y: b.y,
@@ -2027,7 +2037,7 @@ Email: ${fromEmail}`;
           }
         });
       }
-      const combined = [...validCoco, ...extraFaces, ...extraPoses];
+      const combined = suppressOverlappingBoxes([...validCoco, ...extraFaces, ...extraPoses], 0.35, canvasW, canvasH);
       return {
         boxes: combined,
         engine: poseDetector
@@ -3443,7 +3453,7 @@ Email: ${fromEmail}`;
   let lastCvProcessTime = 0;
   let cachedDetectedBoxes = [];
   let cachedEulerianData = null;
-  const CV_PROCESS_INTERVAL_MS = 140; // ~7.1 FPS for heavy CV inference: 60 FPS smooth tracking, zero lag
+  const CV_PROCESS_INTERVAL_MS = 200; // Balanced ~5 FPS CV inference, 60 FPS smooth tracking, low CPU load
 
   function drawVideoLoadingScreen(c, w, h, message = '🎬 Loading Video Stream & Syncing Vision AI...') {
     c.save();
@@ -3494,9 +3504,12 @@ Email: ${fromEmail}`;
     const sxToCanvas = snapW / sw;
     const syToCanvas = snapH / sh;
     const candidates = [];
-    const scoreThreshold = 0.27;
+    // Live hardware/integrated webcams run a single full-frame pass (prevents splitting 1 close-up person into 4 tiles & 7x faster)
+    const isDenseVideoFeed = Boolean(isVideoSourceActive);
+    const scoreThreshold = isDenseVideoFeed ? 0.27 : 0.42;
+    const fullFrameMaxFrac = isDenseVideoFeed ? 0.65 : 0.96;
 
-    const pushBox = (x, y, w, h, score, maxFrac = 0.65) => {
+    const pushBox = (x, y, w, h, score, maxFrac = fullFrameMaxFrac) => {
       const bx = Math.max(0, Math.round(x * sxToCanvas));
       const by = Math.max(0, Math.round(y * syToCanvas));
       const bw = Math.min(snapW - bx, Math.round(w * sxToCanvas));
@@ -3506,16 +3519,16 @@ Email: ${fromEmail}`;
       candidates.push({ x: bx, y: by, w: bw, h: bh, score: Math.round(score * 100), label: 'PERSON' });
     };
 
-    // 1. Full-frame pass for foreground & standing presenters
-    const fullPreds = await cocoModel.detect(cocoSnapCanvas, 80, scoreThreshold);
+    // 1. Full-frame pass for foreground & room occupants
+    const fullPreds = await cocoModel.detect(cocoSnapCanvas, isDenseVideoFeed ? 80 : 25, scoreThreshold);
     for (const p of fullPreds) {
       if (p.class === 'person' && p.score >= scoreThreshold) {
-        pushBox(p.bbox[0], p.bbox[1], p.bbox[2], p.bbox[3], p.score, 0.65);
+        pushBox(p.bbox[0], p.bbox[1], p.bbox[2], p.bbox[3], p.score, fullFrameMaxFrac);
       }
     }
 
-    // 2. 3x2 overlapping zoom grid for packed / distant seated auditorium rows
-    if (sw >= 420) {
+    // 2. 3x2 overlapping zoom grid ONLY for YouTube/MP4 dense crowd videos
+    if (isDenseVideoFeed && sw >= 420) {
       const cols = [[0, 0.42], [0.29, 0.42], [0.58, 0.42]];
       const rows = [[0.14, 0.52], [0.42, 0.58]];
       for (const [ry0, rh] of rows) {
@@ -3538,7 +3551,7 @@ Email: ${fromEmail}`;
       }
     }
 
-    return suppressOverlappingBoxes(candidates, 0.45, snapW, snapH);
+    return suppressOverlappingBoxes(candidates, isDenseVideoFeed ? 0.45 : 0.35, snapW, snapH);
   }
 
   let poseSnapCanvas = null;
@@ -3798,11 +3811,12 @@ Email: ${fromEmail}`;
       ctx.filter = 'none'; // reset filter so HUD overlays are unaffected
 
       // Throttled Heavy Computer Vision Processing (~7.1 FPS)
-      if (shouldRunCv) {
+      if (shouldRunCv && !document.hidden) {
         lastCvProcessTime = now;
 
-        // 1. Asynchronous Multi-Scale Person Detection (3x2 Zoom Tiles + Full Frame + Anti-Group NMS)
-        if (cocoModel && !isCocoInferring && (now - lastCocoInferTime > 360)) {
+        // 1. Asynchronous Person Detection (Single full-frame for live webcam; 3x2 zoom tiles for video crowds)
+        const cocoCadenceMs = isVideoSourceActive ? 360 : 520;
+        if (cocoModel && !isCocoInferring && (now - lastCocoInferTime > cocoCadenceMs)) {
           isCocoInferring = true;
           const snapW = w;
           const snapH = h;
@@ -3813,8 +3827,8 @@ Email: ${fromEmail}`;
           }).catch(() => { isCocoInferring = false; });
         }
 
-        // 1b. Asynchronous 17-Keypoint MoveNet Skeletal Pose & Posture Analytics (~260ms cadence)
-        if (poseDetector && !isPoseInferring && (now - lastPoseInferTime > 260)) {
+        // 1b. Asynchronous 17-Keypoint MoveNet Skeletal Pose & Posture Analytics (~450ms cadence)
+        if (poseDetector && !isPoseInferring && (now - lastPoseInferTime > 450)) {
           isPoseInferring = true;
           const snapW = w;
           const snapH = h;

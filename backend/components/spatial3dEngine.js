@@ -428,21 +428,22 @@ async function reconstructRoom3DFromImages({ images = [], photoFilenames = [], h
         );
       }
 
-      if (nvidiaKey && hasOnlyRasterImages) {
-        const nvidiaRes = await callNvidiaNemotronVisionAI(cleanedImages, normHallName, normHallId, nvidiaKey);
-        if (nvidiaRes.result) {
-          spatialResult = nvidiaRes.result;
-        } else if (nvidiaRes.error) {
-          providerErrors.push(`NVIDIA NIM: ${nvidiaRes.error}`);
-        }
-      }
-
-      if (!spatialResult && geminiKey) {
+      // Prefer Google Gemini Vision first in 'auto' mode for precision multi-lane & object extraction; fall back to NVIDIA NIM
+      if (geminiKey) {
         const geminiRes = await callGeminiMultimodalSpatialAI(cleanedImages, normHallName, normHallId, geminiKey);
         if (geminiRes.result) {
           spatialResult = geminiRes.result;
         } else if (geminiRes.error) {
           providerErrors.push(`Google Gemini: ${geminiRes.error}`);
+        }
+      }
+
+      if (!spatialResult && nvidiaKey && hasOnlyRasterImages) {
+        const nvidiaRes = await callNvidiaNemotronVisionAI(cleanedImages, normHallName, normHallId, nvidiaKey);
+        if (nvidiaRes.result) {
+          spatialResult = nvidiaRes.result;
+        } else if (nvidiaRes.error) {
+          providerErrors.push(`NVIDIA NIM: ${nvidiaRes.error}`);
         }
       }
 
