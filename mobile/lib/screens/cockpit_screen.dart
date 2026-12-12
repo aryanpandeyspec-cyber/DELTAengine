@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io' show Platform;
 import 'dart:math' as math;
 import 'package:flutter/foundation.dart' show kIsWeb;
@@ -10,6 +11,7 @@ import '../models/models.dart';
 import '../services/api_service.dart';
 import '../services/websocket_service.dart';
 import '../theme/neubrutalism.dart';
+import '../widgets/delta_skeleton_loader.dart';
 import 'login_screen.dart';
 
 class CockpitScreen extends StatefulWidget {
@@ -54,6 +56,7 @@ class _CockpitScreenState extends State<CockpitScreen> with TickerProviderStateM
   bool _isVerifyingBadge = false;
   DateTime? _lastScanAt;
   String? _lastScannedRawCode;
+  String? _decodedQrRawPayload;
 
   bool get _supportsLiveCamera {
     if (kIsWeb) return false;
@@ -2055,7 +2058,14 @@ class _CockpitScreenState extends State<CockpitScreen> with TickerProviderStateM
         ],
       ),
       body: (_isLoading && _rooms.isEmpty)
-          ? const Center(child: CircularProgressIndicator(color: DeltaColors.voltLime))
+          ? const Center(
+              child: DeltaSkeletonLoader(
+                size: 112,
+                label: 'SYNCHRONIZING DELTA MESH',
+                subtitle: 'Hydrating room telemetry & field tactical routes...',
+                showSkeletonBars: true,
+              ),
+            )
           : IndexedStack(
               index: _currentTabIndex.clamp(0, widget.session.isAdmin ? 4 : 3),
               children: [
@@ -4673,7 +4683,7 @@ class _CockpitScreenState extends State<CockpitScreen> with TickerProviderStateM
   // ==========================================
   // TAB 4: BADGE SCANNER & ACCESS CONTROL
   // ==========================================
-  Future<void> _verifyBadgeCode(String rawCode) async {
+  Future<void> _verifyBadgeCode(String rawCode, {String? rawPayload}) async {
     final enteredCode = rawCode.trim();
     if (enteredCode.isEmpty || _isVerifyingBadge) {
       if (enteredCode.isEmpty && mounted) {
@@ -4691,6 +4701,7 @@ class _CockpitScreenState extends State<CockpitScreen> with TickerProviderStateM
       if (mounted) {
         setState(() {
           _lastScannedBadge = res;
+          _decodedQrRawPayload = rawPayload;
           if (res.totalCheckedIn != null) {
             _totalGateCheckins = res.totalCheckedIn!;
           } else if (res.valid) {
@@ -4715,21 +4726,44 @@ class _CockpitScreenState extends State<CockpitScreen> with TickerProviderStateM
     }
   }
 
+  String _extractBadgeCodeFromQr(String raw) {
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) return '';
+    try {
+      final decoded = jsonDecode(trimmed);
+      if (decoded is Map) {
+        for (final key in ['code', 'ticketId', 'badgeId', 'id']) {
+          final val = decoded[key]?.toString().trim();
+          if (val != null && val.isNotEmpty) return val;
+        }
+      }
+    } catch (_) {}
+    final uri = Uri.tryParse(trimmed);
+    if (uri != null && uri.queryParameters.isNotEmpty) {
+      for (final key in ['code', 'badge', 'ticket', 'id']) {
+        final val = uri.queryParameters[key]?.trim();
+        if (val != null && val.isNotEmpty) return val;
+      }
+    }
+    return trimmed;
+  }
+
   void _onBarcodeCapture(BarcodeCapture capture) {
-    if (_isVerifyingBadge) return;
+    if (!mounted || _isVerifyingBadge || _currentTabIndex != 3) return;
     for (final barcode in capture.barcodes) {
-      final raw = barcode.rawValue?.trim();
+      final raw = (barcode.rawValue ?? barcode.displayValue)?.trim();
       if (raw == null || raw.isEmpty) continue;
       final now = DateTime.now();
-      if (_lastScannedRawCode == raw && _lastScanAt != null && now.difference(_lastScanAt!).inMilliseconds < 2500) {
+      if (_lastScannedRawCode == raw && _lastScanAt != null && now.difference(_lastScanAt!).inMilliseconds < 1800) {
         return;
       }
       _lastScannedRawCode = raw;
       _lastScanAt = now;
+      final extracted = _extractBadgeCodeFromQr(raw);
       if (mounted) {
-        setState(() => _scannerCodeController.text = raw);
+        setState(() => _scannerCodeController.text = extracted);
       }
-      _verifyBadgeCode(raw);
+      _verifyBadgeCode(extracted, rawPayload: raw);
       return;
     }
   }
@@ -4850,7 +4884,7 @@ class _CockpitScreenState extends State<CockpitScreen> with TickerProviderStateM
               ClipRRect(
                 borderRadius: BorderRadius.circular(8),
                 child: Container(
-                  height: showHardwareCamera ? 210 : 152,
+                  height: showHardwareCamera ? 224 : 168,
                   width: double.infinity,
                   decoration: BoxDecoration(
                     color: DeltaColors.canvas,
@@ -4860,22 +4894,81 @@ class _CockpitScreenState extends State<CockpitScreen> with TickerProviderStateM
                   child: AnimatedBuilder(
                     animation: _scannerAnim,
                     builder: (context, _) {
-                      final boxHeight = showHardwareCamera ? 210.0 : 152.0;
+                      final boxHeight = showHardwareCamera ? 224.0 : 168.0;
                       return Stack(
                         children: [
                           if (showHardwareCamera && _cameraScannerCtrl != null)
                             Positioned.fill(
                               child: MobileScanner(
                                 controller: _cameraScannerCtrl!,
+                                fit: BoxFit.cover,
+                                tapToFocus: true,
                                 onDetect: _onBarcodeCapture,
-                                errorBuilder: (context, error) => Center(
-                                  child: Padding(
-                                    padding: const EdgeInsets.all(16),
-                                    child: Text(
-                                      'Camera unavailable (${error.errorCode.name}). Enter code manually below.',
-                                      textAlign: TextAlign.center,
-                                      style: DeltaTypography.kvMono(fontSize: 10.5, color: DeltaColors.mustard),
-                                    ),
+                                placeholderBuilder: (_) => Center(
+                                  child: Column(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Icon(
+                                        Icons.qr_code_2,
+                                        size: 64,
+                                        color: DeltaColors.textMuted.withValues(alpha: 0.25),
+                                      ),
+                                      const SizedBox(height: 6),
+                                      Text(
+                                        'INITIALIZING OPTICAL FEED...',
+                                        style: DeltaTypography.kvMono(
+                                          fontSize: 9.5,
+                                          color: DeltaColors.textDim,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                                errorBuilder: (context, error) => Container(
+                                  color: DeltaColors.canvas,
+                                  alignment: Alignment.center,
+                                  padding: const EdgeInsets.all(16),
+                                  child: Column(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      const Icon(Icons.videocam_off_outlined, color: DeltaColors.critical, size: 28),
+                                      const SizedBox(height: 6),
+                                      Text(
+                                        'CAMERA ACCESS: ${error.errorCode.name.toUpperCase()}',
+                                        textAlign: TextAlign.center,
+                                        style: DeltaTypography.kvMono(
+                                          fontSize: 10,
+                                          fontWeight: FontWeight.w700,
+                                          color: DeltaColors.critical,
+                                        ),
+                                      ),
+                                      const SizedBox(height: 8),
+                                      InkWell(
+                                        onTap: () {
+                                          setState(() {
+                                            _cameraScannerCtrl?.dispose().ignore();
+                                            _cameraScannerCtrl = null;
+                                            _ensureScannerStarted();
+                                          });
+                                        },
+                                        borderRadius: BorderRadius.circular(6),
+                                        child: Container(
+                                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                                          decoration: BoxDecoration(
+                                            color: DeltaColors.voltLime,
+                                            borderRadius: BorderRadius.circular(6),
+                                          ),
+                                          child: Text(
+                                            'RETRY CAMERA',
+                                            style: DeltaTypography.kvMono(
+                                              fontSize: 9.5,
+                                              fontWeight: FontWeight.w800,
+                                              color: DeltaColors.voltDarkText,
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                    ],
                                   ),
                                 ),
                               ),
@@ -5047,14 +5140,19 @@ class _CockpitScreenState extends State<CockpitScreen> with TickerProviderStateM
                               child: Row(
                                 mainAxisSize: MainAxisSize.min,
                                 children: [
-                                  const PulsingDot(color: DeltaColors.voltLime, size: 5),
+                                  PulsingDot(
+                                    color: _isVerifyingBadge ? DeltaColors.nominal : DeltaColors.voltLime,
+                                    size: 5,
+                                  ),
                                   const SizedBox(width: 6),
                                   Text(
-                                    showHardwareCamera ? 'LIVE QR CAMERA ACTIVE' : 'OPTICAL SCANNER READY',
+                                    _isVerifyingBadge
+                                        ? 'DECODING QR...'
+                                        : (showHardwareCamera ? 'LIVE QR CAMERA ACTIVE' : 'OPTICAL SCANNER READY'),
                                     style: DeltaTypography.kvMono(
                                       fontSize: 9,
                                       fontWeight: FontWeight.w700,
-                                      color: DeltaColors.voltLime,
+                                      color: _isVerifyingBadge ? DeltaColors.nominal : DeltaColors.voltLime,
                                       letterSpacing: 0.5,
                                     ),
                                   ),
@@ -5283,6 +5381,27 @@ class _CockpitScreenState extends State<CockpitScreen> with TickerProviderStateM
                   _lastScannedBadge!.message,
                   style: DeltaTypography.bodyMuted(fontSize: 11),
                 ),
+                if (_decodedQrRawPayload != null &&
+                    _decodedQrRawPayload!.trim().toUpperCase() != _lastScannedBadge!.ticketId.toUpperCase()) ...[
+                  const SizedBox(height: 6),
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Text('Decoded QR:', style: DeltaTypography.bodyMuted(fontSize: 12)),
+                      const SizedBox(width: 8),
+                      Flexible(
+                        child: Text(
+                          _decodedQrRawPayload!,
+                          textAlign: TextAlign.right,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: DeltaTypography.kvMono(fontSize: 10.5, fontWeight: FontWeight.w600, color: DeltaColors.textLight),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
               ],
             ),
           ),
@@ -5875,7 +5994,23 @@ class _CockpitScreenState extends State<CockpitScreen> with TickerProviderStateM
           ),
           const SizedBox(height: 10),
 
-          if (_adminSessions.isEmpty)
+          if (_isLoadingAdminSessions && _adminSessions.isEmpty)
+            Container(
+              padding: const EdgeInsets.all(16),
+              decoration: BoxDecoration(
+                color: DeltaColors.canvas,
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(color: DeltaColors.cardBorder, width: 1.0),
+              ),
+              child: const Center(
+                child: DeltaSkeletonLoader(
+                  size: 72,
+                  label: 'SYNCING OPERATOR MESH...',
+                  showSkeletonBars: true,
+                ),
+              ),
+            )
+          else if (_adminSessions.isEmpty)
             Container(
               padding: const EdgeInsets.all(24),
               decoration: BoxDecoration(

@@ -58,94 +58,25 @@ if hasattr(sys.stdout, 'reconfigure'):
 if hasattr(sys.stderr, 'reconfigure'):
     sys.stderr.reconfigure(encoding='utf-8', errors='replace')
 
-DEFAULT_PORT = "AUTO"
+DEFAULT_PORT = "COM7"
 BAUD_RATE = 115200
 API_URL = "http://localhost:3000/api/sensors/door"
 
-USB_UART_KEYWORDS = ("CP210", "CH340", "CH910", "FTDI", "USB-SERIAL", "USB SERIAL", "UART", "JTAG", "ESP32")
-ACTIONABLE_EVENTS = {"ENTRY", "EXIT", "DOOR_TRIGGER", "EMERGENCY_RELEASE"}
-
-
 def parse_args():
     parser = argparse.ArgumentParser(description="DELTA Engine Multi-Gate Serial Bridge")
-    parser.add_argument("--port", type=str, default=DEFAULT_PORT, help="Serial COM port or AUTO (default: AUTO)")
+    parser.add_argument("--port", type=str, default=DEFAULT_PORT, help="Serial COM port (default: COM7)")
     parser.add_argument("--gate", type=str, default="gate-a", help="Gate ID (gate-a, gate-b, gate-c)")
     parser.add_argument("--hall", type=str, default="hall-1", help="Target Hall ID (default: hall-1)")
     parser.add_argument("--api", type=str, default=API_URL, help="Target DELTA server endpoint")
     parser.add_argument("--mesh-sim", action="store_true", help="Simulate multi-gate mesh sensor traffic across Gates A, B, and C")
     return parser.parse_args()
 
-
 def find_esp32_port(preferred_port=DEFAULT_PORT):
-    ports = list(serial.tools.list_ports.comports())
-    pref_upper = str(preferred_port or "").strip().upper()
-    if pref_upper and pref_upper != "AUTO":
-        for p in ports:
-            if p.device.upper() == pref_upper:
-                return p.device
-
+    ports = serial.tools.list_ports.comports()
     for p in ports:
-        desc = f"{p.description or ''} {p.manufacturer or ''} {p.hwid or ''}".upper()
-        if "BLUETOOTH" in desc:
-            continue
-        if any(k in desc for k in USB_UART_KEYWORDS):
+        if "CP210" in p.description or "UART" in p.description or preferred_port in p.device:
             return p.device
-
-    return preferred_port if (pref_upper and pref_upper != "AUTO") else "COM6"
-
-
-def parse_serial_line(raw_line, gate_id, gate_name, hall_id):
-    """
-    Parses a single line from ESP32 USB Serial.
-    Returns (event_kind, payload_dict, summary_tuple) or (None, None, None) for non-event logs.
-    Never triggers duplicate crossings on human-readable status/debug banners.
-    """
-    if not raw_line:
-        return None, None, None
-
-    line = raw_line.strip()
-    if not (line.startswith("{") and line.endswith("}")):
-        return "LOG", None, line
-
-    try:
-        raw = json.loads(line)
-    except json.JSONDecodeError:
-        return "LOG", None, line
-
-    if not isinstance(raw, dict):
-        return None, None, None
-
-    # Boot / status diagnostics JSON (e.g. {"status":"READY", ...}) -> display only
-    if "status" in raw and "event" not in raw:
-        return "STATUS", None, raw
-
-    event = str(raw.get("event", "")).strip().upper()
-    if event not in ACTIONABLE_EVENTS:
-        return None, None, None
-
-    local_net = raw.get("netOccupancy", 0)
-    local_entries = raw.get("entries", 0)
-    local_exits = raw.get("exits", 0)
-    d1 = raw.get("dist1", 0)
-    d2 = raw.get("dist2", 0)
-
-    payload = {
-        "event": event,
-        "hallId": hall_id,
-        "gateId": gate_id,
-        "gateName": gate_name,
-        "dist1": d1,
-        "dist2": d2,
-    }
-    if raw.get("action"):
-        payload["action"] = raw["action"]
-    if raw.get("pressurePsi") is not None:
-        payload["pressurePsi"] = raw["pressurePsi"]
-    if event in ("ENTRY", "EXIT", "DOOR_TRIGGER"):
-        # Always forward incremental count=1 instead of local cumulative counters so ESP32 reboots cannot overwrite server totals
-        payload["count"] = max(1, int(raw.get("count", 1) or 1))
-
-    return event, payload, (local_net, local_entries, local_exits, d1, d2)
+    return preferred_port
 
 def run_mesh_simulation(api_url, hall_id):
     """Simulates realistic high-throughput multi-gate mesh sensor readings (Kumbh Mela / Large Hall)."""
@@ -221,8 +152,8 @@ def run_bridge():
         print(f"=======================================================\n")
 
         try:
-            ser = serial.Serial(port_name, BAUD_RATE, timeout=0.5)
-            time.sleep(1.5)
+            ser = serial.Serial(port_name, BAUD_RATE, timeout=1)
+            time.sleep(2)
             print(f"✅ Serial connection established on {port_name}! Listening for door crossings...\n")
         except PermissionError:
             print(f"⚠️ Port {port_name} is currently locked (Likely open in Arduino IDE Serial Monitor).")
@@ -237,26 +168,48 @@ def run_bridge():
 
         try:
             while True:
-                raw_bytes = ser.readline()
-                if not raw_bytes:
-                    continue
-                raw_line = raw_bytes.decode('utf-8', errors='ignore').strip()
-                if not raw_line:
-                    continue
+                if ser.in_waiting > 0:
+                    raw_line = ser.readline().decode('utf-8', errors='ignore').strip()
+                    if not raw_line:
+                        continue
 
-                kind, payload, meta = parse_serial_line(raw_line, args.gate, gate_name, args.hall)
-                if kind in ACTIONABLE_EVENTS and payload is not None:
-                    local_net, local_entries, local_exits, d1, d2 = meta
-                    icon = "🟢 [ENTRY]" if kind == "ENTRY" else "🔴 [EXIT]" if kind == "EXIT" else "⚡ [DOOR TRIGGER]"
-                    print(f"{icon} [{gate_name}] ESP32 Local Net={local_net} (In={local_entries}, Out={local_exits}) | Dist1={d1}mm Dist2={d2}mm")
+                    if raw_line.startswith("{") and raw_line.endswith("}"):
+                        try:
+                            payload = json.loads(raw_line)
+                            event = payload.get("event", "UNKNOWN")
+                            occupancy = payload.get("netOccupancy", 0)
+                            d1 = payload.get("dist1", 0)
+                            d2 = payload.get("dist2", 0)
 
-                    data = post_with_outbox(session, args.api, payload, outbox)
-                    if data and data.get("surgeTriggered"):
-                        print(f"🔥 [DELTA AUTOPILOT TRIGGERED] Capacity overshoot detected from {gate_name}! Reallocating room...")
-                elif kind == "STATUS":
-                    print(f"🩺 [ESP32 Status]: {json.dumps(meta)}")
-                elif kind == "LOG":
-                    print(f"[ESP32 Debug]: {meta}")
+                            payload["gateId"] = args.gate
+                            payload["gateName"] = gate_name
+                            payload["hallId"] = args.hall
+                            # Use delta tally when ESP32 boots at 0 mid-event so microcontroller reboots don't wipe server totals
+                            if event in ("ENTRY", "EXIT") and "count" not in payload:
+                                payload["count"] = 1
+                            payload.pop("netOccupancy", None)
+
+                            icon = "🟢 [ENTRY]" if event == "ENTRY" else "🔴 [EXIT]" if event == "EXIT" else "⚡ [DOOR TRIGGER]"
+                            print(f"{icon} [{gate_name}] ESP32 Local Net: {occupancy} | Dist1: {d1}mm | Dist2: {d2}mm (Event: {event})")
+
+                            data = post_with_outbox(session, args.api, payload, outbox)
+                            if data and data.get("surgeTriggered"):
+                                print(f"🔥 [DELTA AUTOPILOT TRIGGERED] Capacity overshoot detected from {gate_name}! Reallocating room...")
+
+                        except json.JSONDecodeError:
+                            pass
+                    elif any(k in raw_line for k in ["TARGET DETECTED", "PASSAGE IN PROGRESS", "LED BLINK", "Passage registered"]):
+                        print(f"⚡ [ESP32 PASSAGE REGISTERED] {raw_line} -> Forwarding to DELTA Engine Counter...")
+                        post_with_outbox(session, args.api, {
+                            "event": "DOOR_TRIGGER",
+                            "hallId": args.hall,
+                            "gateId": args.gate,
+                            "gateName": gate_name,
+                            "dist1": 80,
+                            "dist2": 80
+                        }, outbox)
+                    else:
+                        print(f"[ESP32 Debug]: {raw_line}")
 
         except KeyboardInterrupt:
             print("\nBridge stopped by user.")

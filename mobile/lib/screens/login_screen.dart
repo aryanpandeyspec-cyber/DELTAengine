@@ -5,10 +5,13 @@ import '../models/models.dart';
 import '../services/api_service.dart';
 import '../services/websocket_service.dart';
 import '../theme/neubrutalism.dart';
+import '../widgets/delta_skeleton_loader.dart';
 import 'cockpit_screen.dart';
 
 class LoginScreen extends StatefulWidget {
-  const LoginScreen({super.key});
+  final bool skipAutoLogin;
+
+  const LoginScreen({super.key, this.skipAutoLogin = false});
 
   @override
   State<LoginScreen> createState() => _LoginScreenState();
@@ -21,7 +24,7 @@ class _LoginScreenState extends State<LoginScreen> with SingleTickerProviderStat
   final _api = ApiService();
 
   bool _isLoading = false;
-  bool _isRestoringSession = false;
+  bool _isRestoringSession = true;
   bool _rememberMe = true;
   String? _errorMessage;
   String _selectedRole = 'ADMIN';
@@ -84,12 +87,16 @@ class _LoginScreenState extends State<LoginScreen> with SingleTickerProviderStat
       duration: const Duration(seconds: 2),
     )..repeat(reverse: true);
 
-    _checkAutoLogin();
+    _isRestoringSession = !widget.skipAutoLogin;
+    if (!widget.skipAutoLogin) {
+      _checkAutoLogin();
+    }
     _loadDynamicOperators();
   }
 
   Future<void> _checkAutoLogin() async {
     try {
+      await _api.init();
       final session = await _api.restoreSessionFromStorage();
       if (session != null && !session.isExpired) {
         final isValid = await _api.validateSession().timeout(
@@ -316,70 +323,33 @@ class _LoginScreenState extends State<LoginScreen> with SingleTickerProviderStat
   Widget build(BuildContext context) {
     if (_isRestoringSession) {
       return Scaffold(
-        backgroundColor: DeltaColors.background,
+        backgroundColor: DeltaColors.canvas,
         body: Center(
           child: Padding(
             padding: const EdgeInsets.symmetric(horizontal: 24),
-            child: Container(
-              padding: const EdgeInsets.all(28),
-              decoration: BoxDecoration(
-                color: const Color(0xFF0F1523),
-                borderRadius: BorderRadius.circular(20),
-                border: Border.all(color: const Color(0xFF222F47), width: 1.0),
-                boxShadow: [
-                  BoxShadow(
-                    color: DeltaColors.skyAqua.withValues(alpha: 0.18),
-                    blurRadius: 30,
-                  ),
-                ],
-              ),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  const PulsingDot(color: DeltaColors.skyAqua, size: 14),
-                  const SizedBox(height: 18),
-                  Text(
-                    'RESTORING VERIFIED EVENT SESSION',
-                    textAlign: TextAlign.center,
-                    style: GoogleFonts.outfit(
-                      fontSize: 16,
-                      fontWeight: FontWeight.w800,
-                      color: Colors.white,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const DeltaSkeletonLoader(
+                  size: 108,
+                  label: 'INITIALIZING DELTA MESH...',
+                  subtitle: 'Validating verified operator session & telemetry gateway...',
+                  showSkeletonBars: true,
+                ),
+                const SizedBox(height: 16),
+                TextButton(
+                  onPressed: () => setState(() => _isRestoringSession = false),
+                  child: Text(
+                    'LOG IN AS DIFFERENT IDENTITY',
+                    style: DeltaTypography.kvMono(
+                      fontSize: 11,
+                      color: DeltaColors.voltLime,
+                      fontWeight: FontWeight.w700,
                       letterSpacing: 0.6,
                     ),
                   ),
-                  const SizedBox(height: 8),
-                  Text(
-                    'Validating 4-Hour active event token with DELTA Security Gateway...',
-                    textAlign: TextAlign.center,
-                    style: GoogleFonts.spaceGrotesk(
-                      fontSize: 11.5,
-                      color: DeltaColors.textMuted,
-                    ),
-                  ),
-                  const SizedBox(height: 22),
-                  const SizedBox(
-                    width: 26,
-                    height: 26,
-                    child: CircularProgressIndicator(
-                      strokeWidth: 2.2,
-                      valueColor: AlwaysStoppedAnimation<Color>(DeltaColors.skyAqua),
-                    ),
-                  ),
-                  const SizedBox(height: 18),
-                  TextButton(
-                    onPressed: () => setState(() => _isRestoringSession = false),
-                    child: Text(
-                      'LOG IN AS DIFFERENT IDENTITY',
-                      style: GoogleFonts.spaceGrotesk(
-                        fontSize: 11,
-                        color: DeltaColors.skyAqua,
-                        fontWeight: FontWeight.bold,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
+                ),
+              ],
             ),
           ),
         ),

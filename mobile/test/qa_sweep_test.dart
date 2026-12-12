@@ -5,6 +5,7 @@ import 'package:delta_mobile/models/models.dart';
 import 'package:delta_mobile/screens/cockpit_screen.dart';
 import 'package:delta_mobile/screens/login_screen.dart';
 import 'package:delta_mobile/theme/neubrutalism.dart';
+import 'package:delta_mobile/widgets/delta_skeleton_loader.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -171,4 +172,39 @@ void main() {
       await tester.pump(const Duration(milliseconds: 100));
     });
   }
+
+  testWidgets('DeltaSkeletonLoader converges cleanly across full 2.2s cycle', (WidgetTester tester) async {
+    tester.view.physicalSize = const Size(360, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(() {
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+    });
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: Neubrutalism.themeData,
+        home: const Scaffold(
+          backgroundColor: DeltaColors.canvas,
+          body: Center(
+            child: DeltaSkeletonLoader(
+              size: 112,
+              label: 'SYNCHRONIZING DELTA MESH',
+              subtitle: 'Hydrating room telemetry...',
+              showSkeletonBars: true,
+            ),
+          ),
+        ),
+      ),
+    );
+
+    expect(find.text('SYNCHRONIZING DELTA MESH'), findsOneWidget);
+    for (final step in [300, 450, 500, 550, 400]) {
+      await tester.pump(Duration(milliseconds: step));
+      expect(tester.takeException(), isNull);
+    }
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(milliseconds: 50));
+  });
 }

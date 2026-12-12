@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 500" width="100%" height="100%" fill="none">
+  
+  <path id="delta-bottom" d="M 105 470 L 160 375 C 215 362, 275 362, 338 364 C 296 420, 212 458, 105 470 Z" fill="#009EE3" />
+
+  
+  <path id="delta-left" d="M 300 48 L 342 121 L 245 289 C 224 325, 198 345, 165 357 L 300 48 Z" fill="#18181A" />
+
+  
+  <path id="delta-right" d="M 351 136 L 495 470 L 431 470 L 319 191 L 351 136 Z" fill="#FFB800" />
+
+  
+  <path id="delta-inner-frame" fill-rule="evenodd" d="M 300 198 L 417 470 L 214 470 C 236 462, 256 454, 274 445 L 378 445 L 300 264 L 248 354 L 210 354 C 225 344, 238 330, 250 310 L 300 198 Z" fill="#18181A" />
+
+  
+  <path id="delta-inner-gold" d="M 343 375 L 368 435 L 286 435 C 310 419, 329 399, 343 375 Z" fill="#FFB800" />
+</svg>
