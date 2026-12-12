@@ -29,7 +29,8 @@ function delay(ms) {
 
 function makeRequest(options, postData = null) {
   return new Promise((resolve, reject) => {
-    const req = http.request(options, (res) => {
+    // Avoid stale keep-alive sockets across blocking synchronous child-process checks in Test 5
+    const req = http.request({ agent: false, ...options }, (res) => {
       let data = '';
       res.on('data', (chunk) => { data += chunk; });
       res.on('end', () => {

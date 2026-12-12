@@ -8,7 +8,10 @@ and alerts coordinators & volunteers when room is FULL or EMPTY.
 
 import sys
 import os
+import re
 import time
+import shutil
+import subprocess
 import hashlib
 import statistics
 from collections import deque
@@ -39,7 +42,11 @@ DEFAULT_HALL_NAME = "Turing Hall"
 
 def parse_args():
     parser = argparse.ArgumentParser(description="DELTA Engine CCTV Room Density Perception")
-    parser.add_argument("--camera", type=int, default=0, help="Camera device index (default: 0)")
+    parser.add_argument("--camera", type=str, default="auto", help="Camera index (0, 1, ...), 'auto' (prefers external), or 'external'")
+    parser.add_argument("--camera-name", type=str, default="", help="Select camera by friendly name substring (e.g. 'HD camera', 'Logitech', 'DroidCam')")
+    parser.add_argument("--source", type=str, default="", help="Explicit video source (rtsp://..., http://.../video, video file path, or camera index)")
+    parser.add_argument("--prefer-external", action="store_true", help="Prefer external USB / bridge camera over built-in laptop webcam")
+    parser.add_argument("--list-cameras", action="store_true", help="List detected cameras and exit")
     parser.add_argument("--camera-id", type=str, default="", help="Logical camera identifier for cross-camera path corroboration")
     parser.add_argument("--edge-zone", type=str, default="SOUTH", help="Mounting wall / doorway orientation (NORTH|SOUTH|EAST|WEST|DOOR)")
     parser.add_argument("--calibration-walk", action="store_true", help="Enable pre-event calibration walk transition matching")
@@ -347,16 +354,192 @@ def draw_hud(frame, people_count, capacity, occupied_pct, empty_pct, status, sou
 
     return frame
 
+def _classify_camera_name(name):
+    """Classifies camera names so external USB cameras take priority over integrated webcams."""
+    lower = (name or "").lower()
+    if any(k in lower for k in ("720p hd camera", "integrated", "internal", "built-in", "built in", "facetime", "front camera", "hp truevision", "ir camera")):
+        return "integrated", 0
+    if any(k in lower for k in ("obs", "virtual", "snap camera", "manycam")):
+        return "virtual", 1
+    if any(k in lower for k in ("droidcam", "iriun", "camo", "epoccam", "ndi")):
+        return "bridge", 2
+    if name:
+        return "external", 3
+    return "unknown", 1
+
+
+def list_dshow_video_devices():
+    """Returns Windows DirectShow video device names in enumeration order when ffmpeg is present."""
+    if sys.platform != "win32":
+        return []
+    ffmpeg_exe = shutil.which("ffmpeg")
+    if not ffmpeg_exe:
+        try:
+            import imageio_ffmpeg
+            ffmpeg_exe = imageio_ffmpeg.get_ffmpeg_exe()
+        except Exception:
+            ffmpeg_exe = None
+    if not ffmpeg_exe:
+        return []
+    try:
+        proc = subprocess.run(
+            [ffmpeg_exe, "-hide_banner", "-list_devices", "true", "-f", "dshow", "-i", "dummy"],
+            capture_output=True, text=True, timeout=4
+        )
+        names = []
+        in_video_section = False
+        for line in (proc.stderr or "").splitlines():
+            if "DirectShow video devices" in line:
+                in_video_section = True
+                continue
+            if "DirectShow audio devices" in line:
+                in_video_section = False
+                continue
+            # Modern ffmpeg marks each entry with "(video)"; older builds group under section header
+            m = re.search(r'"([^"]+)"\s*\((video)\)', line)
+            if m:
+                names.append(m.group(1))
+                continue
+            if in_video_section and "Alternative name" not in line and not line.strip().endswith("(none)"):
+                m2 = re.search(r'"([^"]+)"', line)
+                if m2:
+                    names.append(m2.group(1))
+        return names
+    except Exception:
+        return []
+
+
+def _probe_opencv_capture(target, api_pref=None):
+    """Opens an OpenCV VideoCapture and validates it actually delivers a live frame."""
+    cap = None
+    try:
+        cap = cv2.VideoCapture(target) if api_pref is None else cv2.VideoCapture(target, api_pref)
+        if not cap or not cap.isOpened():
+            if cap:
+                cap.release()
+            return None
+        if isinstance(target, int):
+            cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
+            cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
+        for _ in range(3):
+            ret, frame = cap.read()
+            if ret and frame is not None and frame.size > 0:
+                return cap
+            time.sleep(0.03)
+        cap.release()
+    except Exception:
+        try:
+            if cap:
+                cap.release()
+        except Exception:
+            pass
+    return None
+
+
+def discover_cameras(max_index=4):
+    """Discovers working OpenCV cameras and matches Windows friendly names when available."""
+    dshow_names = list_dshow_video_devices()
+    probe_limit = max(2, min(max_index + 1, max(2, len(dshow_names) + 1)))
+    api_candidates = [("DSHOW", cv2.CAP_DSHOW), ("MSMF", cv2.CAP_MSMF)] if sys.platform == "win32" else [("ANY", cv2.CAP_ANY)]
+
+    found = []
+    seen_indices = set()
+    for api_name, api_flag in api_candidates:
+        for idx in range(probe_limit):
+            if idx in seen_indices:
+                continue
+            cap = _probe_opencv_capture(idx, api_flag)
+            if not cap:
+                continue
+            seen_indices.add(idx)
+            w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH) or 640)
+            h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT) or 480)
+            cap.release()
+
+            label = dshow_names[idx] if api_name == "DSHOW" and idx < len(dshow_names) else ""
+            kind, priority = _classify_camera_name(label)
+            if not label and idx > 0:
+                kind, priority = "external", 2
+            found.append({
+                "index": idx,
+                "apiFlag": api_flag,
+                "apiName": api_name,
+                "name": label or f"Camera Index {idx}",
+                "kind": kind,
+                "priority": priority,
+                "resolution": f"{w}x{h}"
+            })
+    return found
+
+
+def open_camera_capture(args):
+    """Opens the best matching camera (explicit source, name match, external USB preference, or index)."""
+    source_arg = (getattr(args, "source", "") or "").strip()
+    if source_arg:
+        target = int(source_arg) if source_arg.isdigit() else source_arg
+        cap = _probe_opencv_capture(target, cv2.CAP_DSHOW if (isinstance(target, int) and sys.platform == "win32") else cv2.CAP_ANY)
+        if not cap and isinstance(target, int) and sys.platform == "win32":
+            cap = _probe_opencv_capture(target, cv2.CAP_MSMF)
+        if cap:
+            label = f"USB Index {target}" if isinstance(target, int) else source_arg
+            return cap, label, (str(target) if isinstance(target, int) else "ip-stream"), True
+        return None, source_arg, "source-unavailable", False
+
+    name_query = (getattr(args, "camera_name", "") or "").strip().lower()
+    cam_arg = str(getattr(args, "camera", "auto") or "auto").strip().lower()
+    prefer_ext = bool(getattr(args, "prefer_external", False)) or cam_arg in ("auto", "external")
+
+    # Exact integer index explicitly passed (e.g., --camera 0 or --camera 1) unless overridden by --prefer-external/--camera-name
+    if cam_arg.isdigit() and not prefer_ext and not name_query:
+        idx = int(cam_arg)
+        apis = [(cv2.CAP_DSHOW, "DSHOW"), (cv2.CAP_MSMF, "MSMF")] if sys.platform == "win32" else [(cv2.CAP_ANY, "ANY")]
+        for api_flag, api_name in apis:
+            cap = _probe_opencv_capture(idx, api_flag)
+            if cap:
+                label = f"USB Camera Index {idx}"
+                return cap, label, str(idx), (idx > 0)
+
+    cameras = discover_cameras()
+    if name_query:
+        matches = [c for c in cameras if name_query in c["name"].lower()]
+        cameras = matches if matches else cameras
+
+    if not cameras:
+        return None, "Unavailable", str(cam_arg), False
+
+    if prefer_ext or name_query:
+        cameras.sort(key=lambda c: (-c["priority"], c["index"]))
+    else:
+        cameras.sort(key=lambda c: (c["index"], -c["priority"]))
+
+    for cand in cameras:
+        cap = _probe_opencv_capture(cand["index"], cand["apiFlag"])
+        if cap:
+            is_ext = cand["kind"] in ("external", "bridge") or cand["index"] > 0
+            return cap, f"{cand['name']} (idx {cand['index']})", str(cand["index"]), is_ext
+
+    return None, "Unavailable", str(cam_arg), False
+
+
 def run_vision_loop():
     args = parse_args()
+    if getattr(args, "list_cameras", False):
+        cams = discover_cameras()
+        print("Detected OpenCV Cameras:")
+        if not cams:
+            print("  (none detected)")
+        for c in cams:
+            print(f"  [{c['index']}] {c['name']} | kind={c['kind']} | api={c['apiName']} | {c['resolution']}")
+        return
+
     capacity = args.capacity
     hall_id = args.hall
     api_url = args.api
-    camera_idx = args.camera
+    camera_sel = args.camera
 
     print("=================================================================")
     print("⚡ DELTA ENGINE — CCTV ROOM OCCUPANCY PERCEPTION")
-    print(f"📹 Hardware Device: Webcam Index {camera_idx} | Mode: {args.hall}")
+    print(f"📹 Camera Selector: {args.source or args.camera_name or camera_sel} | Mode: {args.hall}")
     detectors = init_detector(args.conf)
     print(f"🧠 Vision Engine:   {detectors['mode']} (Conf >= {args.conf:.2f})")
     print(f"🎯 Target Venue: {DEFAULT_HALL_NAME} ({hall_id}) | Capacity: {capacity} pax")
@@ -367,27 +550,27 @@ def run_vision_loop():
     count_window = deque(maxlen=5)
     session = requests.Session()
 
-    # Try opening webcam
+    # Try opening requested or external camera
     cap = None
+    active_source_label = "Synthetic Simulation"
+    active_cam_slot = str(camera_sel)
+    is_external_cam = False
     use_synthetic = args.demo
 
     if not use_synthetic:
-        cap = cv2.VideoCapture(camera_idx, cv2.CAP_DSHOW if sys.platform == 'win32' else cv2.CAP_ANY)
-        if not cap.isOpened():
-            print(f"⚠️ Could not access camera index {camera_idx}. Trying index 1...")
-            cap = cv2.VideoCapture(1)
-        
-        if not cap.isOpened():
-            print("⚠️ No physical camera found on index 0 or 1. Starting in High-Fidelity Synthetic Simulation Mode...")
+        cap, active_source_label, active_cam_slot, is_external_cam = open_camera_capture(args)
+        if cap is None:
+            print("⚠️ No physical camera found yet. Starting Synthetic Simulation Mode while monitoring for external camera hotplug...")
             use_synthetic = True
         else:
-            # Set 480p resolution (640x480) for crisp low-latency processing
-            cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
-            cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
-            print("✅ Hardware webcam stream initialized at 640x480!")
+            ext_tag = "External " if is_external_cam else ""
+            print(f"✅ {ext_tag}Camera initialized: {active_source_label}")
 
     last_post_time = 0
     POST_INTERVAL_SEC = 1.0  # Heartbeat post interval
+    HOTPLUG_PROBE_INTERVAL_SEC = 4.0
+    last_hotplug_probe = time.time()
+    consecutive_read_failures = 0
     simulated_attendees = 0
     last_status = None
     last_posted_count = -1
@@ -401,11 +584,56 @@ def run_vision_loop():
     try:
         while True:
             frame_counter += 1
+            now_loop = time.time()
+
+            # Automatically attach newly plugged USB/external camera when running in standby OR on integrated laptop webcam
+            auto_upgrade_external = (
+                (not use_synthetic)
+                and (not is_external_cam)
+                and (not args.source)
+                and (str(camera_sel).lower() in ("auto", "external") or bool(args.prefer_external))
+            )
+            if (use_synthetic or auto_upgrade_external) and (not args.demo) and (now_loop - last_hotplug_probe >= HOTPLUG_PROBE_INTERVAL_SEC):
+                last_hotplug_probe = now_loop
+                should_switch = use_synthetic
+                if auto_upgrade_external:
+                    # Lightweight name scan avoids opening existing camera indices unnecessarily
+                    has_ext_dshow = any(_classify_camera_name(n)[0] in ("external", "bridge") for n in list_dshow_video_devices())
+                    should_switch = has_ext_dshow
+                if should_switch:
+                    if cap is not None:
+                        try:
+                            cap.release()
+                        except Exception:
+                            pass
+                        cap = None
+                    new_cap, new_label, new_slot, new_ext = open_camera_capture(args)
+                    if new_cap is not None:
+                        cap = new_cap
+                        active_source_label = new_label
+                        active_cam_slot = new_slot
+                        is_external_cam = new_ext
+                        use_synthetic = False
+                        consecutive_read_failures = 0
+                        print(f"🔌✅ External/Physical Camera Hotplugged: {active_source_label}")
+
             if not use_synthetic and cap and cap.isOpened():
                 ret, frame = cap.read()
                 if not ret or frame is None:
+                    consecutive_read_failures += 1
+                    if consecutive_read_failures >= 25:
+                        print(f"⚠️ Camera signal lost ({active_source_label}) — switching to standby & hotplug scan...")
+                        try:
+                            cap.release()
+                        except Exception:
+                            pass
+                        cap = None
+                        use_synthetic = True
+                        consecutive_read_failures = 0
+                        last_hotplug_probe = now_loop
                     time.sleep(0.05)
                     continue
+                consecutive_read_failures = 0
                 frame = cv2.resize(frame, (640, 480))
             else:
                 # Generate realistic simulation backdrop
@@ -477,7 +705,7 @@ def run_vision_loop():
                     cv2.putText(frame, f"P#{i+1}", (sx - 12, sy + 5), cv2.FONT_HERSHEY_SIMPLEX, 0.38, (0, 0, 0), 1)
 
             # Draw HUD
-            frame = draw_hud(frame, total_people, capacity, occupied_pct, empty_pct, status, "Zebronics Crystal Pro")
+            frame = draw_hud(frame, total_people, capacity, occupied_pct, empty_pct, status, active_source_label if not use_synthetic else "Standby Simulation")
 
             # Display frame (when GUI enabled)
             if not args.headless:
@@ -507,7 +735,7 @@ def run_vision_loop():
                         "ts": int(now * 1000)
                     })
 
-                cam_logical_id = getattr(args, "camera_id", "") or f"pc-webcam-{camera_idx}"
+                cam_logical_id = getattr(args, "camera_id", "") or f"pc-webcam-{active_cam_slot}"
                 payload = {
                     "hallId": hall_id,
                     "cameraId": cam_logical_id,
@@ -525,8 +753,9 @@ def run_vision_loop():
                     "lensBlocked": lens_blocked,
                     "timestamp": int(now * 1000),
                     "physicalCamera": (not use_synthetic),
+                    "externalCamera": bool(is_external_cam and not use_synthetic),
                     "isSimulatedFrame": bool(use_synthetic),
-                    "source": (f"USB Camera Index {camera_idx}" if not use_synthetic else "Synthetic Simulation Backdrop (No Physical Camera)")
+                    "source": (f"{'External ' if is_external_cam else ''}Camera: {active_source_label}" if not use_synthetic else "Synthetic Simulation Backdrop (No Physical Camera)")
                 }
                 try:
                     res = session.post(api_url, json=payload, headers=build_device_headers(), timeout=1.0)
