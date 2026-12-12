@@ -5,6 +5,8 @@ import 'package:flutter/services.dart';
 import '../models/models.dart';
 import '../services/api_service.dart';
 import '../services/websocket_service.dart';
+import '../theme/neubrutalism.dart';
+import '../widgets/delta_skeleton_loader.dart';
 import 'cockpit_screen.dart';
 import 'login_screen.dart';
 
@@ -26,7 +28,6 @@ class _SplashScreenState extends State<SplashScreen> with TickerProviderStateMix
   late AnimationController _radarController;
   late AnimationController _scannerController;
 
-  late Animation<double> _coreScaleAnim;
   late Animation<double> _coreGlowAnim;
   late Animation<double> _titleFadeAnim;
   late Animation<double> _progressAnim;
@@ -34,6 +35,8 @@ class _SplashScreenState extends State<SplashScreen> with TickerProviderStateMix
   OperatorSession? _resolvedSession;
   bool _isNavigating = false;
   final ApiService _api = ApiService();
+  final Completer<void> _firstFrameCompleter = Completer<void>();
+  DateTime? _firstFrameShownAt;
 
   int _currentLogIndex = 0;
   final List<String> _bootLogs = [
@@ -48,10 +51,10 @@ class _SplashScreenState extends State<SplashScreen> with TickerProviderStateMix
   void initState() {
     super.initState();
 
-    // 1. Master Sequence Controller (1250ms target for cinematic boot)
+    // 1. Master Sequence Controller (1150ms target so Delta convergence locks cleanly)
     _masterController = AnimationController(
       vsync: this,
-      duration: const Duration(milliseconds: 900),
+      duration: const Duration(milliseconds: 1150),
     );
 
     // 2. Continuous Tactical Radar Orbital Controller
@@ -65,13 +68,6 @@ class _SplashScreenState extends State<SplashScreen> with TickerProviderStateMix
       vsync: this,
       duration: const Duration(milliseconds: 1400),
     )..repeat();
-
-    _coreScaleAnim = Tween<double>(begin: 0.70, end: 1.0).animate(
-      CurvedAnimation(
-        parent: _masterController,
-        curve: const Interval(0.0, 0.45, curve: Curves.easeOutBack),
-      ),
-    );
 
     _coreGlowAnim = Tween<double>(begin: 0.2, end: 1.0).animate(
       CurvedAnimation(
@@ -95,9 +91,19 @@ class _SplashScreenState extends State<SplashScreen> with TickerProviderStateMix
     );
 
     _masterController.addListener(_onProgressUpdate);
-    _masterController.forward();
 
-    // Begin background parallel initialization
+    // Start splash animation & visibility countdown only after Frame 1 renders on screen
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _firstFrameShownAt ??= DateTime.now();
+      if (!_firstFrameCompleter.isCompleted) {
+        _firstFrameCompleter.complete();
+      }
+      if (mounted && !_masterController.isAnimating) {
+        _masterController.forward();
+      }
+    });
+
+    // Begin background parallel initialization immediately
     _warmUpAndNavigate();
   }
 
@@ -114,8 +120,6 @@ class _SplashScreenState extends State<SplashScreen> with TickerProviderStateMix
   }
 
   Future<void> _warmUpAndNavigate() async {
-    final startTime = DateTime.now();
-
     // Parallel edge gateway detection & cached session check
     try {
       await _api.init();
@@ -132,9 +136,14 @@ class _SplashScreenState extends State<SplashScreen> with TickerProviderStateMix
       }
     } catch (_) {}
 
-    // Allow cinematic sequence to complete smoothly
-    final elapsed = DateTime.now().difference(startTime).inMilliseconds;
-    final remaining = 900 - elapsed;
+    // Ensure splash screen rendered cleanly with bounded wait
+    await _firstFrameCompleter.future.timeout(
+      const Duration(milliseconds: 500),
+      onTimeout: () {},
+    );
+    final shownAt = _firstFrameShownAt ?? DateTime.now();
+    final elapsedSinceFrame1 = DateTime.now().difference(shownAt).inMilliseconds;
+    final remaining = 1250 - elapsedSinceFrame1;
     if (remaining > 0) {
       await Future.delayed(Duration(milliseconds: remaining));
     }
@@ -185,14 +194,14 @@ class _SplashScreenState extends State<SplashScreen> with TickerProviderStateMix
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: const Color(0xFF040711),
+      backgroundColor: DeltaColors.canvas,
       body: GestureDetector(
         onTap: _proceedToNextScreen, // 0ms tap-to-skip at any instant
         behavior: HitTestBehavior.opaque,
         child: Stack(
           fit: StackFit.expand,
           children: [
-            // 1. High-Performance Tactical Grid & Particle Background
+            // 1. High-Performance Tactical Grid & Kinetic Volt Radar Background
             AnimatedBuilder(
               animation: _radarController,
               builder: (context, _) {
@@ -217,36 +226,22 @@ class _SplashScreenState extends State<SplashScreen> with TickerProviderStateMix
                       Container(
                         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
                         decoration: BoxDecoration(
-                          color: const Color(0xFF0B132B).withValues(alpha: 0.8),
-                          borderRadius: BorderRadius.circular(16),
-                          border: Border.all(color: const Color(0xFF1E2D4A), width: 1),
+                          color: DeltaColors.card,
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(color: DeltaColors.cardBorder, width: 1),
                         ),
                         child: Row(
                           mainAxisSize: MainAxisSize.min,
                           children: [
-                            Container(
-                              width: 7,
-                              height: 7,
-                              decoration: const BoxDecoration(
-                                color: Color(0xFF00F5D4),
-                                shape: BoxShape.circle,
-                                boxShadow: [
-                                  BoxShadow(
-                                    color: Color(0xFF00F5D4),
-                                    blurRadius: 6,
-                                  ),
-                                ],
-                              ),
-                            ),
+                            const PulsingDot(color: DeltaColors.voltLime, size: 7),
                             const SizedBox(width: 8),
-                            const Text(
-                              'DELTA-OS :: FIELD COMMAND',
-                              style: TextStyle(
-                                fontFamily: 'monospace',
+                            Text(
+                              'DELTA-OS :: KINETIC VOLT',
+                              style: DeltaTypography.kvMono(
                                 fontSize: 10,
                                 fontWeight: FontWeight.w700,
-                                color: Color(0xFF38BDF8),
-                                letterSpacing: 0.6,
+                                color: DeltaColors.voltLime,
+                                letterSpacing: 0.8,
                               ),
                             ),
                           ],
@@ -257,8 +252,8 @@ class _SplashScreenState extends State<SplashScreen> with TickerProviderStateMix
                       Container(
                         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
                         decoration: BoxDecoration(
-                          color: Colors.white.withValues(alpha: 0.05),
-                          borderRadius: BorderRadius.circular(16),
+                          color: DeltaColors.card,
+                          borderRadius: BorderRadius.circular(8),
                           border: Border.all(
                             color: Colors.white.withValues(alpha: 0.12),
                             width: 1,
@@ -266,11 +261,10 @@ class _SplashScreenState extends State<SplashScreen> with TickerProviderStateMix
                         ),
                         child: Text(
                           'TAP TO SKIP ▶',
-                          style: TextStyle(
-                            fontFamily: 'monospace',
+                          style: DeltaTypography.kvMono(
                             fontSize: 9.5,
                             fontWeight: FontWeight.w700,
-                            color: Colors.white.withValues(alpha: 0.65),
+                            color: Colors.white.withValues(alpha: 0.72),
                             letterSpacing: 0.8,
                           ),
                         ),
@@ -281,7 +275,7 @@ class _SplashScreenState extends State<SplashScreen> with TickerProviderStateMix
               ),
             ),
 
-            // 3. Central Hologram Reactor Core
+            // 3. Central Kinetic Volt 3-Piece Converging Core
             Center(
               child: AnimatedBuilder(
                 animation: Listenable.merge([
@@ -293,82 +287,69 @@ class _SplashScreenState extends State<SplashScreen> with TickerProviderStateMix
                   return Column(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      // Dual Orbital Rings + Delta Prism Card
+                      // Orbital Ring + 3-Piece Converging Delta Card
                       SizedBox(
-                        width: 240,
-                        height: 240,
+                        width: 244,
+                        height: 244,
                         child: Stack(
                           alignment: Alignment.center,
                           children: [
                             // Outer Gimbal Radar Rings & Sonar Pings
                             CustomPaint(
-                              size: const Size(240, 240),
+                              size: const Size(244, 244),
                               painter: _OrbitalRadarPainter(
                                 angle: _radarController.value * 2 * math.pi,
                                 pulseProgress: _masterController.value,
                               ),
                             ),
 
-                            // Central Floating Delta Prism Card
-                            Transform.scale(
-                              scale: _coreScaleAnim.value,
-                              child: Container(
-                                width: 140,
-                                height: 140,
-                                decoration: BoxDecoration(
-                                  color: const Color(0xFF0B132B).withValues(alpha: 0.90),
-                                  borderRadius: BorderRadius.circular(28),
-                                  border: Border.all(
-                                    color: const Color(0xFF00F5D4).withValues(
-                                      alpha: 0.85 * _coreGlowAnim.value,
-                                    ),
-                                    width: 1.8,
+                            // Central Kinetic Volt Core Card
+                            Container(
+                              width: 152,
+                              height: 152,
+                              decoration: BoxDecoration(
+                                color: DeltaColors.card,
+                                borderRadius: BorderRadius.circular(18),
+                                border: Border.all(
+                                  color: DeltaColors.voltLime.withValues(
+                                    alpha: 0.45 + 0.45 * _coreGlowAnim.value,
                                   ),
-                                  boxShadow: [
-                                    BoxShadow(
-                                      color: const Color(0xFF00F5D4).withValues(
-                                        alpha: 0.40 * _coreGlowAnim.value,
-                                      ),
-                                      blurRadius: 36,
-                                      spreadRadius: 2,
-                                    ),
-                                    const BoxShadow(
-                                      color: Colors.black,
-                                      offset: Offset(0, 12),
-                                      blurRadius: 22,
-                                    ),
-                                  ],
+                                  width: 1.5,
                                 ),
-                                child: Stack(
-                                  alignment: Alignment.center,
-                                  children: [
-                                    // 100% Complete Pure Triangle Emblem
-                                    Padding(
-                                      padding: const EdgeInsets.all(14.0),
-                                      child: Image.asset(
-                                        'assets/images/delta_emblem.png',
-                                        fit: BoxFit.contain,
-                                      ),
+                                boxShadow: [
+                                  BoxShadow(
+                                    color: DeltaColors.voltLime.withValues(
+                                      alpha: 0.18 * _coreGlowAnim.value,
                                     ),
+                                    blurRadius: 32,
+                                    spreadRadius: 2,
+                                  ),
+                                  const BoxShadow(
+                                    color: Colors.black,
+                                    offset: Offset(0, 12),
+                                    blurRadius: 22,
+                                  ),
+                                ],
+                              ),
+                              child: Stack(
+                                alignment: Alignment.center,
+                                children: [
+                                  // Sequential 3-Spoke Delta Emblem
+                                  const Center(
+                                    child: DeltaSkeletonLoader(
+                                      size: 112,
+                                      repeat: false,
+                                      duration: Duration(milliseconds: 1280),
+                                      showBrandTitle: false,
+                                    ),
+                                  ),
 
-                                    // Dynamic Laser Scanning Line Sweep
-                                    ClipRRect(
-                                      borderRadius: BorderRadius.circular(26),
-                                      child: CustomPaint(
-                                        size: const Size(140, 140),
-                                        painter: _LaserScanLinePainter(
-                                          progress: _scannerController.value,
-                                        ),
-                                      ),
-                                    ),
-
-                                    // Corner HUD Micro-Brackets
-                                    const CustomPaint(
-                                      size: Size(140, 140),
-                                      painter: _CornerBracketsPainter(),
-                                    ),
-                                  ],
-                                ),
+                                  // Corner HUD Micro-Brackets
+                                  const CustomPaint(
+                                    size: Size(152, 152),
+                                    painter: _CornerBracketsPainter(),
+                                  ),
+                                ],
                               ),
                             ),
                           ],
@@ -376,7 +357,7 @@ class _SplashScreenState extends State<SplashScreen> with TickerProviderStateMix
                       ),
                       const SizedBox(height: 24),
 
-                      // Brand Titles (High-Velocity Fade & Slide)
+                      // Brand Titles & Kinetic Volt Status
                       FadeTransition(
                         opacity: _titleFadeAnim,
                         child: Column(
@@ -387,35 +368,24 @@ class _SplashScreenState extends State<SplashScreen> with TickerProviderStateMix
                               style: TextStyle(
                                 fontSize: 26,
                                 fontWeight: FontWeight.w900,
-                                color: Colors.white,
+                                color: DeltaColors.textLight,
                                 letterSpacing: 5.0,
                               ),
                             ),
-                            const SizedBox(height: 6),
+                            const SizedBox(height: 8),
                             Row(
                               mainAxisSize: MainAxisSize.min,
                               children: [
-                                Container(
-                                  width: 16,
-                                  height: 1.5,
-                                  color: const Color(0xFF00F5D4),
-                                ),
+                                const PulsingDot(color: DeltaColors.voltLime, size: 6),
                                 const SizedBox(width: 8),
-                                const Text(
-                                  'AUTONOMOUS VENUE STEERING & SAFETY',
-                                  style: TextStyle(
-                                    fontFamily: 'monospace',
-                                    fontSize: 9.5,
-                                    fontWeight: FontWeight.w800,
-                                    color: Color(0xFF38BDF8),
-                                    letterSpacing: 1.4,
+                                Text(
+                                  'INITIALIZING DELTA MESH...',
+                                  style: DeltaTypography.kvMono(
+                                    fontSize: 10.5,
+                                    fontWeight: FontWeight.w700,
+                                    color: DeltaColors.voltLime,
+                                    letterSpacing: 1.6,
                                   ),
-                                ),
-                                const SizedBox(width: 8),
-                                Container(
-                                  width: 16,
-                                  height: 1.5,
-                                  color: const Color(0xFF00F5D4),
                                 ),
                               ],
                             ),
@@ -448,9 +418,9 @@ class _SplashScreenState extends State<SplashScreen> with TickerProviderStateMix
                         width: double.infinity,
                         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
                         decoration: BoxDecoration(
-                          color: const Color(0xFF0B132B).withValues(alpha: 0.9),
+                          color: DeltaColors.card,
                           borderRadius: BorderRadius.circular(8),
-                          border: Border.all(color: const Color(0xFF1E2D4A), width: 1),
+                          border: Border.all(color: DeltaColors.cardBorder, width: 1),
                         ),
                         child: Row(
                           mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -458,11 +428,10 @@ class _SplashScreenState extends State<SplashScreen> with TickerProviderStateMix
                             Expanded(
                               child: Text(
                                 _bootLogs[_currentLogIndex],
-                                style: const TextStyle(
-                                  fontFamily: 'monospace',
+                                style: DeltaTypography.kvMono(
                                   fontSize: 10,
                                   fontWeight: FontWeight.w700,
-                                  color: Color(0xFF00F5D4),
+                                  color: DeltaColors.voltLime,
                                   letterSpacing: 0.4,
                                 ),
                                 maxLines: 1,
@@ -480,23 +449,21 @@ class _SplashScreenState extends State<SplashScreen> with TickerProviderStateMix
                       Row(
                         mainAxisAlignment: MainAxisAlignment.spaceBetween,
                         children: [
-                          const Text(
+                          Text(
                             'BOOT VECTOR PREPARATION',
-                            style: TextStyle(
-                              fontFamily: 'monospace',
+                            style: DeltaTypography.kvMono(
                               fontSize: 9.5,
                               fontWeight: FontWeight.w700,
-                              color: Color(0xFF94A3B8),
+                              color: DeltaColors.textMuted,
                               letterSpacing: 0.8,
                             ),
                           ),
                           Text(
                             '$pct%',
-                            style: const TextStyle(
-                              fontFamily: 'monospace',
+                            style: DeltaTypography.kvMono(
                               fontSize: 12,
                               fontWeight: FontWeight.w900,
-                              color: Color(0xFF00F5D4),
+                              color: DeltaColors.voltLime,
                               letterSpacing: 0.5,
                             ),
                           ),
@@ -504,16 +471,16 @@ class _SplashScreenState extends State<SplashScreen> with TickerProviderStateMix
                       ),
                       const SizedBox(height: 6),
 
-                      // Neubrutalist Segmented Progress Track
+                      // Kinetic Volt Segmented Progress Track
                       Container(
                         height: 5,
                         width: double.infinity,
                         decoration: BoxDecoration(
-                          color: const Color(0xFF10192C),
+                          color: DeltaColors.subcard,
                           borderRadius: BorderRadius.circular(3),
                           border: Border.all(
-                            color: const Color(0xFF1E2D4A),
-                            width: 0.6,
+                            color: DeltaColors.cardBorder,
+                            width: 0.8,
                           ),
                         ),
                         alignment: Alignment.centerLeft,
@@ -524,14 +491,13 @@ class _SplashScreenState extends State<SplashScreen> with TickerProviderStateMix
                               borderRadius: BorderRadius.circular(3),
                               gradient: const LinearGradient(
                                 colors: [
-                                  Color(0xFF38BDF8),
-                                  Color(0xFF00F5D4),
-                                  Color(0xFF10B981),
+                                  DeltaColors.nominal,
+                                  DeltaColors.voltLime,
                                 ],
                               ),
-                              boxShadow: const [
+                              boxShadow: [
                                 BoxShadow(
-                                  color: Color(0xFF00F5D4),
+                                  color: DeltaColors.voltLime.withValues(alpha: 0.55),
                                   blurRadius: 8,
                                 ),
                               ],
@@ -547,20 +513,18 @@ class _SplashScreenState extends State<SplashScreen> with TickerProviderStateMix
                         children: [
                           Text(
                             'AES-256 ENCRYPTED',
-                            style: TextStyle(
-                              fontFamily: 'monospace',
+                            style: DeltaTypography.kvMono(
                               fontSize: 8.5,
                               fontWeight: FontWeight.w600,
-                              color: Colors.white.withValues(alpha: 0.35),
+                              color: Colors.white.withValues(alpha: 0.38),
                             ),
                           ),
                           Text(
                             'ULTRA-LOW LATENCY EDGE DEPLOY',
-                            style: TextStyle(
-                              fontFamily: 'monospace',
+                            style: DeltaTypography.kvMono(
                               fontSize: 8.5,
                               fontWeight: FontWeight.w600,
-                              color: Colors.white.withValues(alpha: 0.35),
+                              color: Colors.white.withValues(alpha: 0.38),
                             ),
                           ),
                         ],
@@ -594,7 +558,7 @@ class _RfSpectrumBars extends StatelessWidget {
           height: height,
           margin: const EdgeInsets.symmetric(horizontal: 1.2),
           decoration: BoxDecoration(
-            color: (i % 2 == 0) ? const Color(0xFF00F5D4) : const Color(0xFF38BDF8),
+            color: (i % 2 == 0) ? DeltaColors.voltLime : DeltaColors.nominal,
             borderRadius: BorderRadius.circular(1),
           ),
         );
@@ -618,10 +582,10 @@ class _OrbitalRadarPainter extends CustomPainter {
     final center = Offset(size.width / 2, size.height / 2);
 
     // 1. Expanding Sonar Shockwave Ping
-    final pingRadius = 75.0 + (40.0 * (pulseProgress % 1.0));
+    final pingRadius = 80.0 + (40.0 * (pulseProgress % 1.0));
     final pingOpacity = (1.0 - (pulseProgress % 1.0)).clamp(0.0, 1.0);
     final pingPaint = Paint()
-      ..color = const Color(0xFF00F5D4).withValues(alpha: 0.45 * pingOpacity)
+      ..color = DeltaColors.voltLime.withValues(alpha: 0.40 * pingOpacity)
       ..style = PaintingStyle.stroke
       ..strokeWidth = 1.4;
     canvas.drawCircle(center, pingRadius, pingPaint);
@@ -632,21 +596,21 @@ class _OrbitalRadarPainter extends CustomPainter {
     canvas.rotate(angle);
 
     final outerRingPaint = Paint()
-      ..color = const Color(0xFF1E3A5F).withValues(alpha: 0.7)
+      ..color = Colors.white.withValues(alpha: 0.14)
       ..style = PaintingStyle.stroke
       ..strokeWidth = 1.0;
-    canvas.drawCircle(Offset.zero, 105, outerRingPaint);
+    canvas.drawCircle(Offset.zero, 110, outerRingPaint);
 
     // Cardinal tick marks
     final tickPaint = Paint()
-      ..color = const Color(0xFF00F5D4).withValues(alpha: 0.8)
+      ..color = DeltaColors.voltLime.withValues(alpha: 0.8)
       ..strokeWidth = 1.6;
 
     for (int i = 0; i < 12; i++) {
       final rad = (i * 30) * math.pi / 180;
       final isCardinal = (i % 3 == 0);
-      final r1 = isCardinal ? 100.0 : 103.0;
-      const r2 = 108.0;
+      final r1 = isCardinal ? 105.0 : 108.0;
+      const r2 = 113.0;
 
       canvas.drawLine(
         Offset(math.cos(rad) * r1, math.sin(rad) * r1),
@@ -662,14 +626,14 @@ class _OrbitalRadarPainter extends CustomPainter {
     canvas.rotate(-angle * 1.5);
 
     final innerRingPaint = Paint()
-      ..color = const Color(0xFF38BDF8).withValues(alpha: 0.5)
+      ..color = DeltaColors.nominal.withValues(alpha: 0.45)
       ..style = PaintingStyle.stroke
       ..strokeWidth = 1.0;
 
     for (int i = 0; i < 8; i++) {
       final startAngle = (i * 45) * math.pi / 180;
       canvas.drawArc(
-        Rect.fromCircle(center: Offset.zero, radius: 84),
+        Rect.fromCircle(center: Offset.zero, radius: 90),
         startAngle,
         20 * math.pi / 180,
         false,
@@ -685,49 +649,6 @@ class _OrbitalRadarPainter extends CustomPainter {
   }
 }
 
-/// Dynamic Laser Scanning Line Painter (Sweeps vertically over emblem)
-class _LaserScanLinePainter extends CustomPainter {
-  final double progress;
-  const _LaserScanLinePainter({required this.progress});
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final y = size.height * progress;
-
-    final beamPaint = Paint()
-      ..shader = LinearGradient(
-        colors: [
-          Colors.transparent,
-          const Color(0xFF00F5D4).withValues(alpha: 0.7),
-          Colors.transparent,
-        ],
-      ).createShader(Rect.fromLTWH(0, y - 2, size.width, 4))
-      ..strokeWidth = 2.0;
-
-    canvas.drawLine(Offset(0, y), Offset(size.width, y), beamPaint);
-
-    final glowPaint = Paint()
-      ..shader = LinearGradient(
-        begin: Alignment.topCenter,
-        end: Alignment.bottomCenter,
-        colors: [
-          const Color(0xFF00F5D4).withValues(alpha: 0.18),
-          Colors.transparent,
-        ],
-      ).createShader(Rect.fromLTWH(0, math.max(0, y - 16), size.width, 16));
-
-    canvas.drawRect(
-      Rect.fromLTWH(0, math.max(0, y - 16), size.width, 16),
-      glowPaint,
-    );
-  }
-
-  @override
-  bool shouldRepaint(covariant _LaserScanLinePainter oldDelegate) {
-    return oldDelegate.progress != progress;
-  }
-}
-
 /// Corner HUD Precision Reticle Brackets
 class _CornerBracketsPainter extends CustomPainter {
   const _CornerBracketsPainter();
@@ -735,12 +656,12 @@ class _CornerBracketsPainter extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
     final paint = Paint()
-      ..color = const Color(0xFF00F5D4).withValues(alpha: 0.8)
+      ..color = DeltaColors.voltLime.withValues(alpha: 0.78)
       ..strokeWidth = 1.4
       ..style = PaintingStyle.stroke;
 
     const arm = 9.0;
-    const pad = 6.0;
+    const pad = 7.0;
 
     // Top-Left
     canvas.drawLine(const Offset(pad, pad + arm), const Offset(pad, pad), paint);
@@ -763,14 +684,14 @@ class _CornerBracketsPainter extends CustomPainter {
   bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
 }
 
-/// Tactical Holographic Hex/Grid & Radar Beam Background Painter
+/// Kinetic Volt Grid & Ambient Radar Beam Background Painter
 class _HolographicBackgroundPainter extends CustomPainter {
   final double radarAngle;
   static final Paint _gridPaint = Paint()
-    ..color = const Color(0xFF101B30).withValues(alpha: 0.35)
-    ..strokeWidth = 0.5;
+    ..color = Colors.white.withValues(alpha: 0.04)
+    ..strokeWidth = 0.6;
   static final Paint _cornerPaint = Paint()
-    ..color = const Color(0xFF38BDF8).withValues(alpha: 0.3)
+    ..color = DeltaColors.voltLime.withValues(alpha: 0.35)
     ..strokeWidth = 1.0;
 
   const _HolographicBackgroundPainter({required this.radarAngle});
@@ -795,7 +716,7 @@ class _HolographicBackgroundPainter extends CustomPainter {
         startAngle: 0.0,
         endAngle: math.pi / 2,
         colors: [
-          const Color(0xFF00F5D4).withValues(alpha: 0.06),
+          DeltaColors.voltLime.withValues(alpha: 0.05),
           Colors.transparent,
         ],
         transform: GradientRotation(radarAngle),
@@ -804,7 +725,6 @@ class _HolographicBackgroundPainter extends CustomPainter {
     canvas.drawCircle(center, size.width * 0.7, radarPaint);
 
     // 3. Screen Edge Precision Corner Crosshairs
-
     const arm = 14.0;
     // Top-Left
     canvas.drawLine(const Offset(16, 16), const Offset(16 + arm, 16), _cornerPaint);

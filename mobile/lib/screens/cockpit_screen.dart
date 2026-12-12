@@ -7,6 +7,7 @@ import '../models/models.dart';
 import '../services/api_service.dart';
 import '../services/websocket_service.dart';
 import '../theme/neubrutalism.dart';
+import '../widgets/delta_skeleton_loader.dart';
 import 'login_screen.dart';
 
 class CockpitScreen extends StatefulWidget {
@@ -1969,7 +1970,14 @@ class _CockpitScreenState extends State<CockpitScreen> with TickerProviderStateM
         ],
       ),
       body: (_isLoading && _rooms.isEmpty)
-          ? const Center(child: CircularProgressIndicator(color: DeltaColors.voltLime))
+          ? const Center(
+              child: DeltaSkeletonLoader(
+                size: 112,
+                label: 'SYNCHRONIZING DELTA MESH',
+                subtitle: 'Hydrating room telemetry & field tactical routes...',
+                showSkeletonBars: true,
+              ),
+            )
           : IndexedStack(
               index: _currentTabIndex.clamp(0, widget.session.isAdmin ? 4 : 3),
               children: [
@@ -5413,7 +5421,23 @@ class _CockpitScreenState extends State<CockpitScreen> with TickerProviderStateM
           ),
           const SizedBox(height: 10),
 
-          if (_adminSessions.isEmpty)
+          if (_isLoadingAdminSessions && _adminSessions.isEmpty)
+            Container(
+              padding: const EdgeInsets.all(16),
+              decoration: BoxDecoration(
+                color: DeltaColors.canvas,
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(color: DeltaColors.cardBorder, width: 1.0),
+              ),
+              child: const Center(
+                child: DeltaSkeletonLoader(
+                  size: 72,
+                  label: 'SYNCING OPERATOR MESH...',
+                  showSkeletonBars: true,
+                ),
+              ),
+            )
+          else if (_adminSessions.isEmpty)
             Container(
               padding: const EdgeInsets.all(24),
               decoration: BoxDecoration(
