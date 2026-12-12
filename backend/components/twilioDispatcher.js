@@ -5,6 +5,8 @@
 const dns = require('dns');
 try { dns.setDefaultResultOrder('ipv4first'); } catch (e) {}
 
+const { isCloudEgressPermitted } = require('./egressPolicy');
+
 /**
  * Checks if active Twilio credentials exist and are not documentation placeholders.
  */
@@ -34,6 +36,24 @@ async function dispatchTwilioWhatsApp({ recipientName, phoneNumber, messageText 
   const formattedPhone = cleanPhone.startsWith('+') ? cleanPhone : `+${cleanPhone}`;
   const timestamp = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
   const waUrl = `https://wa.me/${formattedPhone.replace('+', '')}?text=${encodeURIComponent(messageText)}`;
+
+  // 0. Global Cloud Egress Policy Gatekeeper (DEMO_MODE / SHADOW_MODE containment)
+  const egress = isCloudEgressPermitted('Twilio');
+  if (!egress.permitted) {
+    return {
+      success: true,
+      mode: egress.mode === 'DEMO_MODE' ? 'MOCKED_DEMO_DISPATCH' : 'SHADOW_MODE_SUPPRESSED',
+      sid: 'wa_mock_' + Date.now(),
+      recipientName,
+      phoneNumber: formattedPhone,
+      messageText,
+      timestamp,
+      waUrl,
+      isSynthetic: egress.mode === 'DEMO_MODE',
+      isShadow: egress.mode === 'SHADOW_MODE',
+      note: egress.reason
+    };
+  }
 
   const isDummyPhone = formattedPhone.includes('555') || formattedPhone.includes('0000000') || formattedPhone.length < 10;
 
