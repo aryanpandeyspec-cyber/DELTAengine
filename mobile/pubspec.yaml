@@ -36,6 +36,7 @@ dependencies:
   web_socket_channel: ^3.0.0
   shared_preferences: ^2.2.2
   google_fonts: ^6.2.1
+  mobile_scanner: ^7.5.1
 
 dev_dependencies:
   flutter_test:

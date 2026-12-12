@@ -1,8 +1,10 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
+import 'package:mobile_scanner/mobile_scanner.dart';
 import '../models/models.dart';
 import '../services/api_service.dart';
 import '../services/websocket_service.dart';
@@ -95,9 +97,18 @@ class _CockpitScreenState extends State<CockpitScreen> with TickerProviderStateM
     {'title': 'PANEL: "Future of Event Safety OS"', 'stage': 'STAGE 1 / HOPPER', 'timer': 2400},
   ];
 
-  // Scanner animation
+  // Scanner animation & live camera QR scanning
   late AnimationController _scannerAnim;
   late Animation<double> _scanLinePosition;
+  MobileScannerController? _qrCameraController;
+  bool _cameraActive = true;
+  String? _lastScannedRawQr;
+  DateTime? _lastQrScanAt;
+  String? _decodedQrRawPayload;
+  bool _isVerifyingQr = false;
+
+  bool get _isWidgetTestEnv =>
+      WidgetsBinding.instance.runtimeType.toString().contains('Test');
 
   StreamSubscription? _wsStateSub;
   StreamSubscription? _taskSub;
@@ -237,6 +248,8 @@ class _CockpitScreenState extends State<CockpitScreen> with TickerProviderStateM
     }
     _dispatchTimers.clear();
     _scannerAnim.dispose();
+    _qrCameraController?.dispose().ignore();
+    _qrCameraController = null;
     _pttAnim.dispose();
     _scannerCodeController.dispose();
     _wsStateSub?.cancel();
@@ -2019,7 +2032,7 @@ class _CockpitScreenState extends State<CockpitScreen> with TickerProviderStateM
 
     return Expanded(
       child: _KineticPressScale(
-        onTap: () => setState(() => _currentTabIndex = index),
+        onTap: () => _onTabSelected(index),
         child: Container(
           padding: const EdgeInsets.symmetric(vertical: 9),
           decoration: BoxDecoration(
@@ -4383,6 +4396,135 @@ class _CockpitScreenState extends State<CockpitScreen> with TickerProviderStateM
     );
   }
 
+  MobileScannerController _createQrController() {
+    return MobileScannerController(
+      detectionSpeed: DetectionSpeed.normal,
+      detectionTimeoutMs: 250,
+      torchEnabled: _torchEnabled,
+      autoStart: true,
+    );
+  }
+
+  void _onTabSelected(int index) {
+    if (index == _currentTabIndex) return;
+    setState(() {
+      _currentTabIndex = index;
+      if (index == 3 && _cameraActive && !_isWidgetTestEnv) {
+        _qrCameraController ??= _createQrController();
+      } else if (index != 3 && _qrCameraController != null) {
+        _qrCameraController?.dispose().ignore();
+        _qrCameraController = null;
+        _torchEnabled = false;
+      }
+    });
+  }
+
+  void _toggleScannerTorch() {
+    HapticFeedback.selectionClick();
+    final next = !_torchEnabled;
+    setState(() => _torchEnabled = next);
+    final ctrl = _qrCameraController;
+    if (ctrl != null && ctrl.value.isRunning) {
+      ctrl.toggleTorch().catchError((_) {});
+    }
+  }
+
+  void _toggleCameraFeed() {
+    HapticFeedback.selectionClick();
+    setState(() {
+      _cameraActive = !_cameraActive;
+      if (_cameraActive && _currentTabIndex == 3 && !_isWidgetTestEnv) {
+        _qrCameraController ??= _createQrController();
+      } else {
+        _qrCameraController?.dispose().ignore();
+        _qrCameraController = null;
+        _torchEnabled = false;
+      }
+    });
+  }
+
+  String _extractBadgeCodeFromQr(String raw) {
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) return '';
+    try {
+      final decoded = jsonDecode(trimmed);
+      if (decoded is Map) {
+        for (final key in ['code', 'ticketId', 'badgeId', 'id']) {
+          final val = decoded[key]?.toString().trim();
+          if (val != null && val.isNotEmpty) return val;
+        }
+      }
+    } catch (_) {}
+    final uri = Uri.tryParse(trimmed);
+    if (uri != null && uri.queryParameters.isNotEmpty) {
+      for (final key in ['code', 'badge', 'ticket', 'id']) {
+        final val = uri.queryParameters[key]?.trim();
+        if (val != null && val.isNotEmpty) return val;
+      }
+    }
+    return trimmed;
+  }
+
+  void _onBarcodeDetected(BarcodeCapture capture) {
+    if (!mounted || _isVerifyingQr || _currentTabIndex != 3) return;
+    String? rawValue;
+    for (final barcode in capture.barcodes) {
+      final candidate = (barcode.rawValue ?? barcode.displayValue)?.trim();
+      if (candidate != null && candidate.isNotEmpty) {
+        rawValue = candidate;
+        break;
+      }
+    }
+    if (rawValue == null || rawValue.isEmpty) return;
+
+    final now = DateTime.now();
+    if (rawValue == _lastScannedRawQr &&
+        _lastQrScanAt != null &&
+        now.difference(_lastQrScanAt!) < const Duration(milliseconds: 1800)) {
+      return;
+    }
+
+    _lastScannedRawQr = rawValue;
+    _lastQrScanAt = now;
+    final extractedCode = _extractBadgeCodeFromQr(rawValue);
+    _scannerCodeController.text = extractedCode;
+    _verifyEnteredBadgeCode(extractedCode, rawPayload: rawValue);
+  }
+
+  Future<void> _verifyEnteredBadgeCode(String enteredCode, {String? rawPayload}) async {
+    final clean = enteredCode.trim();
+    if (clean.isEmpty) {
+      ScaffoldMessenger.of(context).hideCurrentSnackBar();
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Please enter or select a badge code to verify.')),
+      );
+      return;
+    }
+    if (_isVerifyingQr) return;
+
+    HapticFeedback.mediumImpact();
+    setState(() => _isVerifyingQr = true);
+    try {
+      final res = await _api.verifyBadge(code: clean, scannedBy: widget.session.name);
+      if (mounted) {
+        setState(() {
+          _lastScannedBadge = res;
+          _decodedQrRawPayload = rawPayload;
+          _totalGateCheckins++;
+          _isVerifyingQr = false;
+        });
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() => _isVerifyingQr = false);
+        ScaffoldMessenger.of(context).hideCurrentSnackBar();
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Badge verification error: $e')),
+        );
+      }
+    }
+  }
+
   Widget _buildBadgeScannerTab() {
     return ListView(
       padding: const EdgeInsets.all(16),
@@ -4443,93 +4585,130 @@ class _CockpitScreenState extends State<CockpitScreen> with TickerProviderStateM
               ClipRRect(
                 borderRadius: BorderRadius.circular(8),
                 child: Container(
-                  height: 152,
+                  height: 224,
                   width: double.infinity,
                   decoration: BoxDecoration(
                     color: DeltaColors.canvas,
                     borderRadius: BorderRadius.circular(8),
                     border: Border.all(color: DeltaColors.cardBorder, width: 1.0),
                   ),
-                  child: AnimatedBuilder(
-                    animation: _scannerAnim,
-                    builder: (context, _) {
-                      return Stack(
-                        children: [
-                          // Pointer-events-none Lidar dot-grid overlay
-                          const Positioned.fill(
-                            child: IgnorePointer(
-                              child: CustomPaint(
-                                painter: _KineticLidarDotGridPainter(),
-                              ),
-                            ),
-                          ),
-                          // Sharp 2px #BEF264 L-shaped corner brackets
-                          Positioned.fill(
-                            child: IgnorePointer(
-                              child: Padding(
-                                padding: const EdgeInsets.all(10.0),
-                                child: CustomPaint(
-                                  painter: ReticleCornerPainter(
-                                    color: _torchEnabled ? DeltaColors.nominal : DeltaColors.voltLime,
-                                    cornerLength: 18.0,
+                  child: Stack(
+                    children: [
+                      // Live Camera Feed (only mounted when SCAN tab is active on device)
+                      if (_currentTabIndex == 3 &&
+                          _cameraActive &&
+                          !_isWidgetTestEnv &&
+                          _qrCameraController != null)
+                        Positioned.fill(
+                          child: MobileScanner(
+                            controller: _qrCameraController!,
+                            fit: BoxFit.cover,
+                            tapToFocus: true,
+                            onDetect: _onBarcodeDetected,
+                            placeholderBuilder: (_) => Center(
+                              child: Column(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Icon(
+                                    Icons.qr_code_2,
+                                    size: 64,
+                                    color: DeltaColors.textMuted.withValues(alpha: 0.25),
                                   ),
-                                ),
-                              ),
-                            ),
-                          ),
-                          Positioned(
-                            top: 10,
-                            right: 10,
-                            child: InkWell(
-                              onTap: () {
-                                HapticFeedback.selectionClick();
-                                setState(() => _torchEnabled = !_torchEnabled);
-                              },
-                              borderRadius: BorderRadius.circular(6),
-                              child: Container(
-                                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                                decoration: BoxDecoration(
-                                  color: _torchEnabled
-                                      ? DeltaColors.voltLime.withValues(alpha: 0.14)
-                                      : const Color(0xE60A0A0B),
-                                  borderRadius: BorderRadius.circular(6),
-                                  border: Border.all(
-                                    color: _torchEnabled ? DeltaColors.voltLime : DeltaColors.pillBorder,
-                                    width: 1.0,
-                                  ),
-                                ),
-                                child: Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    Icon(
-                                      _torchEnabled ? Icons.flashlight_on_outlined : Icons.flashlight_off_outlined,
-                                      size: 13,
-                                      color: _torchEnabled ? DeltaColors.voltLime : DeltaColors.textMuted,
+                                  const SizedBox(height: 6),
+                                  Text(
+                                    'INITIALIZING OPTICAL FEED...',
+                                    style: DeltaTypography.kvMono(
+                                      fontSize: 9.5,
+                                      color: DeltaColors.textDim,
                                     ),
-                                    const SizedBox(width: 4),
-                                    Text(
-                                      _torchEnabled ? 'TORCH ON' : 'TORCH OFF',
-                                      style: DeltaTypography.kvMono(
-                                        color: _torchEnabled ? DeltaColors.voltLime : DeltaColors.textMuted,
-                                        fontSize: 9,
-                                        fontWeight: FontWeight.w700,
+                                  ),
+                                ],
+                              ),
+                            ),
+                            errorBuilder: (ctx, error) => Container(
+                              color: DeltaColors.canvas,
+                              alignment: Alignment.center,
+                              padding: const EdgeInsets.all(16),
+                              child: Column(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  const Icon(Icons.videocam_off_outlined, color: DeltaColors.critical, size: 28),
+                                  const SizedBox(height: 6),
+                                  Text(
+                                    'CAMERA ACCESS: ${error.errorCode.name.toUpperCase()}',
+                                    textAlign: TextAlign.center,
+                                    style: DeltaTypography.kvMono(
+                                      fontSize: 10,
+                                      fontWeight: FontWeight.w700,
+                                      color: DeltaColors.critical,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 8),
+                                  InkWell(
+                                    onTap: () {
+                                      setState(() {
+                                        _qrCameraController?.dispose().ignore();
+                                        _qrCameraController = _createQrController();
+                                      });
+                                    },
+                                    borderRadius: BorderRadius.circular(6),
+                                    child: Container(
+                                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                                      decoration: BoxDecoration(
+                                        color: DeltaColors.voltLime,
+                                        borderRadius: BorderRadius.circular(6),
+                                      ),
+                                      child: Text(
+                                        'RETRY CAMERA',
+                                        style: DeltaTypography.kvMono(
+                                          fontSize: 9.5,
+                                          fontWeight: FontWeight.w800,
+                                          color: DeltaColors.voltDarkText,
+                                        ),
                                       ),
                                     ),
-                                  ],
-                                ),
+                                  ),
+                                ],
                               ),
                             ),
                           ),
-                          Center(
-                            child: Icon(
-                              Icons.qr_code_2,
-                              size: 80,
-                              color: DeltaColors.textMuted.withValues(alpha: 0.22),
+                        )
+                      else
+                        Center(
+                          child: Icon(
+                            Icons.qr_code_2,
+                            size: 80,
+                            color: DeltaColors.textMuted.withValues(alpha: 0.22),
+                          ),
+                        ),
+                      // Pointer-events-none Lidar dot-grid overlay
+                      const Positioned.fill(
+                        child: IgnorePointer(
+                          child: CustomPaint(
+                            painter: _KineticLidarDotGridPainter(),
+                          ),
+                        ),
+                      ),
+                      // Sharp 2px #BEF264 L-shaped corner brackets
+                      Positioned.fill(
+                        child: IgnorePointer(
+                          child: Padding(
+                            padding: const EdgeInsets.all(10.0),
+                            child: CustomPaint(
+                              painter: ReticleCornerPainter(
+                                color: _torchEnabled ? DeltaColors.nominal : DeltaColors.voltLime,
+                                cornerLength: 18.0,
+                              ),
                             ),
                           ),
-                          // Sweeping Kinetic Laser Beam
-                          Positioned(
-                            top: 152 * _scanLinePosition.value,
+                        ),
+                      ),
+                      // Sweeping Kinetic Laser Beam
+                      AnimatedBuilder(
+                        animation: _scannerAnim,
+                        builder: (context, _) {
+                          return Positioned(
+                            top: 224 * _scanLinePosition.value,
                             left: 0,
                             right: 0,
                             child: IgnorePointer(
@@ -4547,39 +4726,123 @@ class _CockpitScreenState extends State<CockpitScreen> with TickerProviderStateM
                                 ),
                               ),
                             ),
-                          ),
-                          // Dark pill status indicator
-                          Positioned(
-                            bottom: 10,
-                            right: 10,
+                          );
+                        },
+                      ),
+                      if (!_isWidgetTestEnv)
+                        Positioned(
+                          top: 10,
+                          left: 10,
+                          child: InkWell(
+                            onTap: _toggleCameraFeed,
+                            borderRadius: BorderRadius.circular(6),
                             child: Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                               decoration: BoxDecoration(
-                                color: const Color(0xE60A0A0B),
-                                borderRadius: BorderRadius.circular(999),
-                                border: Border.all(color: DeltaColors.pillBorder, width: 1.0),
+                                color: _cameraActive
+                                    ? DeltaColors.nominal.withValues(alpha: 0.16)
+                                    : const Color(0xE60A0A0B),
+                                borderRadius: BorderRadius.circular(6),
+                                border: Border.all(
+                                  color: _cameraActive ? DeltaColors.nominal : DeltaColors.pillBorder,
+                                  width: 1.0,
+                                ),
                               ),
                               child: Row(
                                 mainAxisSize: MainAxisSize.min,
                                 children: [
-                                  const PulsingDot(color: DeltaColors.voltLime, size: 5),
-                                  const SizedBox(width: 6),
+                                  Icon(
+                                    _cameraActive ? Icons.videocam_outlined : Icons.videocam_off_outlined,
+                                    size: 13,
+                                    color: _cameraActive ? DeltaColors.nominal : DeltaColors.textMuted,
+                                  ),
+                                  const SizedBox(width: 4),
                                   Text(
-                                    'OPTICAL SCANNER READY',
+                                    _cameraActive ? 'LIVE CAM' : 'CAM OFF',
                                     style: DeltaTypography.kvMono(
+                                      color: _cameraActive ? DeltaColors.nominal : DeltaColors.textMuted,
                                       fontSize: 9,
                                       fontWeight: FontWeight.w700,
-                                      color: DeltaColors.voltLime,
-                                      letterSpacing: 0.5,
                                     ),
                                   ),
                                 ],
                               ),
                             ),
                           ),
-                        ],
-                      );
-                    },
+                        ),
+                      Positioned(
+                        top: 10,
+                        right: 10,
+                        child: InkWell(
+                          onTap: _toggleScannerTorch,
+                          borderRadius: BorderRadius.circular(6),
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                            decoration: BoxDecoration(
+                              color: _torchEnabled
+                                  ? DeltaColors.voltLime.withValues(alpha: 0.14)
+                                  : const Color(0xE60A0A0B),
+                              borderRadius: BorderRadius.circular(6),
+                              border: Border.all(
+                                color: _torchEnabled ? DeltaColors.voltLime : DeltaColors.pillBorder,
+                                width: 1.0,
+                              ),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(
+                                  _torchEnabled ? Icons.flashlight_on_outlined : Icons.flashlight_off_outlined,
+                                  size: 13,
+                                  color: _torchEnabled ? DeltaColors.voltLime : DeltaColors.textMuted,
+                                ),
+                                const SizedBox(width: 4),
+                                Text(
+                                  _torchEnabled ? 'TORCH ON' : 'TORCH OFF',
+                                  style: DeltaTypography.kvMono(
+                                    color: _torchEnabled ? DeltaColors.voltLime : DeltaColors.textMuted,
+                                    fontSize: 9,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                      // Dark pill status indicator
+                      Positioned(
+                        bottom: 10,
+                        right: 10,
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+                          decoration: BoxDecoration(
+                            color: const Color(0xE60A0A0B),
+                            borderRadius: BorderRadius.circular(999),
+                            border: Border.all(color: DeltaColors.pillBorder, width: 1.0),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              PulsingDot(
+                                color: _isVerifyingQr ? DeltaColors.nominal : DeltaColors.voltLime,
+                                size: 5,
+                              ),
+                              const SizedBox(width: 6),
+                              Text(
+                                _isVerifyingQr ? 'DECODING QR...' : 'OPTICAL SCANNER READY',
+                                style: DeltaTypography.kvMono(
+                                  fontSize: 9,
+                                  fontWeight: FontWeight.w700,
+                                  color: _isVerifyingQr ? DeltaColors.nominal : DeltaColors.voltLime,
+                                  letterSpacing: 0.5,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
                 ),
               ),
@@ -4693,33 +4956,7 @@ class _CockpitScreenState extends State<CockpitScreen> with TickerProviderStateM
                       letterSpacing: 0.5,
                     ),
                   ),
-                  onPressed: () async {
-                    final enteredCode = _scannerCodeController.text.trim();
-                    if (enteredCode.isEmpty) {
-                      ScaffoldMessenger.of(context).hideCurrentSnackBar();
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(content: Text('Please enter or select a badge code to verify.')),
-                      );
-                      return;
-                    }
-                    HapticFeedback.mediumImpact();
-                    try {
-                      final res = await _api.verifyBadge(code: enteredCode, scannedBy: widget.session.name);
-                      if (mounted) {
-                        setState(() {
-                          _lastScannedBadge = res;
-                          _totalGateCheckins++;
-                        });
-                      }
-                    } catch (e) {
-                      if (mounted) {
-                        ScaffoldMessenger.of(context).hideCurrentSnackBar();
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          SnackBar(content: Text('Badge verification error: $e')),
-                        );
-                      }
-                    }
-                  },
+                  onPressed: () => _verifyEnteredBadgeCode(_scannerCodeController.text),
                 ),
               ),
             ],
@@ -4829,6 +5066,27 @@ class _CockpitScreenState extends State<CockpitScreen> with TickerProviderStateM
                     ),
                   ],
                 ),
+                if (_decodedQrRawPayload != null &&
+                    _decodedQrRawPayload!.trim().toUpperCase() != _lastScannedBadge!.ticketId) ...[
+                  const SizedBox(height: 6),
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Text('Decoded QR:', style: DeltaTypography.bodyMuted(fontSize: 12)),
+                      const SizedBox(width: 8),
+                      Flexible(
+                        child: Text(
+                          _decodedQrRawPayload!,
+                          textAlign: TextAlign.right,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: DeltaTypography.kvMono(fontSize: 10.5, fontWeight: FontWeight.w600, color: DeltaColors.textLight),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
               ],
             ),
           ),
