@@ -5221,6 +5221,25 @@ input:checked + .slider:before {
   font-family: var(--font-mono, monospace);
 }
 
+/* Balanced Multi-Venue Population Density Charts Grid */
+.density-charts-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+@media (min-width: 720px) {
+  .density-charts-grid .density-screen-card:last-child:nth-child(odd) {
+    grid-column: 1 / -1;
+  }
+}
+
+@media (max-width: 760px) {
+  .density-charts-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
 /* NEUBRUTALISM TRIPOINT INVERSUS HARDWARE CURSOR (ZERO TRAIL, ZERO OVERHEAD) */
 :root,
 html,

@@ -146,6 +146,9 @@ function initWebSockets() {
         }
 
         safeSyncUI(selectedNodeId);
+        if (payload.data && payload.data.densityMatrix && window.DeltaMultiVenueMonitor) {
+          window.DeltaMultiVenueMonitor.applyMatrixPayload(payload.data.densityMatrix);
+        }
         if (typeof window.syncAdminDashboard === 'function') {
           window.syncAdminDashboard(payload.data);
         }
@@ -429,6 +432,9 @@ function initWebSockets() {
         if (typeof window.syncSpatialRenderers === 'function' && payload.data) {
           window.syncSpatialRenderers(payload.data);
         }
+        if (window.DeltaMultiVenueMonitor && typeof window.DeltaMultiVenueMonitor.syncFromServer === 'function') {
+          window.DeltaMultiVenueMonitor.syncFromServer();
+        }
         break;
 
       case 'VOLUNTEER_ALERT':
@@ -461,6 +467,9 @@ function initWebSockets() {
         }
         if (typeof window.syncSpatialRenderers === 'function' && payload.data) {
           window.syncSpatialRenderers(payload.data);
+        }
+        if (window.DeltaMultiVenueMonitor && typeof window.DeltaMultiVenueMonitor.syncFromServer === 'function') {
+          window.DeltaMultiVenueMonitor.syncFromServer();
         }
         break;
 

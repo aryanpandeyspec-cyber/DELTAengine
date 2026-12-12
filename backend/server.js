@@ -46,6 +46,7 @@ const { normalizeHallId, getHallDisplayName, getAssignedPersonnelForHall, dispat
 const { VALID_YT_ID, resolveYouTubeStreamInfo, proxyYouTubeVideoStream } = require('./components/youtubeStreamProxy');
 const { reconstructRoom3DFromImages } = require('./components/spatial3dEngine');
 const { validateFloorPlanFile, inspectSourceDocument, reconstructCadGeometryFromSource, recalibrateScaleWithPoints, buildCadModelFromSpatialModel } = require('./components/cadFloorplanParser');
+const densityHistoryTracker = require('./components/densityHistoryTracker');
 const sqliteStore = require('./components/sqliteStore');
 try { sqliteStore.initSqliteStore(); } catch (e) { console.warn('[SQLite] Init notice:', e.message); }
 const cloudSyncWorker = require('./components/cloudSyncWorker');
@@ -908,7 +909,8 @@ wss.on('connection', ws => {
         rooms: db.roomsState,
         tasks: db.incidentTasks,
         messages: db.meshMessages || [],
-        checkinsCount: db.attendeeCheckins ? db.attendeeCheckins.length : 0
+        checkinsCount: db.attendeeCheckins ? db.attendeeCheckins.length : 0,
+        densityMatrix: densityHistoryTracker.buildDensityMatrix(db)
       }
     }));
   } catch (e) {}
@@ -952,7 +954,8 @@ wss.on('connection', ws => {
               rooms: db.roomsState,
               tasks: db.incidentTasks,
               messages: db.meshMessages || [],
-              checkinsCount: db.attendeeCheckins ? db.attendeeCheckins.length : 0
+              checkinsCount: db.attendeeCheckins ? db.attendeeCheckins.length : 0,
+              densityMatrix: densityHistoryTracker.buildDensityMatrix(db)
             }
           }));
         } catch (e) {}
@@ -4595,6 +4598,7 @@ app.post('/api/sensors/camera', async (req, res) => {
 
     db.cctvState[targetHallId] = cameraPayload;
     try { sqliteStore.recordCameraTick(cameraPayload); } catch (e) {}
+    try { densityHistoryTracker.recordDensitySample(targetHallId, { occupancy: currentCount, capacity: targetCap }); } catch (_) {}
 
     // Throttled WebSocket Broadcast (Anti-Freeze Guard)
     // Only broadcast immediately if occupancy changed significantly (+/-2), status transitioned, or 3s heartbeat elapsed
@@ -4705,6 +4709,26 @@ app.get('/api/sensors/camera/latest', (req, res) => {
   const hallId = req.query.hallId || 'hall-1';
   const data = db.cctvState[hallId] || db.cctvState['hall-1'];
   res.json({ success: true, data });
+});
+
+// GET endpoint for Low-Strain Multi-Venue Population Density Charts Matrix
+app.get('/api/spatial/density-matrix', (req, res) => {
+  try {
+    const token = extractToken(req);
+    const user = token ? verifyJwt(token) : null;
+    const roleUpper = String(user?.role || '').toUpperCase();
+    const isOperational = Boolean(user && !user.isRevoked && ['ADMIN', 'COORDINATOR', 'VOLUNTEER', 'FIELD_MARSHAL', 'OPERATIONS'].includes(roleUpper));
+    const venueId = req.query.venueId ? String(req.query.venueId) : null;
+
+    if (isOperational) {
+      const matrix = densityHistoryTracker.buildDensityMatrix(db, { venueId, isPublic: false });
+      return res.json({ success: true, isPublicView: false, matrix });
+    }
+    const matrix = densityHistoryTracker.getPublicDensityMatrix(db, { venueId });
+    return res.json({ success: true, isPublicView: true, matrix });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
 });
 
 // GET endpoint to inspect embedded SQLite WAL storage health & record counts
