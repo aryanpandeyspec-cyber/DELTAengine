@@ -1027,7 +1027,7 @@
       });
 
       const unlockAndRefresh = async () => {
-        const physicalOptions = Array.from(sel.options).filter(o => o.value && o.value !== 'real-default' && o.value !== 'simulated');
+        const physicalOptions = Array.from(sel.options).filter(o => o.value && o.value !== 'real-default' && o.value !== 'simulated' && o.value !== 'youtube-option');
         const hasUnlabeled = physicalOptions.some(o =>
           o.textContent.includes('Video Input') ||
           o.textContent.includes('Camera Device') ||
@@ -1236,7 +1236,12 @@
     // Bind One-Click WhatsApp Dispatch and Guest Speaker Communication Controls
     bindDispatchAndSpeakerControls();
 
-    // Initial camera discovery with proactive permission query
+    // Initial camera discovery + live USB hot-plug devicechange listener
+    if (navigator.mediaDevices && typeof navigator.mediaDevices.addEventListener === 'function') {
+      navigator.mediaDevices.addEventListener('devicechange', () => {
+        enumerateCameras();
+      });
+    }
     if (navigator.permissions && navigator.permissions.query) {
       navigator.permissions.query({ name: 'camera' }).then(res => {
         if (res.state === 'granted') {
@@ -1250,6 +1255,7 @@
         res.addEventListener('change', () => enumerateCameras());
       }).catch(() => enumerateCameras());
     } else {
+      enumerateCameras();
     }
   }
 
@@ -1509,7 +1515,7 @@ Email: ${fromEmail}`;
         optDefault.textContent = '📹 Live Hardware Camera (Auto-Detect Default)';
         select.appendChild(optDefault);
 
-        // 2. Physical enumerated cameras
+        // 2. Physical & integrated hardware cameras only (simulated demo feed removed)
         videoDevices.forEach((dev, idx) => {
           const opt = document.createElement('option');
           opt.value = dev.deviceId;
@@ -1520,35 +1526,29 @@ Email: ${fromEmail}`;
           if (lower.includes('720p') || lower.includes('integrated') || lower.includes('internal') || lower.includes('built-in')) {
             opt.textContent = `💻 ${label} (Integrated Webcam)`;
           } else if (rawLabel) {
-            opt.textContent = `📹 ${label}`;
+            opt.textContent = `📹 ${label} (External / Physical Camera)`;
           } else {
             opt.textContent = `📹 Physical Camera Device ${idx + 1}`;
           }
           select.appendChild(opt);
         });
 
-        // 3. Virtual Simulation Feed (Demo Mode)
-        const optSim = document.createElement('option');
-        optSim.value = 'simulated';
-        optSim.textContent = '🤖 Virtual Simulation Feed (Demo Mode)';
-        select.appendChild(optSim);
-
-        // 4. YouTube / Online Video URL
+        // 3. YouTube / Online Video URL
         const optYt = document.createElement('option');
         optYt.value = 'youtube-option';
         optYt.textContent = '📺 YouTube / Online Video URL...';
         select.appendChild(optYt);
 
-        // Restore selected value if valid or set sensible default
-        if (isSimulatedFeed) {
-          select.value = 'simulated';
-        } else if (prevVal && Array.from(select.options).some(o => o.value === prevVal)) {
+        // Restore selected value if valid or select connected physical/integrated camera
+        if (prevVal && prevVal !== 'simulated' && Array.from(select.options).some(o => o.value === prevVal)) {
           select.value = prevVal;
         } else if (videoDevices.length > 0) {
-          const integratedOpt = Array.from(select.options).find(o => o.textContent.includes('Integrated') || o.textContent.includes('Webcam'));
-          if (integratedOpt) {
-            select.value = integratedOpt.value;
-            selectedCameraDeviceId = integratedOpt.value;
+          const externalOpt = Array.from(select.options).find(o => o.textContent.includes('External / Physical Camera'));
+          const integratedOpt = Array.from(select.options).find(o => o.textContent.includes('Integrated'));
+          const preferredOpt = externalOpt || integratedOpt;
+          if (preferredOpt) {
+            select.value = preferredOpt.value;
+            selectedCameraDeviceId = preferredOpt.value;
           } else {
             select.value = videoDevices[0].deviceId;
             selectedCameraDeviceId = videoDevices[0].deviceId;
@@ -1571,13 +1571,7 @@ Email: ${fromEmail}`;
     }
 
     if (deviceId === 'simulated') {
-      if (typeof createToast === 'function') createToast('🤖 Switched to Virtual Simulation Feed (Demo Mode)', 'info');
-      stopWebcam();
-      isSimulatedFeed = true;
-      isCameraActive = true;
-      updateCameraStateUI(true, true);
-      if (!animFrameId) animFrameId = requestAnimationFrame(processVideoFrame);
-      return;
+      deviceId = 'real-default';
     }
 
     if (deviceId !== 'real-default') {
@@ -1608,11 +1602,13 @@ Email: ${fromEmail}`;
     }
 
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-      if (typeof createToast === 'function') createToast('Webcam not supported in this browser. Running Virtual Simulation.', 'warning');
-      isSimulatedFeed = true;
-      isCameraActive = true;
-      updateCameraStateUI(true, true);
-      if (!animFrameId) animFrameId = requestAnimationFrame(processVideoFrame);
+      isSimulatedFeed = false;
+      isCameraActive = false;
+      updateCameraStateUI(false, false);
+      if (ctx && canvasEl) {
+        drawVideoLoadingScreen(ctx, canvasEl.width || 640, canvasEl.height || 480, '⚠️ Browser does not support live camera access (getUserMedia).');
+      }
+      if (typeof createToast === 'function') createToast('Live camera access is not supported in this browser context (requires HTTPS or localhost).', 'warning');
       return;
     }
 
@@ -1633,6 +1629,7 @@ Email: ${fromEmail}`;
     }
 
     let stream = null;
+    let lastCamErr = null;
     const baseVideo = {
       width: { ideal: 640 },
       height: { ideal: 480 }
@@ -1645,11 +1642,13 @@ Email: ${fromEmail}`;
             video: { ...baseVideo, deviceId: { exact: deviceId } }
           });
         } catch (exactErr) {
+          lastCamErr = exactErr;
           try {
             stream = await navigator.mediaDevices.getUserMedia({
               video: { ...baseVideo, deviceId: { ideal: deviceId } }
             });
           } catch (idealErr) {
+            lastCamErr = idealErr;
             stream = await navigator.mediaDevices.getUserMedia({ video: baseVideo });
           }
         }
@@ -1657,10 +1656,12 @@ Email: ${fromEmail}`;
         stream = await navigator.mediaDevices.getUserMedia({ video: baseVideo });
       }
     } catch (primaryErr) {
-      console.warn('[CCTV] Standard camera constraints failed, attempting basic fallback:', primaryErr);
+      lastCamErr = primaryErr;
+      console.warn('[CCTV] Standard camera constraints failed, attempting basic { video: true } fallback:', primaryErr);
       try {
         stream = await navigator.mediaDevices.getUserMedia({ video: true });
       } catch (fallbackErr) {
+        lastCamErr = fallbackErr;
         console.warn('[CCTV] Real camera permission denied or unavailable:', fallbackErr);
       }
     }
@@ -1688,36 +1689,33 @@ Email: ${fromEmail}`;
         animFrameId = requestAnimationFrame(processVideoFrame);
       }
 
-      // Re-enumerate devices so true hardware labels are populated
+      // Re-enumerate devices so true hardware labels and newly connected USB cameras appear
       await enumerateCameras();
 
       const activeLabel = document.querySelector('.cctv-select:not(.cctv-venue-select) option:checked')?.textContent || 'Live Web Camera';
       if (typeof createToast === 'function') createToast(`🟢 ${activeLabel} feed connected!`, 'success');
     } else {
-      isSimulatedFeed = true;
-      isCameraActive = true;
-      requestScreenWakeLock();
-      updateCameraStateUI(true, true);
-      if (!animFrameId) {
-        animFrameId = requestAnimationFrame(processVideoFrame);
+      isSimulatedFeed = false;
+      isCameraActive = false;
+      cachedDetectedBoxes = [];
+      updateCameraStateUI(false, false);
+      const errName = lastCamErr?.name || '';
+      const errMsg = errName === 'NotAllowedError'
+        ? '📷 Camera permission denied. Allow camera access in browser settings and click Connect Real Camera.'
+        : errName === 'NotReadableError'
+          ? '📷 Physical camera is in use by another app. Close the other app and click Connect Real Camera.'
+          : '📷 No physical or integrated camera detected. Connect a USB camera and click Connect Real Camera.';
+      if (ctx && canvasEl) {
+        drawVideoLoadingScreen(ctx, canvasEl.width || 640, canvasEl.height || 480, errMsg);
       }
       if (typeof createToast === 'function') {
-        createToast('📷 Camera permission not granted or device in use. Running Virtual Simulation. Click [📷 Connect Real Camera] to retry.', 'warning');
+        createToast(errMsg, 'warning');
       }
     }
   }
 
   async function startWebcam(requestedDeviceId) {
-    if (requestedDeviceId === 'simulated') {
-      stopWebcam();
-      isSimulatedFeed = true;
-      isCameraActive = true;
-      requestScreenWakeLock();
-      updateCameraStateUI(true, true);
-      if (!animFrameId) animFrameId = requestAnimationFrame(processVideoFrame);
-      return;
-    }
-    await connectRealCamera(requestedDeviceId);
+    await connectRealCamera(requestedDeviceId === 'simulated' ? 'real-default' : requestedDeviceId);
   }
 
   function openYouTubeModal() {
@@ -3957,24 +3955,15 @@ Email: ${fromEmail}`;
         : (isYouTubeStreamActive ? '📺 Buffering YouTube Stream for Optical Vision AI...' : '🎬 Loading Video Stream & Syncing Vision AI...');
       drawVideoLoadingScreen(ctx, w, h, loadMsg);
     } else {
-      // High-Fidelity Simulated CCTV Feed Mode (renders realistic animated venue with real-time detection)
-      isCameraBlocked = false;
-      const targetCount = Math.max(currentNetOccupancy, doorSensorNetCount, manualCount);
-      const simBoxes = renderSimulatedVenueFeed(ctx, w, h, targetCount, currentCapacity, now);
-
+      // No synthetic/demo fallback: hold clean standby until a real physical or integrated camera delivers frames
+      isCameraActive = false;
+      cachedDetectedBoxes = [];
+      currentNetOccupancy = Math.max(doorSensorNetCount, manualCount);
       if (shouldRunCv) {
         lastCvProcessTime = now;
-        cachedDetectedBoxes = simBoxes;
-        cachedEulerianData = computeEulerianCrowdField(320, 240, cachedDetectedBoxes);
-
-        const simDetectedCount = cachedDetectedBoxes.length;
-        const isMegaModeActive = isMegaCrowdModeEnabled(simDetectedCount, currentCapacity, cachedEulerianData);
-        if (isMegaModeActive) activeVisionEngine = 'eulerian-flux';
-        else activeVisionEngine = 'simulation-optical';
-
-        currentNetOccupancy = Math.max(cachedDetectedBoxes.length, doorSensorNetCount, manualCount);
         updateDensityMetrics(false);
       }
+      drawVideoLoadingScreen(ctx, w, h, '📷 Waiting for real physical or integrated camera feed...');
     }
 
     const effectiveCount = isVideoSourceActive ? currentNetOccupancy : Math.max(currentNetOccupancy, manualCount);
